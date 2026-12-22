@@ -134,6 +134,7 @@ extension MainWindowController {
         refreshAtomTable()
         // The readout stays hidden until the user selects an atom.
         setNeedsRender()
+        documentDidChange()
     }
 
     /// File > Revert To Saved: re-read the current source file (with the same

@@ -22,6 +22,14 @@ extension MainWindowController {
         split.setPosition(window.frame.width / 5, ofDividerAt: 0)
     }
 
+    /// Called after the displayed document changes: a file was opened, reverted,
+    /// edited, or another frame was shown. Refreshes window chrome only, so it
+    /// must not write to `state` or `scene`.
+    func documentDidChange() {}
+
+    /// Make the sidebar visible if the user has hidden it.
+    func revealInspector() {}
+
     /// Pin the readout window below the main window, spaced far enough down
     // that the title-bar buttons (close/miniaturize/zoom) stay fully accessible.
     /// Called on move/resize so the readout tracks the GUI.

@@ -236,6 +236,7 @@ extension MainWindowController {
         hbondGeometryDidChange()
         refreshAtomTable()
         setNeedsRender()
+        documentDidChange()
     }
 
     /// Apply a sidebar's preserved orbital selection to a freshly reloaded frame, and

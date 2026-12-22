@@ -250,6 +250,7 @@ extension MainWindowController {
         refreshAtomTable()
         // Render the updated scene.
         setNeedsRender()
+        documentDidChange()
     }
 
     /// Sync the atom table's editing-enabled flag and tooltip with the current

@@ -18,6 +18,8 @@ private struct KPathUndoSnapshot {
 /// `View` struct: one large body would read everything and lose that benefit.
 @Observable
 final class SideBarState {
+    /// Which sidebar tab is showing. Window UI only: never saved with a document.
+    var inspectorTab: InspectorTab = .structure
     var displayMode: DisplayMode = .ballStick { didSet { onChange?() } }
     /// Runtime-only availability for the standard crystallographic orientation
     /// buttons. This is deliberately not a Scene field or a persisted setting.
