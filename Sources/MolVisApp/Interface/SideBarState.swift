@@ -1,6 +1,6 @@
-import Foundation
-import Combine
 import AppKit
+import Foundation
+import Observation
 
 /// A point-in-time snapshot of the full k-path identity captured before a mutation,
 /// so the "Undo" control can restore geometry AND provenance/signature exactly.
@@ -11,33 +11,39 @@ private struct KPathUndoSnapshot {
     let signature: String?
 }
 
-final class SideBarState: ObservableObject {
-    @Published var displayMode: DisplayMode = .ballStick { didSet { onChange?() } }
+/// The sidebar's editable copy of the document settings.
+///
+/// `@Observable` tracks reads per property, so a view is re-evaluated only when
+/// a property it actually read changes. Keep each sidebar section in its own
+/// `View` struct: one large body would read everything and lose that benefit.
+@Observable
+final class SideBarState {
+    var displayMode: DisplayMode = .ballStick { didSet { onChange?() } }
     /// Runtime-only availability for the standard crystallographic orientation
     /// buttons. This is deliberately not a Scene field or a persisted setting.
-    @Published private(set) var standardCrystalViewAvailable = false
+    private(set) var standardCrystalViewAvailable = false
     /// Help text for the standard crystallographic orientation buttons. When the
     /// buttons are disabled this explains the current prerequisite that failed.
-    @Published private(set) var standardCrystalViewHelp =
+    private(set) var standardCrystalViewHelp =
         "Standard crystallographic views require a valid unit cell."
     /// Runtime-only names and occupancy for the document-scoped camera bookmark
     /// controls. These values are deliberately not scene fields, UserDefaults
     /// settings, or Codable state; MainWindowController owns the bookmark cameras.
-    @Published var cameraBookmarkNames: [String] =
+    var cameraBookmarkNames: [String] =
         (0..<CameraBookmark.slotCount).map { "View \($0 + 1)" }
-    @Published private(set) var cameraBookmarkAvailability: [Bool] =
+    private(set) var cameraBookmarkAvailability: [Bool] =
         Array(repeating: false, count: CameraBookmark.slotCount)
-    @Published var atomScale: Float = 0.35 { didSet { onChange?() } }
-    @Published var bondRadius: Float = 0.10 { didSet { onChange?() } }
-    @Published var showCellFrame: Bool = true { didSet { onChange?() } }
-    @Published var showAxes: Bool = true { didSet { onChange?() } }
-    @Published var showLabels: Bool = false { didSet { onChange?() } }
+    var atomScale: Float = 0.35 { didSet { onChange?() } }
+    var bondRadius: Float = 0.10 { didSet { onChange?() } }
+    var showCellFrame: Bool = true { didSet { onChange?() } }
+    var showAxes: Bool = true { didSet { onChange?() } }
+    var showLabels: Bool = false { didSet { onChange?() } }
     /// Show live distance text above each displayed bond. Synced to
     /// scene.showBondDistances in syncFromScene/syncFromState.
-    @Published var showBondDistances: Bool = false { didSet { onChange?() } }
+    var showBondDistances: Bool = false { didSet { onChange?() } }
     /// Show the scale indicator overlay. Synced to scene.showScaleIndicator in
     /// syncFromScene(); the controller mirrors changes back into the Scene.
-    @Published var showScaleIndicator: Bool = false { didSet { onChange?() } }
+    var showScaleIndicator: Bool = false { didSet { onChange?() } }
     /// True when the loaded scene is a crystal (has a cell). Drives which
     /// crystal-only controls (Brillouin zone, k-path, supercell, slab) are shown.
     ///
@@ -45,7 +51,7 @@ final class SideBarState: ObservableObject {
     /// are hidden for a molecule, so a stale value carried over from a previous
     /// crystal would be unreachable in the UI yet still mirrored into the scene
     /// on the next sync.
-    @Published var isCrystal: Bool = false {
+    var isCrystal: Bool = false {
         didSet {
             enforceNonCrystalStructureControls()
             onChange?()
@@ -53,51 +59,51 @@ final class SideBarState: ObservableObject {
     }
     /// Runtime-only symmetry result for the current base crystal. It is read by
     /// the sidebar and never participates in view-state persistence.
-    @Published var crystalSymmetry: CrystalSymmetryAnalysis?
+    var crystalSymmetry: CrystalSymmetryAnalysis?
     /// Point-in-time structural summary of the current scene (atom count,
     /// formula, space group, ...). Nil when the viewer is empty. Never
     /// participates in view-state persistence.
-    @Published var structureSummary: StructureSummary? = nil
+    var structureSummary: StructureSummary? = nil
     /// Overlay the Brillouin-zone wireframe (crystal only). Synced to
     /// scene.showBrillouinZone in syncFromState().
-    @Published var showBrillouinZone: Bool = false { didSet { onChange?() } }
+    var showBrillouinZone: Bool = false { didSet { onChange?() } }
     /// Projection mode toggle (bound to camera.perspective): checked =
     /// orthographic, unchecked = perspective. Synced in syncFromState().
-    @Published var orthographic: Bool = true { didSet { onChange?() } }
+    var orthographic: Bool = true { didSet { onChange?() } }
     /// Hide the atomic structure (keep cell frame / axes / BZ). Synced to
     /// scene.showStructure in syncFromState().
-    @Published var showStructure: Bool = true { didSet { onChange?() } }
-    @Published var backgroundHex: String = "#101014" { didSet { onChange?() } }
+    var showStructure: Bool = true { didSet { onChange?() } }
+    var backgroundHex: String = "#101014" { didSet { onChange?() } }
     /// Second (bottom) background color; only meaningful when backgroundType is
     /// `.gradient_top`. Synced to scene.backgroundBottom in syncFromState().
-    @Published var backgroundBottomHex: String = "#000000" { didSet { onChange?() } }
+    var backgroundBottomHex: String = "#000000" { didSet { onChange?() } }
     /// Solid vs vertical-gradient background. Synced to scene.backgroundType.
-    @Published var backgroundType: BackgroundType = .solid { didSet { onChange?() } }
+    var backgroundType: BackgroundType = .solid { didSet { onChange?() } }
     /// Optional path to a background image file. Synced to
     /// scene.backgroundImagePath in syncFromState(). nil/empty = no image.
-    @Published var backgroundImagePath: String? = nil { didSet { onChange?() } }
+    var backgroundImagePath: String? = nil { didSet { onChange?() } }
     /// Anaglyph stereo rendering mode. Synced to scene.anaglyphMode.
-    @Published var anaglyphMode: AnaglyphMode = .off { didSet { onChange?() } }
+    var anaglyphMode: AnaglyphMode = .off { didSet { onChange?() } }
     /// Adjustable Phong lighting — mirrored from Scene.lighting so sliders bind
     /// straight through to the same Codable value the renderer/state file use.
-    @Published var lighting: Lighting = Lighting() { didSet { onChange?() } }
-    @Published var n1: Int = 1 { didSet { onChange?() } }
-    @Published var n2: Int = 1 { didSet { onChange?() } }
-    @Published var n3: Int = 1 { didSet { onChange?() } }
-    @Published var slabEnabled: Bool = false { didSet { onChange?() } }
-    @Published var slabA_h: Int = 0 { didSet { onChange?() } }
-    @Published var slabA_k: Int = 1 { didSet { onChange?() } }
-    @Published var slabA_l: Int = 0 { didSet { onChange?() } }
-    @Published var slabA_dist: Float = 0 { didSet { onChange?() } }
-    @Published var slabB_h: Int = 0 { didSet { onChange?() } }
-    @Published var slabB_k: Int = -1 { didSet { onChange?() } }
-    @Published var slabB_l: Int = 0 { didSet { onChange?() } }
-    @Published var slabB_dist: Float = 0 { didSet { onChange?() } }
+    var lighting: Lighting = Lighting() { didSet { onChange?() } }
+    var n1: Int = 1 { didSet { onChange?() } }
+    var n2: Int = 1 { didSet { onChange?() } }
+    var n3: Int = 1 { didSet { onChange?() } }
+    var slabEnabled: Bool = false { didSet { onChange?() } }
+    var slabA_h: Int = 0 { didSet { onChange?() } }
+    var slabA_k: Int = 1 { didSet { onChange?() } }
+    var slabA_l: Int = 0 { didSet { onChange?() } }
+    var slabA_dist: Float = 0 { didSet { onChange?() } }
+    var slabB_h: Int = 0 { didSet { onChange?() } }
+    var slabB_k: Int = -1 { didSet { onChange?() } }
+    var slabB_l: Int = 0 { didSet { onChange?() } }
+    var slabB_dist: Float = 0 { didSet { onChange?() } }
     /// Coordination analysis is a runtime-only opt-in. It is deliberately not
     /// mirrored into Scene or persisted state: changing files must not serialize
     /// derived neighbor data into a document.
-    @Published var coordinationEnabled: Bool = false { didSet { onChange?() } }
-    @Published var coordinationRadiusScale: Float = CoordinationAnalyzer.defaultRadiusScale {
+    var coordinationEnabled: Bool = false { didSet { onChange?() } }
+    var coordinationRadiusScale: Float = CoordinationAnalyzer.defaultRadiusScale {
         didSet {
             let bounded = min(2.0, max(0.50, coordinationRadiusScale))
             if coordinationRadiusScale != bounded {
@@ -107,100 +113,100 @@ final class SideBarState: ObservableObject {
             }
         }
     }
-    @Published var showCoordinationColors: Bool = false { didSet { onChange?() } }
+    var showCoordinationColors: Bool = false { didSet { onChange?() } }
     /// Runtime-only readouts populated by MainWindowController. These are not
     /// scene fields and therefore do not participate in state-file persistence.
-    @Published var coordinationStatusText: String = "Off"
-    @Published var coordinationSummaryText: String = ""
-    @Published var coordinationAnalysisAvailable = false
+    var coordinationStatusText: String = "Off"
+    var coordinationSummaryText: String = ""
+    var coordinationAnalysisAvailable = false
     /// Runtime-only first-shell polyhedron metrics derived from the current
     /// coordination analysis (volume, bond-length distortion, angle deviation).
     /// The controller computes these on a background queue; not persisted.
-    @Published var polyhedronSummaryText: String = ""
+    var polyhedronSummaryText: String = ""
     /// Runtime-only two-structure comparison status (reference name + RMSD).
     /// Empty when no comparison is active. Not persisted.
-    @Published var comparisonStatusText: String = ""
+    var comparisonStatusText: String = ""
     /// Draw the comparison displacement arrows in the viewport. Runtime-only
     /// (the comparison reference itself is never persisted).
-    @Published var showComparisonArrows: Bool = false { didSet { onChange?() } }
+    var showComparisonArrows: Bool = false { didSet { onChange?() } }
     /// True while a two-structure comparison is being computed off the main
     /// thread. The sidebar disables the arrow toggle and export button during
     /// this window so the user cannot act on a result that does not yet exist.
     /// Not a scene field and not persisted.
-    @Published var comparisonCalculating: Bool = false
+    var comparisonCalculating: Bool = false
     // --- Electronic-structure graph interaction ---------------------------------
     // View-only state driving the band/DOS grapher views. None of these are scene
     // fields, so they do not participate in state-file persistence. The controller
     // mirrors them into the grapher views from syncFromState() / the onChange hook.
     /// Master enable for the electronic-structure section. Hides the section when false.
-    @Published var electronicStructureEnabled: Bool = false { didSet { onChange?() } }
+    var electronicStructureEnabled: Bool = false { didSet { onChange?() } }
     /// When true, the grapher y-axis is clipped to energyWindowMin...energyWindowMax.
-    @Published var energyWindowEnabled: Bool = false { didSet { onChange?() } }
-    @Published var energyWindowMin: Float = -10 { didSet { onChange?() } }
-    @Published var energyWindowMax: Float = 10 { didSet { onChange?() } }
+    var energyWindowEnabled: Bool = false { didSet { onChange?() } }
+    var energyWindowMin: Float = -10 { didSet { onChange?() } }
+    var energyWindowMax: Float = 10 { didSet { onChange?() } }
     /// Fermi-level shift applied to the displayed energies (eV).
-    @Published var fermiShift: Float = 0 { didSet { onChange?() } }
+    var fermiShift: Float = 0 { didSet { onChange?() } }
     /// Live cursor readout text ("E = ... eV" / "E = ... eV, DOS = ...").
     /// Set by the controller from the grapher's cursor callback; not a scene field.
-    @Published var electronicStructureCursorText: String = ""
+    var electronicStructureCursorText: String = ""
     /// Computed band-gap summary text (e.g. "Eg = 1.23 eV (direct)").
     /// Set by the controller; not a scene field.
-    @Published var bandGapSummary: String = ""
+    var bandGapSummary: String = ""
     /// Explicit band selection for the band-surface plot. Keys are
     /// spin*10_000+band (BandSurfaceBandInfo.selectionKey). The controller
     /// installs the effective selection (default: the 2 bands closest to E_f)
     /// at load, so the picker mirrors the displayed sheets. User edits flow
     /// through onChange -> the controller rebuilds the surface.
-    @Published var bandSurfaceBandSelection: Set<Int> = [] { didSet { onChange?() } }
+    var bandSurfaceBandSelection: Set<Int> = [] { didSet { onChange?() } }
     /// Candidate bands offered by the band-surface band picker (near E_f).
     /// Controller-set display state; not user-editable, not persisted.
-    @Published var bandSurfaceCandidates: [BandSurfaceBandInfo] = []
+    var bandSurfaceCandidates: [BandSurfaceBandInfo] = []
     /// Selection currently displayed (keys of the built sheets). Controller-set.
-    @Published private(set) var bandSurfaceEffectiveSelection: Set<Int> = []
+    private(set) var bandSurfaceEffectiveSelection: Set<Int> = []
     /// Install the effective selection (keys of the built sheets). Controller-set;
     /// not user-editable, not persisted.
     func setBandSurfaceEffectiveSelection(_ selection: Set<Int>) {
         bandSurfaceEffectiveSelection = selection
     }
     /// Ask the controller to re-select the N bands closest to E_f.
-    var onBandSurfaceClosestCount: ((Int) -> Void)?
+    @ObservationIgnored var onBandSurfaceClosestCount: ((Int) -> Void)?
     /// Runtime-only distribution analysis derived from the coordination result.
     /// Nil when coordination is disabled or analysis is unavailable. Not a
     /// scene field and not persisted.
-    @Published var distributionAnalysis: DistributionAnalysis?
+    var distributionAnalysis: DistributionAnalysis?
     /// Whether the distribution analysis (bond/angle/RDF) is available.
-    @Published var distributionAnalysisAvailable = false
+    var distributionAnalysisAvailable = false
     /// Present the neighbor table panel for the current coordination analysis.
     /// The controller owns the NeighborTableView and lazily creates the window.
-    var onShowNeighborTable: (() -> Void)?
+    @ObservationIgnored var onShowNeighborTable: (() -> Void)?
     /// Present the first-shell polyhedron metrics panel. The controller owns
     /// the PolyhedronTableView and lazily creates the window.
-    var onShowPolyhedronTable: (() -> Void)?
+    @ObservationIgnored var onShowPolyhedronTable: (() -> Void)?
     /// Export the distribution analysis as CSV. The controller presents a save
     /// panel and writes the CSV text. Not a scene field.
-    var onExportDistributionCSV: ((DistributionAnalysis) -> Void)?
+    @ObservationIgnored var onExportDistributionCSV: ((DistributionAnalysis) -> Void)?
     /// Present the two-structure comparison panel. The controller owns the
     /// reference structure and the panel, and lazily creates the window.
-    var onShowComparison: (() -> Void)?
+    @ObservationIgnored var onShowComparison: (() -> Void)?
     /// Clear the active two-structure comparison (reference, arrows, readouts).
-    var onClearComparison: (() -> Void)?
+    @ObservationIgnored var onClearComparison: (() -> Void)?
     /// Export the active comparison summary as CSV. The controller presents a
     /// save panel and writes the per-match data. Not a scene field.
-    var onExportComparisonCSV: (() -> Void)?
+    @ObservationIgnored var onExportComparisonCSV: (() -> Void)?
     /// Computed electronic-analysis report (band or DOS). Set by the controller
     /// from the actually-displayed graph (DOS takes viewport precedence); nil
     /// when neither graph is available. Not a scene field.
-    @Published var electronicAnalysisReport: ElectronicAnalysisReport?
-    @Published var measurementMode: MeasurementMode = .none { didSet { onChange?() } }
+    var electronicAnalysisReport: ElectronicAnalysisReport?
+    var measurementMode: MeasurementMode = .none { didSet { onChange?() } }
     /// k-path state (crystal only). points carry fractional coords + labels; when
     /// empty the editor offers the default high-symmetry path for the structure.
-    @Published var kPathPoints: [KPoint] = [] { didSet { kPathDidChange() } }
+    var kPathPoints: [KPoint] = [] { didSet { kPathDidChange() } }
     /// Indices i such that there is NO segment between kPathPoints[i] and
     /// kPathPoints[i+1]. Represents disconnected high-symmetry segments.
-    @Published var kPathBreaks: Set<Int> = [] { didSet { kPathDidChange() } }
+    var kPathBreaks: Set<Int> = [] { didSet { kPathDidChange() } }
     /// Runtime-only physical reciprocal-space readouts aligned with kPathPoints.
     /// These are derived from the loaded scene cell and are not persisted.
-    @Published private(set) var kPathDistanceReadouts: [KPathDistanceReadout] = []
+    private(set) var kPathDistanceReadouts: [KPathDistanceReadout] = []
     /// The final cumulative connected route distance, when the route is valid.
     /// A nil value means the route or reciprocal basis contains invalid data.
     var kPathTotalDistance: Float? {
@@ -209,22 +215,21 @@ final class SideBarState: ObservableObject {
     /// UI-only: when true the user is editing the k-path by clicking BZ landmarks.
     /// Forces Brillouin-zone visibility on (handled in syncFromState). Exiting
     /// this mode does not itself change the route.
-    @Published var editKPathOnBZ: Bool = false { didSet { onChange?() } }
+    var editKPathOnBZ: Bool = false { didSet { onChange?() } }
     /// Runtime-only reciprocal-editor availability for the current base scene.
     /// A failed BZ build or framing attempt sets the reason; scene/frame installs
     /// clear it so a later scene can be tried independently.
-    @Published var reciprocalEditorStatusText: String? = nil
+    var reciprocalEditorStatusText: String? = nil
     var reciprocalEditorAvailable: Bool { reciprocalEditorStatusText == nil }
     /// Per-segment k-path sampling density used when building the KPath for export.
     /// UI-only preference (not a scene field); the controller stamps it onto the
     /// route before exporting. Defaults to the KPath default of 20.
-    @Published var kPathSampling: Int = 20
+    var kPathSampling: Int = 20
     /// Route provenance, mirrored from the scene. This is the source of truth for
     /// the route's identity: user-edit mutations set it to `.userEdited` (and clear
     /// the signature), `resetToDefault` / the controller set it to `.generated`,
     /// and undo restores the value captured beforehand. The controller's
-    /// syncFromState copies it through to the scene; it is intentionally not
-    /// @Published because it never drives a view directly.
+    /// syncFromState copies it through to the scene; it never drives a view directly.
     var kPathProvenance: KPathProvenance = .generated
     /// Structure signature for generated routes; nil when user-edited. Mirrored
     /// from the scene and restored by undo exactly like kPathProvenance.
@@ -245,68 +250,66 @@ final class SideBarState: ObservableObject {
     /// Bumped once per whole-route replacement (replaceKPath) so the controller can
     /// clear a stale node selection and the SideBar can drop its local editor draft.
     /// Single-node edits (updateLabel, updateKPathPoint, move, remove, append, ...)
-    /// leave it untouched, so editing a selected node keeps its highlight. @Published
-    /// so SwiftUI can observe it.
-     @Published private(set) var routeGeneration = 0
-     /// Bumped once per view reset so the SideBar clears its local selected node/editor
-     /// (a view reset is a natural clearing point for the transient highlight, but it
-     /// does NOT replace the route, so routeGeneration must stay untouched).
-     @Published private(set) var viewResetGeneration = 0
+    /// leave it untouched, so editing a selected node keeps its highlight.
+    private(set) var routeGeneration = 0
+    /// Bumped once per view reset so the SideBar clears its local selected node/editor
+    /// (a view reset is a natural clearing point for the transient highlight, but it
+    /// does NOT replace the route, so routeGeneration must stay untouched).
+    private(set) var viewResetGeneration = 0
     /// Whether an undo is available. Drives the "Undo" control's disabled state so it
     /// stays enabled after a Clear (the pre-clear route is restorable) and is cleared
     /// whenever the route is reset/loaded.
     var canUndo: Bool { !kPathUndo.isEmpty }
     /// Isosurface controls (only meaningful when the scene carries a scalarField).
     /// sliderRange is set by the controller from the field's [minValue, maxValue].
-    @Published var showIsoSurface: Bool = true { didSet { onChange?() } }
-    @Published var isoLevel: Float = 0 { didSet { onChange?() } }
-    @Published var isoRange: ClosedRange<Float> = 0...1
+    var showIsoSurface: Bool = true { didSet { onChange?() } }
+    var isoLevel: Float = 0 { didSet { onChange?() } }
+    var isoRange: ClosedRange<Float> = 0...1
     /// Multiple independent isosurface specs. Empty = legacy ±pair behavior.
     /// Non-empty = render exactly the enabled specs. Capped at 8.
-    @Published var isoSurfaces: [IsoSurfaceSpec] = [] { didSet { onChange?() } }
+    var isoSurfaces: [IsoSurfaceSpec] = [] { didSet { onChange?() } }
     /// Small palette used to seed colors for newly-added iso specs.
     private static let isoPalette: [String] = ["#1f6f99", "#f1773f", "#3fae5a",
         "#a051b8", "#d62728", "#17becf", "#bcbd22", "#e694c4"]
     /// Index into isoPalette for the next added spec.
     private var nextIsoPaletteIndex = 0
     /// Display-only clipping plane (crystal only). nil = no clipping.
-    @Published var clipPlane: ClipPlane? { didSet { onChange?() } }
+    var clipPlane: ClipPlane? { didSet { onChange?() } }
     /// True when a volumetric field is present — the sidebar gates the
     /// Isosurface section on this so structure-only files show no empty controls.
     var hasScalarField: Bool = false
     /// Multi-orbital cube selection. The picker is shown only when orbitalCount > 1.
-    @Published var currentOrbital: Int = 0 { didSet { onChange?() } }
-    @Published var orbitalCount: Int = 0
+    var currentOrbital: Int = 0 { didSet { onChange?() } }
+    var orbitalCount: Int = 0
     /// True when a Fermi surface (BXSF) is present — the sidebar gates the
     /// Fermi Surface section on this so structure-only files show no empty controls.
     var hasFermiSurface: Bool = false
     /// Toggle the Fermi-surface overlay. Synced to scene.showFermiSurface in
     /// syncFromState(); meaningful only when hasFermiSurface is true.
-    @Published var showFermiSurface: Bool = true { didSet { onChange?() } }
+    var showFermiSurface: Bool = true { didSet { onChange?() } }
     /// True when a 2D scalar grid (DATAGRID_2D) is present — the sidebar gates the
     /// Color Plane section on this so structure-only files show no empty controls.
     var hasGrid2D: Bool = false
     /// Toggle the color-plane overlay. Synced in syncFromState(); when on, the
     /// 2D ColorPlaneView replaces the 3D canvas. Meaningful only when hasGrid2D.
-    @Published var showColorPlane: Bool = true { didSet { onChange?() } }
+    var showColorPlane: Bool = true { didSet { onChange?() } }
     /// Colormap for the 2D color plane. Defaults to .viridis.
-    @Published var colorPlaneColormap: Colormap = .viridis { didSet { onChange?() } }
+    var colorPlaneColormap: Colormap = .viridis { didSet { onChange?() } }
     /// Whether contour lines are drawn over the color plane.
-    @Published var colorPlaneContourEnabled: Bool = true { didSet { onChange?() } }
+    var colorPlaneContourEnabled: Bool = true { didSet { onChange?() } }
     /// Number of contour levels (2...20).
-    @Published var colorPlaneContourCount: Int = 6 { didSet { onChange?() } }
+    var colorPlaneContourCount: Int = 6 { didSet { onChange?() } }
     /// 3D volume slices: sample the scalar field on arbitrary fractional planes.
     /// Empty = none; cap 3. Synced from scene.volumeSlices.
-    @Published var volumeSlices: [VolumeSlice] = [] { didSet { onChange?() } }
+    var volumeSlices: [VolumeSlice] = [] { didSet { onChange?() } }
     // --- Region integration (view-state only, NOT persisted) ---------------------
     /// Gated on hasScalarField. The controller recomputes the integral when these
     /// inputs change and writes the summary back into `regionResultSummary`.
-    @Published var regionShape: RegionShape = .box { didSet { onRegionChange?() } }
-    @Published var regionCenter: SIMD3<Float> = .zero { didSet { onRegionChange?() } }
-    @Published var regionHalfExtents: SIMD3<Float> = SIMD3<Float>(2, 2, 2) { didSet { onRegionChange?() } }
-    @Published var regionRadius: Float = 2 { didSet { onRegionChange?() } }
-    /// Live single-line readout set by the controller. Not @Published (set on load
-    /// and on region recompute, not via didSet).
+    var regionShape: RegionShape = .box { didSet { onRegionChange?() } }
+    var regionCenter: SIMD3<Float> = .zero { didSet { onRegionChange?() } }
+    var regionHalfExtents: SIMD3<Float> = SIMD3<Float>(2, 2, 2) { didSet { onRegionChange?() } }
+    var regionRadius: Float = 2 { didSet { onRegionChange?() } }
+    /// Live single-line readout set by the controller on load and on region recompute.
     var regionResultSummary: String = ""
     /// Error text when the region contains no samples. nil = no error.
     var regionComputeError: String? = nil
@@ -314,164 +317,163 @@ final class SideBarState: ObservableObject {
     var regionWholeFieldSummary: String = ""
     /// Invoked when the user taps the background-image "Choose…" button. The
     /// controller presents an NSOpenPanel and sets backgroundImagePath.
-    var onPickBackgroundImage: (() -> Void)?
+    @ObservationIgnored var onPickBackgroundImage: (() -> Void)?
     /// Invoked when any region input changes. MainWindowController wires this to
     /// recompute the integral (guarded against unrelated sidebar changes).
-    var onRegionChange: (() -> Void)?
+    @ObservationIgnored var onRegionChange: (() -> Void)?
     /// Invoked when the user taps "Whole field". The controller computes
     /// RegionIntegration.integrateAll(field:) and writes the summary.
-    var onComputeWholeField: (() -> Void)?
+    @ObservationIgnored var onComputeWholeField: (() -> Void)?
     // --- Structure tools (runtime-only, not persisted) ---
-    @Published private(set) var cellRepresentation: CellRepresentation = .input
-    @Published private(set) var basisTransformHelp: String = ""
-    @Published private(set) var primitiveTransformAvailable = false
-    @Published private(set) var conventionalTransformAvailable = false
-    @Published var deformationMatrix: [Float] = [1,0,0, 0,1,0, 0,0,1] { didSet { onChange?() } }
-    @Published var clusterCenter: SIMD3<Float> = .zero { didSet { onChange?() } }
-    @Published var clusterRadius: Float = 5 { didSet { onChange?() } }
-    @Published var surfaceH: Int = 1 { didSet { onChange?() } }
-    @Published var surfaceK: Int = 0 { didSet { onChange?() } }
-    @Published var surfaceL: Int = 0 { didSet { onChange?() } }
-    @Published var surfaceLayers: Int = 4 { didSet { onChange?() } }
-    @Published var surfaceVacuum: Float = 10 { didSet { onChange?() } }
-    @Published var surfaceTermination: Int = 0 { didSet { onChange?() } }
-    @Published var surfaceStackCount: Int = 1 { didSet { onChange?() } }
-    @Published private(set) var surfaceTerminationOptions = 0
-    @Published private(set) var structureToolsStatusText = ""
-    @Published private(set) var surfaceStatusText = ""
-    @Published private(set) var surfaceBuilderAvailable = false
+    private(set) var cellRepresentation: CellRepresentation = .input
+    private(set) var basisTransformHelp: String = ""
+    private(set) var primitiveTransformAvailable = false
+    private(set) var conventionalTransformAvailable = false
+    var deformationMatrix: [Float] = [1,0,0, 0,1,0, 0,0,1] { didSet { onChange?() } }
+    var clusterCenter: SIMD3<Float> = .zero { didSet { onChange?() } }
+    var clusterRadius: Float = 5 { didSet { onChange?() } }
+    var surfaceH: Int = 1 { didSet { onChange?() } }
+    var surfaceK: Int = 0 { didSet { onChange?() } }
+    var surfaceL: Int = 0 { didSet { onChange?() } }
+    var surfaceLayers: Int = 4 { didSet { onChange?() } }
+    var surfaceVacuum: Float = 10 { didSet { onChange?() } }
+    var surfaceTermination: Int = 0 { didSet { onChange?() } }
+    var surfaceStackCount: Int = 1 { didSet { onChange?() } }
+    private(set) var surfaceTerminationOptions = 0
+    private(set) var structureToolsStatusText = ""
+    private(set) var surfaceStatusText = ""
+    private(set) var surfaceBuilderAvailable = false
     // --- Structure editing (runtime-only, not persisted) ---
-    @Published private(set) var structureEditingAvailable = false
-    @Published private(set) var structureEditStatusText = ""
-    @Published var latticeA: Float = 0
-    @Published var latticeB: Float = 0
-    @Published var latticeC: Float = 0
-    @Published var latticeAlpha: Float = 0
-    @Published var latticeBeta: Float = 0
-    @Published var latticeGamma: Float = 0
-    @Published var defectElementSymbol: String = "Si"
-    @Published var interstitialFracX: Float = 0.5
-    @Published var interstitialFracY: Float = 0.5
-    @Published var interstitialFracZ: Float = 0.5
-    @Published var displaceDeltaX: Float = 0
-    @Published var displaceDeltaY: Float = 0
-    @Published var displaceDeltaZ: Float = 0
-    @Published var displaceAllAtoms = true
-    var onInsertInterstitial: (() -> Void)?
-    var onRemoveSelectedAtoms: (() -> Void)?
-    var onSubstituteSelected: (() -> Void)?
-    var onDisplaceAtoms: (() -> Void)?
-    var onApplyLattice: (() -> Void)?
-    var onResetLattice: (() -> Void)?
-    var onExportStructure: ((StructureExportFormat) -> Void)?
+    private(set) var structureEditingAvailable = false
+    private(set) var structureEditStatusText = ""
+    var latticeA: Float = 0
+    var latticeB: Float = 0
+    var latticeC: Float = 0
+    var latticeAlpha: Float = 0
+    var latticeBeta: Float = 0
+    var latticeGamma: Float = 0
+    var defectElementSymbol: String = "Si"
+    var interstitialFracX: Float = 0.5
+    var interstitialFracY: Float = 0.5
+    var interstitialFracZ: Float = 0.5
+    var displaceDeltaX: Float = 0
+    var displaceDeltaY: Float = 0
+    var displaceDeltaZ: Float = 0
+    var displaceAllAtoms = true
+    @ObservationIgnored var onInsertInterstitial: (() -> Void)?
+    @ObservationIgnored var onRemoveSelectedAtoms: (() -> Void)?
+    @ObservationIgnored var onSubstituteSelected: (() -> Void)?
+    @ObservationIgnored var onDisplaceAtoms: (() -> Void)?
+    @ObservationIgnored var onApplyLattice: (() -> Void)?
+    @ObservationIgnored var onResetLattice: (() -> Void)?
+    @ObservationIgnored var onExportStructure: ((StructureExportFormat) -> Void)?
     /// True when the current scene is a z-parallel 2D slab whose vacuum the
     /// surface-vacuum slider can adjust live (not just at build time).
-    @Published private(set) var surfaceVacuumAdjustable = false
-    var onApplyBasisTransform: ((CellRepresentation) -> Void)?
-    var onApplyDeformation: (() -> Void)?
-    var onCutCluster: (() -> Void)?
-    var onBuildSurface: (() -> Void)?
-    var onSurfaceVacuumChange: (() -> Void)?
+    private(set) var surfaceVacuumAdjustable = false
+    @ObservationIgnored var onApplyBasisTransform: ((CellRepresentation) -> Void)?
+    @ObservationIgnored var onApplyDeformation: (() -> Void)?
+    @ObservationIgnored var onCutCluster: (() -> Void)?
+    @ObservationIgnored var onBuildSurface: (() -> Void)?
+    @ObservationIgnored var onSurfaceVacuumChange: (() -> Void)?
     /// True when a forceSet (parsed from a QE output) is present — the sidebar
     /// gates the Forces section on this so force-less files show no empty controls.
     var hasForceSet: Bool = false
     /// Draw force arrows (when a forceSet is present). Synced to scene.showForces
     /// in syncFromState(); meaningless without a forceSet.
-    @Published var showForces: Bool = true { didSet { onChange?() } }
+    var showForces: Bool = true { didSet { onChange?() } }
     /// Å-per-(eV/Å) arrow-length multiplier. Synced to scene.forceScale.
-    @Published var forceScale: Float = 50.0 { didSet { onChange?() } }
+    var forceScale: Float = 50.0 { didSet { onChange?() } }
     /// MSAA sample count for the Metal render target. Bound to the Appearance
     /// sidebar picker (Off/2x/4x/8x); the raw value IS the sample count.
-    @Published var msaaSampleCount: Int = 1 { didSet { onChange?() } }
+    var msaaSampleCount: Int = 1 { didSet { onChange?() } }
     /// Scene-object opacity (0 = transparent, 1 = opaque). At 1.0 the output is
     /// identical to the original opaque path.
-    @Published var opacity: Float = 1.0 { didSet { onChange?() } }
+    var opacity: Float = 1.0 { didSet { onChange?() } }
     /// Line width in pixels for scene lines. 1 = original 1px.
-    @Published var lineWidth: Float = 1.0 { didSet { onChange?() } }
+    var lineWidth: Float = 1.0 { didSet { onChange?() } }
     /// Depth-cueing (fog) strength: 0 = off; >0 fades distant fragments.
-    @Published var depthCueingStrength: Float = 0.0 { didSet { onChange?() } }
+    var depthCueingStrength: Float = 0.0 { didSet { onChange?() } }
     /// Ambient-occlusion strength: 0 = off; >0 darkens atoms/bonds.
-    @Published var aoStrength: Float = 0.0 { didSet { onChange?() } }
+    var aoStrength: Float = 0.0 { didSet { onChange?() } }
     /// Soft-shadow strength: 0 = off; >0 darkens sides of atoms/bonds.
-    @Published var shadowStrength: Float = 0.0 { didSet { onChange?() } }
+    var shadowStrength: Float = 0.0 { didSet { onChange?() } }
     /// AO quality level (0 = off, 1 = low, 2 = medium, 3 = high).
-    @Published var aoQuality: Int = 2 { didSet { onChange?() } }
+    var aoQuality: Int = 2 { didSet { onChange?() } }
     /// Soft-shadow quality level (0 = off, 1 = low, 2 = medium, 3 = high).
-    @Published var shadowQuality: Int = 2 { didSet { onChange?() } }
+    var shadowQuality: Int = 2 { didSet { onChange?() } }
     // --- Tier-1 rendering appearance + display controls ------------------------
     // Mirrors Scene fields; each change fires onChange so the controller's
     // syncFromState pushes them into the scene for render + persistence.
     /// Geometry tessellation quality: 0 = Off (legacy fixed counts, byte-identical
     /// output); 16/24/32/48 scale sphere lat/lon and cylinder radial segments.
-    @Published var tessellationFactor: Int = 0 { didSet { onChange?() } }
+    var tessellationFactor: Int = 0 { didSet { onChange?() } }
     /// Crystal cell drawn as lit rods (XCrySDen "Crystal Cells As Rods") instead
     /// of unlit lines.
-    @Published var cellRodsEnabled: Bool = false { didSet { onChange?() } }
+    var cellRodsEnabled: Bool = false { didSet { onChange?() } }
     /// Cell-rod thickness multiplier (× hydrogen covalent radius).
-    @Published var cellRodFactor: Float = 0.35 { didSet { onChange?() } }
+    var cellRodFactor: Float = 0.35 { didSet { onChange?() } }
     /// Active atom color scheme.
-    @Published var atomColorScheme: AtomColorScheme = .elemental { didSet { onChange?() } }
+    var atomColorScheme: AtomColorScheme = .elemental { didSet { onChange?() } }
     /// Unicolor bonds: all bonds rendered in one color instead of per-atom.
-    @Published var unicolorBonds: Bool = false { didSet { onChange?() } }
+    var unicolorBonds: Bool = false { didSet { onChange?() } }
     /// Hex color used when unicolorBonds is on.
-    @Published var unicolorBondHex: String = "#808080" { didSet { onChange?() } }
+    var unicolorBondHex: String = "#808080" { didSet { onChange?() } }
     /// H-bond detection/display settings.
-    @Published var hbondSettings: HbondSettings = HbondSettings() { didSet { onChange?() } }
+    var hbondSettings: HbondSettings = HbondSettings() { didSet { onChange?() } }
     /// Molecular (solvent-accessible style) surface settings.
-    @Published var molecularSurfaceSettings: MolecularSurfaceSettings = MolecularSurfaceSettings() {
+    var molecularSurfaceSettings: MolecularSurfaceSettings = MolecularSurfaceSettings() {
         didSet { onChange?() }
     }
     /// Unit-cell repetition display mode.
-    @Published var repetitionMode: RepetitionMode = .unitCell { didSet { onChange?() } }
+    var repetitionMode: RepetitionMode = .unitCell { didSet { onChange?() } }
     /// Per-element display overrides keyed by atomic number; empty = inherit CPK.
-    @Published var elementOverrides: [Int: ElementOverride] = [:] { didSet { onChange?() } }
+    var elementOverrides: [Int: ElementOverride] = [:] { didSet { onChange?() } }
     /// Multi-light rig. Empty = legacy single light (byte-identical output);
     /// non-empty uses these sources in the renderer.
-    @Published var lights: [SceneLightSource] = [] { didSet { onChange?() } }
+    var lights: [SceneLightSource] = [] { didSet { onChange?() } }
     /// Human-readable force/energy/stress readout for the Forces sidebar section,
-    /// set by the controller from scene.forceSet on every render. Not @Published:
-    /// it changes only when the scene reloads, so a plain assignment suffices.
+    /// set by the controller from scene.forceSet when its text changes.
     var forceSummary: String = ""
     /// AXSF animation playback state. frameCount is 1 for non-animated files
     /// (the playback UI is hidden in that case). isPlaying drives a timer in
     /// MainWindowController; frameIndex advances it and reloads the frame.
-    @Published var isPlaying: Bool = false { didSet { onChange?() } }
-    @Published var frameIndex: Int = 0 { didSet { onChange?() } }
-    @Published var frameCount: Int = 0 { didSet { onChange?() } }
+    var isPlaying: Bool = false { didSet { onChange?() } }
+    var frameIndex: Int = 0 { didSet { onChange?() } }
+    var frameCount: Int = 0 { didSet { onChange?() } }
     /// Per-frame playback multiplier. View-only (not persisted). The playback
     /// timer's interval is `0.1 / max(0.1, playbackSpeed)` (clamped 0.1...20
     /// defensively in the controller).
-    @Published var playbackSpeed: Float = 1.0 { didSet { onChange?() } }
+    var playbackSpeed: Float = 1.0 { didSet { onChange?() } }
     /// When true the playback timer wraps from the last frame back to 0 instead
     /// of stopping. View-only (not persisted).
-    @Published var loopPlayback: Bool = false { didSet { onChange?() } }
+    var loopPlayback: Bool = false { didSet { onChange?() } }
     /// Whether to draw the trajectory-trail line strip through each atom's
     /// per-frame positions. View-only; the controller computes the vertex strip
     /// from the loaded frames and pushes it to the renderer.
-    @Published var showTrajectoryTrails: Bool = false { didSet { onChange?() } }
+    var showTrajectoryTrails: Bool = false { didSet { onChange?() } }
     /// Evenly-sampled thumbnail images for the timeline strip (at most
     /// TimelineThumbnails.maxCount, always including frame 0). Runtime-only;
     /// populated by the controller on a background queue, never persisted.
-    @Published private(set) var timelineThumbnails: [CGImage] = []
+    private(set) var timelineThumbnails: [CGImage] = []
     /// Per-frame derived metrics (volume, energy, force, RMSD). Runtime-only;
     /// populated by the controller, never persisted.
-    @Published var frameMetrics: [FrameMetric] = []
+    var frameMetrics: [FrameMetric] = []
     /// When true, playback scrubs through centroid-aligned frames so the
     /// trajectory's center of mass stays fixed. View-only; the controller loads
     /// and caches the aligned frames (cleared when toggled off).
-    @Published var alignTrajectory: Bool = false { didSet { onChange?() } }
-    var onChange: (() -> Void)?
+    var alignTrajectory: Bool = false { didSet { onChange?() } }
+    @ObservationIgnored var onChange: (() -> Void)?
     /// Invoked to present the per-frame metrics plot window.
-    var onShowFramePlots: (() -> Void)?
+    @ObservationIgnored var onShowFramePlots: (() -> Void)?
     /// Invoked when the user taps a timeline thumbnail; the controller sets
     /// state.frameIndex to the thumbnail's source frame index.
-    var onSeekToThumbnail: ((Int) -> Void)?
+    @ObservationIgnored var onSeekToThumbnail: ((Int) -> Void)?
     /// Invoked to present a save panel and write the per-frame metrics CSV.
-    var onExportFrameMetricsCSV: ((String) -> Void)?
+    @ObservationIgnored var onExportFrameMetricsCSV: ((String) -> Void)?
     /// Invoked (with the chosen save URL) to export the animation as GIF/APNG/MP4.
-    var onExportAnimation: ((URL) -> Void)?
+    @ObservationIgnored var onExportAnimation: ((URL) -> Void)?
     /// Invoked (with the chosen save URL) to save the current project.
-    var onSaveProject: ((URL) -> Void)?
+    @ObservationIgnored var onSaveProject: ((URL) -> Void)?
     /// Whether the trajectory-trail overlay has been computed for the current
     /// animation (so the controller can avoid redundant frame loads).
     var trajectoryTrailsAvailable = false
@@ -491,16 +493,16 @@ final class SideBarState: ObservableObject {
         timelineThumbnails = images
     }
     /// Invoked when the user taps "Reset View" in the sidebar.
-    var onResetView: (() -> Void)?
+    @ObservationIgnored var onResetView: (() -> Void)?
     /// Invoked when the user chooses one of the standard crystallographic
     /// orientations in the Display section.
-    var onStandardCrystalView: ((StandardCrystalView) -> Void)?
+    @ObservationIgnored var onStandardCrystalView: ((StandardCrystalView) -> Void)?
     /// Camera bookmark actions are wired by MainWindowController. Slot indices
     /// are validated again by the controller because SwiftUI callbacks can outlive
     /// the row that created them.
-    var onSaveCameraBookmark: ((Int) -> Void)?
-    var onRecallCameraBookmark: ((Int) -> Void)?
-    var onClearCameraBookmark: ((Int) -> Void)?
+    @ObservationIgnored var onSaveCameraBookmark: ((Int) -> Void)?
+    @ObservationIgnored var onRecallCameraBookmark: ((Int) -> Void)?
+    @ObservationIgnored var onClearCameraBookmark: ((Int) -> Void)?
     /// Export the given k-path in the requested format (the controller presents
     /// a save panel and writes the text). `.qe` => QE K_POINTS crystal;
     /// `.qeCrystalB` => QE K_POINTS crystal_b band-path rows, one special point
@@ -508,51 +510,51 @@ final class SideBarState: ObservableObject {
     /// K_POINTS tpiba_b rows converted through the active cell; `.wannier90` =>
     /// Wannier90 kpoint_path block; `.kpf` => XCrySDen native k-path file;
     /// `.vasp` => VASP line-mode KPOINTS.
-    var onExportKPath: ((KPath, KPathExportFormat) -> Void)?
+    @ObservationIgnored var onExportKPath: ((KPath, KPathExportFormat) -> Void)?
     /// Import a k-path from a file (the controller presents an open panel and
     /// parses the chosen route). Imported routes are marked user-edited exactly
     /// like other user edits, so they are never auto-regenerated when the
     /// structure changes.
-    var onImportKPath: (() -> Void)?
+    @ObservationIgnored var onImportKPath: (() -> Void)?
     /// Recalculate the default high-symmetry route for the current scene and
     /// install it (the "Default" control). The controller owns the scene, so it
     /// wires this to recompute `makeDefaultKPath`.
-    var onResetKPath: (() -> Void)?
+    @ObservationIgnored var onResetKPath: (() -> Void)?
     /// Select (or deselect, nil) the route node at `index` in the BZ viewport. The
     /// sidebar route list invokes this on tap; the controller wires it to highlight
     /// the node. Whole-route replacements clear the selection on their own, so this
     /// callback only needs to forward the index.
-    var onSelectKPathNode: ((Int?) -> Void)?
+    @ObservationIgnored var onSelectKPathNode: ((Int?) -> Void)?
     /// Present the atom table panel for the current scene. The controller owns the
     /// AtomTableView and lazily creates the auxiliary window on first use.
-    var onShowAtomTable: (() -> Void)?
+    @ObservationIgnored var onShowAtomTable: (() -> Void)?
     /// Export the electronic-analysis report as text. The controller presents a
     /// save panel and writes `summaryText`. Not a scene field.
-    var onExportElectronicAnalysisText: ((ElectronicAnalysisReport) -> Void)?
+    @ObservationIgnored var onExportElectronicAnalysisText: ((ElectronicAnalysisReport) -> Void)?
     /// Export the electronic-analysis report as CSV. The controller presents a
     /// save panel and writes `csv`. Not a scene field.
-    var onExportElectronicAnalysisCSV: ((ElectronicAnalysisReport) -> Void)?
+    @ObservationIgnored var onExportElectronicAnalysisCSV: ((ElectronicAnalysisReport) -> Void)?
     // --- Powder XRD (view-state only, NOT persisted) -------------------------------
     /// Index into PowderXRD.wavelengthOptions for the selected incident radiation.
-    @Published var xrdWavelengthIndex: Int = 0 { didSet { onChange?() } }
+    var xrdWavelengthIndex: Int = 0 { didSet { onChange?() } }
     /// Maximum 2θ (degrees) computed and displayed.
-    @Published var xrdMaxTwoTheta: Float = 120 { didSet { onChange?() } }
+    var xrdMaxTwoTheta: Float = 120 { didSet { onChange?() } }
     /// Peak broadening FWHM (degrees 2θ) for the synthesized curve.
-    @Published var xrdFWHM: Float = 0.5 { didSet { onChange?() } }
+    var xrdFWHM: Float = 0.5 { didSet { onChange?() } }
     /// Toggle Miller-index labels above peak sticks.
-    @Published var xrdShowLabels: Bool = true { didSet { onChange?() } }
+    var xrdShowLabels: Bool = true { didSet { onChange?() } }
     /// When true and a volumetric field is present, project electron density
     /// instead of using nuclear scattering factors.
-    @Published var xrdUseElectronDensity: Bool = false { didSet { onChange?() } }
+    var xrdUseElectronDensity: Bool = false { didSet { onChange?() } }
     /// Computed XRD pattern for the current scene/settings. Set by the controller;
     /// nil when unavailable. Not a scene field.
-    @Published var xrdPattern: XRDPattern? = nil
+    var xrdPattern: XRDPattern? = nil
     /// Human-readable status text ("N peaks · source: ..."). Not a scene field.
-    @Published var xrdStatusText: String = ""
+    var xrdStatusText: String = ""
     /// Present the standalone Powder XRD graph window.
-    var onShowXRDWindow: (() -> Void)?
+    @ObservationIgnored var onShowXRDWindow: (() -> Void)?
     /// Export the current XRD pattern as CSV.
-    var onExportXRDCSV: (() -> Void)?
+    @ObservationIgnored var onExportXRDCSV: (() -> Void)?
 
     /// Apply a publication preset's quality settings to this state. The preset
     /// is an action (not document state): it sets multiple quality fields at
@@ -970,9 +972,8 @@ final class SideBarState: ObservableObject {
         guard kPathPoints[index].frac != fractionalCoordinate || kPathPoints[index].label != bounded else { return }
         pushUndo()
         markUserEdited()
-        // Assign a whole new KPoint in one shot so @Published fires objectWillChange
-        // exactly once: an in-place frac-then-label update would otherwise publish an
-        // intermediate (new-coordinate, old-label) value to Combine subscribers.
+        // Assign a whole new KPoint in one shot so observers never see an
+        // intermediate (new-coordinate, old-label) value.
         mutateKPath {
             kPathPoints[index] = KPoint(fractionalCoordinate, bounded)
         }

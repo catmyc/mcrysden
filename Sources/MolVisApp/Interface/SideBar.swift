@@ -2,7 +2,7 @@ import SwiftUI
 import simd
 
 struct SideBar: View {
-    @ObservedObject var state: SideBarState
+    @Bindable var state: SideBarState
 
     // Light-direction steppers work in whole degrees; the slider reads/writes
     // the same Lighting.azimuth/elevation the shader consumes.
@@ -1744,7 +1744,7 @@ struct SideBar: View {
 }
 
 private struct SymmetrySection: View {
-    @ObservedObject var state: SideBarState
+    @Bindable var state: SideBarState
 
     var body: some View {
         Group {
