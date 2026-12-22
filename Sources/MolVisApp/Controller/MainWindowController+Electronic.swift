@@ -56,11 +56,18 @@ extension MainWindowController {
             state.setBandSurfaceEffectiveSelection([])
             return
         }
+        // Install silently and record the loaded sheets as already built. A sync
+        // triggered half-way would rebuild the surface from an empty selection
+        // and replace the loaded sheets with none.
+        let saved = state.onChange
+        state.onChange = nil
+        defer { state.onChange = saved }
         state.bandSurfaceCandidates = BandSurfaceBuilder.bandInfos(mesh,
                                                                    bandOffset: surface.bandOffset)
         let displayed = Set(surface.sheets.map { $0.spin * 10_000 + $0.band })
         state.bandSurfaceBandSelection = displayed
         state.setBandSurfaceEffectiveSelection(displayed)
+        lastBandSurfaceBuildKey = (displayed, meshContentHash(mesh))
     }
 
     func rebuildBandSurface() {

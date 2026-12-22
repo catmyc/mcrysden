@@ -104,4 +104,27 @@ final class BandSurfacePresentationTests: XCTestCase {
         let fewSurface = try build(few)
         XCTAssertEqual(fewSurface.gridSize, 56)
     }
+
+    /// Opening a file with a band surface must show the sheets it was built
+    /// with. The picker used to be filled in after a sync had already rebuilt
+    /// the surface from an empty selection, so the window showed bare axes.
+    func testControllerKeepsLoadedSheets() throws {
+        let mesh = makeMesh(fermiEnergy: 3.5)
+        var loaded = MolVisApp.Scene()
+        loaded.bandStructure = mesh
+        loaded.bandSurface = try build(mesh)
+        loaded.showBandSurface = true
+
+        let constructed = MainWindowController(scene: loaded, showWindow: false)
+        let opened = MainWindowController(scene: MolVisApp.Scene(), showWindow: false)
+        opened.loadFile(loaded)
+        for controller in [constructed, opened] {
+            XCTAssertEqual(controller.scene.bandSurface?.sheets.map(\.band), [2, 3])
+            XCTAssertEqual(controller.bandSurfaceView.bandSurface?.sheets.count, 2)
+            XCTAssertEqual(controller.state.bandSurfaceBandSelection, [2, 3])
+            // The picker still drives the surface afterwards.
+            controller.state.bandSurfaceBandSelection = [1]
+            XCTAssertEqual(controller.scene.bandSurface?.sheets.map(\.band), [1])
+        }
+    }
 }

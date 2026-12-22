@@ -658,10 +658,12 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
         }
         linkedGraphs.bandView.bandStructure = scene.bandStructure
         linkedGraphs.dosView.densityOfStates = scene.densityOfStates
+        // Before the enable flag: setting it triggers a sync that rebuilds the
+        // band surface from the picker's selection.
+        refreshBandSurfaceBandUI()
         state.electronicStructureEnabled = initHasBands || scene.densityOfStates != nil || scene.bandSurface != nil
         updateContentVisibility()
         updateElectronicStructureGraphs()
-        refreshBandSurfaceBandUI()
         updatePowderXRD()
         atomTable.onSelectionChange = { [weak self] indices in
             guard let self else { return }

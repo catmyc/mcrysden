@@ -37,6 +37,8 @@ final class SideBarState {
         Array(repeating: false, count: CameraBookmark.slotCount)
     var atomScale: Float = 0.35 { didSet { onChange?() } }
     var bondRadius: Float = 0.10 { didSet { onChange?() } }
+    /// Chemical connectivity factor; changing it recomputes every bond.
+    var bondFactor: Float = Scene.defaultBondFactor { didSet { onChange?() } }
     var showCellFrame: Bool = true { didSet { onChange?() } }
     var showAxes: Bool = true { didSet { onChange?() } }
     var showLabels: Bool = false { didSet { onChange?() } }
@@ -581,6 +583,7 @@ final class SideBarState {
         displayMode = scene.displayMode
         atomScale = scene.atomScale
         bondRadius = scene.bondRadius
+        bondFactor = scene.bondFactor
         showCellFrame = scene.showCellFrame
         showAxes = scene.showAxes
         showLabels = scene.showLabels

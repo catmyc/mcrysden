@@ -103,9 +103,12 @@ extension MainWindowController {
         // Electronic-structure section is available when any graph/surface is populated.
         // (Not a @Published scene field — set directly, not via state, to avoid
         // persisting view-only availability into the scene.)
+        //
+        // The picker comes first: setting the flag triggers a sync that rebuilds
+        // the band surface from the picker's selection.
+        refreshBandSurfaceBandUI()
         state.electronicStructureEnabled = hasBands || scene.densityOfStates != nil || scene.bandSurface != nil
         updateElectronicStructureGraphs()
-        refreshBandSurfaceBandUI()
         updatePowderXRD()
         // A 2D scalar grid: the color-plane is now drawn as a textured quad in the
         // Metal scene by the renderer (gated on scene.showColorPlane). No separate

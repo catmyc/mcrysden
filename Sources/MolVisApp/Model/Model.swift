@@ -452,6 +452,9 @@ struct Scene: Codable {
     var showBrillouinZone: Bool = false
     var atomScale: Float = 0.35
     var bondRadius: Float = 0.10
+    /// Atoms closer than this factor times the sum of their covalent radii are
+    /// bonded (XCrySDen's "chemical connectivity factor").
+    var bondFactor: Float = Scene.defaultBondFactor
     var currentFrame: Int = 0      // AXSF animation frame index (GUI only)
     var camera: Camera = Camera()
 
@@ -586,6 +589,7 @@ struct Scene: Codable {
         showBrillouinZone = try c.decodeIfPresent(Bool.self, forKey: .showBrillouinZone) ?? false
         atomScale = try c.decodeIfPresent(Float.self, forKey: .atomScale) ?? 0.35
         bondRadius = try c.decodeIfPresent(Float.self, forKey: .bondRadius) ?? 0.10
+        bondFactor = try c.decodeIfPresent(Float.self, forKey: .bondFactor) ?? Scene.defaultBondFactor
         currentFrame = try c.decodeIfPresent(Int.self, forKey: .currentFrame) ?? 0
         camera = try c.decodeIfPresent(Camera.self, forKey: .camera) ?? Camera()
         showIsoSurface = try c.decodeIfPresent(Bool.self, forKey: .showIsoSurface) ?? true

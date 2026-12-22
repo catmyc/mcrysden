@@ -28,7 +28,8 @@ final class StructureEditingTests: XCTestCase {
         scene.isCrystal = true
         scene.periodicDim = 3
         scene.title = "Si"
-        scene.bonds = Scene.rebond(atoms, cell: cell, isCrystal: true, periodicDim: 3)
+        scene.bonds = Scene.rebond(atoms, cell: cell, isCrystal: true, periodicDim: 3,
+                                   factor: scene.bondFactor)
         scene.baseAtoms = atoms
         scene.baseBonds = scene.bonds
         scene.preslabAtoms = atoms

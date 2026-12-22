@@ -126,7 +126,8 @@ extension MainWindowController {
         // bonds after a coordinate edit.
         newScene.bonds = Scene.rebond(newScene.atoms, cell: newScene.cell,
                                        isCrystal: newScene.isCrystal,
-                                       periodicDim: newScene.periodicDim)
+                                       periodicDim: newScene.periodicDim,
+                                       factor: newScene.bondFactor)
         if newScene.superCell.total <= 1 && newScene.slab == nil {
             newScene.baseBonds = newScene.bonds
         }
