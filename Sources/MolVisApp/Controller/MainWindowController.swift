@@ -82,6 +82,11 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     var forcedFormat: ParseFormat?
     var fileWatcher: FileWatcher?
 
+    /// Size, background and quality of exported images. They belong to the window, not to the scene.
+    let imageOptions = ExportOptions()
+    /// The size last offered, to tell it from one that the user has entered.
+    var suggestedImageSize = SIMD2(ExportOptions.defaultDimension, ExportOptions.defaultDimension)
+
     /// The plots requested on the command line. Kept so that they survive a change of frame and
     /// a revert.
     var electronicStructureFlags = ElectronicStructureFlags()

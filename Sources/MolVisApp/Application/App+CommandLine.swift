@@ -1,7 +1,4 @@
 import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
-import simd
 
 /// Launch options, the canonical format table and limits shared with the exporters.
 extension App {
@@ -195,15 +192,6 @@ extension App {
     }
 
     static let supportedExportExtensions: Set<String> = ["png", "pdf", "svg", "eps", "ps"]
-
-    static let stateContentType = UTType(filenameExtension: "mvis-state")!
-
-    static let exportContentTypes: [UTType] = [
-        .png, .pdf,
-        UTType(filenameExtension: "svg")!,
-        UTType(filenameExtension: "eps")!,
-        UTType(filenameExtension: "ps")!,
-    ]
 
     static let maxExportDimension: CGFloat = 16_384
 

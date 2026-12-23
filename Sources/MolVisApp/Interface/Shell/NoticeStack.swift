@@ -21,7 +21,7 @@ private struct NoticeRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Image(systemName: notice.symbol)
-                .foregroundStyle(notice.subject == .copy ? Color.secondary : Color.orange)
+                .foregroundStyle(notice.subject == .success ? Color.green : Color.orange)
             Text(notice.text).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             if let action = notice.action {
                 Button(action.title) {

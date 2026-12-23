@@ -30,11 +30,23 @@ enum CommandMenus {
     }
 
     static func visibility() -> [NSMenuItem] {
-        [item("Unit Cell", #selector(MainWindowController.toggleCellFrameCommand(_:))),
+        [item("Structure", #selector(MainWindowController.toggleStructureCommand(_:))),
+         item("Unit Cell", #selector(MainWindowController.toggleCellFrameCommand(_:))),
          item("Axes", #selector(MainWindowController.toggleAxesCommand(_:))),
          item("Element Labels", #selector(MainWindowController.toggleElementLabelsCommand(_:)), key: "l"),
          item("Bond Lengths", #selector(MainWindowController.toggleBondDistancesCommand(_:))),
-         item("Scale Bar", #selector(MainWindowController.toggleScaleIndicatorCommand(_:)))]
+         item("Scale Bar", #selector(MainWindowController.toggleScaleIndicatorCommand(_:))),
+         item("Brillouin Zone", #selector(MainWindowController.toggleBrillouinZoneCommand(_:))),
+         item("Forces", #selector(MainWindowController.toggleForcesCommand(_:)))]
+    }
+
+    static func inspectorTabs() -> [NSMenuItem] {
+        InspectorTab.allCases.enumerated().map { index, tab in
+            let item = self.item(tab.title, #selector(MainWindowController.showInspectorTabCommand(_:)),
+                                 key: "\(index + 1)", [.command, .option], tag: tab.rawValue)
+            item.image = NSImage(systemSymbolName: tab.symbolName, accessibilityDescription: nil)
+            return item
+        }
     }
 
     static func item(_ title: String, _ action: Selector?, key: String = "",

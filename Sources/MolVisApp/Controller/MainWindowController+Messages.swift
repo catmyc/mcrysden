@@ -37,11 +37,12 @@ extension MainWindowController {
         guard let readout else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(readout.text, forType: .string)
-        confirmCopy("Copied the selection as text.")
+        confirm("Copied the selected atoms as a table.")
     }
 
-    func confirmCopy(_ text: String) {
-        shell.model.show(Notice(subject: .copy, symbol: "doc.on.doc", text: text, lifetime: 2))
+    /// Says for a moment that a command without visible effect has worked.
+    func confirm(_ text: String) {
+        shell.model.show(Notice(subject: .success, symbol: "checkmark.circle.fill", text: text, lifetime: 2.5))
     }
 
     /// Goes back one step: a finished measurement starts again, picked atoms are dropped, and a

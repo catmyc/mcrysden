@@ -7,6 +7,17 @@ final class ViewerWindow: NSWindow {
     /// Gets the keys that no view in the window has used, and tells whether it used one.
     var onKey: ((NSEvent) -> Bool)?
 
+    /// The edits of the structure, to undo them. Every edit registers a group of its own. AppKit
+    /// would ask the delegate for this only once, before there is one.
+    private let edits: UndoManager = {
+        let edits = UndoManager()
+        edits.levelsOfUndo = 64
+        edits.groupsByEvent = false
+        return edits
+    }()
+
+    override var undoManager: UndoManager? { edits }
+
     init(content: NSViewController) {
         let size = NSSize(width: 1200, height: 780)
         super.init(contentRect: NSRect(origin: .zero, size: size),

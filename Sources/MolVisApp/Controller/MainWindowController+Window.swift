@@ -8,8 +8,6 @@ extension MainWindowController {
         window.toolbar = viewerToolbar.toolbar
         window.registerForDraggedTypes([.fileURL])
         window.onKey = { [weak self] event in self?.handleKey(event) ?? false }
-        window.undoManager?.levelsOfUndo = 64
-        window.undoManager?.groupsByEvent = false
         installOverlays()
         shell.settle()
     }
@@ -94,6 +92,7 @@ extension MainWindowController {
         if shell.model.readout != readout { shell.model.readout = readout }
         let status = StatusLine(situation(with: readout))
         if shell.model.status != status { shell.model.status = status }
+        shell.model.bondProblem = scene.bondProblem
         viewerToolbar.update(style: scene.displayMode, isOrthographic: state.orthographic,
                              measuring: scene.measurementMode)
     }
@@ -152,6 +151,9 @@ extension MainWindowController {
 
     // MARK: - NSWindowDelegate
 
+    /// An edit made in the atom table can be undone while its window is in front.
+    func windowWillReturnUndoManager(_ window: NSWindow) -> UndoManager? { self.window.undoManager }
+
     func windowDidMove(_ notification: Notification) { window.rememberFrame() }
 
     func windowDidResize(_ notification: Notification) { window.rememberFrame() }
@@ -163,10 +165,16 @@ extension MainWindowController {
         stopFileWatching()
         cancelBackgroundWork()
         loadGeneration += 1
-        for auxiliary in [atomTableWindow, neighborTableWindow, polyhedronTableWindow,
-                          comparisonWindow, xrdWindow, framePlotsWindow] { auxiliary?.close() }
+        auxiliaryWindows.forEach { $0.close() }
         owner?.viewerDidClose(self)
     }
+
+    private var auxiliaryWindows: [NSWindow] {
+        [atomTableWindow, neighborTableWindow, polyhedronTableWindow,
+         comparisonWindow, xrdWindow, framePlotsWindow].compactMap { $0 }
+    }
+
+    func owns(_ window: NSWindow) -> Bool { window == self.window || auxiliaryWindows.contains(window) }
 
     /// Stops every computation that would report to this window.
     func cancelBackgroundWork() {

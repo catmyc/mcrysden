@@ -11,21 +11,76 @@ extension MainWindowController {
         try StructureWriter.write(scene, as: format)
     }
 
-    /// Present a save panel and write the structure in the chosen format.
-    func exportStructure(_ format: StructureExportFormat) {
-        guard !scene.atoms.isEmpty || format == .crystalNew else {
-            state.setStructureEditStatus("No atoms to export.")
-            return
-        }
+    /// Asks for a file, and offers the other formats next to `format`.
+    func askAndExportStructure(_ format: StructureExportFormat = .xsf) {
         let panel = NSSavePanel()
-        let base = scene.title.isEmpty ? "structure" : scene.title
-        panel.nameFieldStringValue = "\(base).\(format.fileExtension)"
-        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .plainText]
-        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = documentName
+        let formats = FormatMenu(in: panel, selecting: format)
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            self.exportStructure(format, to: url)
+            exportStructure(formats.format, to: url)
         }
+    }
+
+    // MARK: Images
+
+    @MainActor
+    func askAndExportImage() {
+        suggestImageOptions()
+        let options = NSHostingView(rootView: ExportOptionsView(options: imageOptions)
+            .frame(width: 380, height: 290))
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = documentName
+        let formats = FormatMenu<ImageFormat>(in: panel, selecting: .png, options: options)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            // Take over a number that is still being typed: SwiftUI does that with its next layout.
+            panel.makeFirstResponder(nil)
+            options.layoutSubtreeIfNeeded()
+            withExtendedLifetime(formats) { self.exportImage(to: url) }
+        }
+    }
+
+    /// Starts with the size and the background of the window. A size that the user has entered
+    /// stays, for a series of images.
+    func suggestImageOptions() {
+        let size = viewport.bounds.size
+        let entered = SIMD2(imageOptions.width, imageOptions.height)
+        if entered == suggestedImageSize {
+            suggestedImageSize = SIMD2(Int(size.width), Int(size.height))
+            imageOptions.width = suggestedImageSize.x
+            imageOptions.height = suggestedImageSize.y
+        }
+        if let background = NSColor(hex: scene.background) { imageOptions.backgroundColor = background }
+    }
+
+    @MainActor
+    private func exportImage(to url: URL) {
+        do {
+            try imageOptions.validate()
+            try App.validateGUIWriteDestination(url, source: sourceURL)
+            try exportCurrentView(to: url, size: CGSize(width: imageOptions.width, height: imageOptions.height),
+                                  options: imageOptions)
+        } catch {
+            return presentError(error, title: "The image could not be exported")
+        }
+        confirm("Exported \(url.lastPathComponent).")
+    }
+
+    /// Puts the view on the pasteboard, as large as it is in the window.
+    @MainActor
+    func copyImage() {
+        let size = viewport.bounds.size
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        do {
+            let image = try exportCurrentView(to: file, size: size)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects([NSImage(cgImage: image, size: size)])
+        } catch {
+            return presentError(error, title: "The image could not be copied")
+        }
+        confirm("Copied the image.")
     }
 
     /// Write the structure in `format` directly to `url` (used by the File menu).
@@ -42,11 +97,6 @@ extension MainWindowController {
     /// File > Print… — render the currently visible layer (Metal scene or graph)
     /// through PrintSupport and run a print operation sheet on the main window.
     @objc func printDocument(_ sender: Any?) {
-        // All AppKit work (panel, image views) must happen on the main thread.
-        guard Thread.isMainThread else {
-            print("[mcrysden] printDocument called off main thread — ignoring.")
-            return
-        }
         let printInfo = NSPrintInfo.shared
         let pageRect = PrintSupport.pageRect(for: printInfo)
         // Print renders at scale (px/pt) — compute pixel dimensions first so the
@@ -168,7 +218,7 @@ extension MainWindowController {
     @MainActor
     @discardableResult
     internal func exportCurrentView(to url: URL, size: CGSize, options: ExportOptions? = nil) throws -> CGImage {
-        let renderOptions = try exportRenderOptions(for: size)
+        var renderOptions = try exportRenderOptions(for: size)
         var visibleScene = scene
         if linkedGraphs.isHidden || !linkedGraphs.dosPresent { visibleScene.densityOfStates = nil }
         if linkedGraphs.isHidden || !linkedGraphs.bandPresent { visibleScene.bandStructure = nil }
@@ -183,6 +233,13 @@ extension MainWindowController {
         // Apply export options: if the caller passes explicit options, use them;
         // otherwise render with the scene's own background (preserving gradients).
         if let options {
+            // The colour the panel starts with stands for the background of the scene, which can
+            // also be a gradient or a picture. Only another colour replaces it.
+            let sceneColor = ExportOptions(backgroundHex: scene.background, transparent: false).backgroundHex
+            if !options.isTransparent, options.backgroundHex == sceneColor {
+                renderOptions.msaaSampleCount = options.msaaSampleCount ?? renderOptions.msaaSampleCount
+                return try App.exportScene(visibleScene, camera: camera, to: url, size: size, options: renderOptions)
+            }
             // Apply background override to the scene copy for ALL export paths
             // (graph, vector, and Metal) so background/transparency settings are
             // honored uniformly.

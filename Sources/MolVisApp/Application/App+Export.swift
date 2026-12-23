@@ -5,11 +5,6 @@ import simd
 
 /// Headless and GUI image export dispatch.
 extension App {
-    /// Graphs and label overlays are defined in AppKit points, so GUI export uses
-    /// the viewport's logical size. Higher-resolution output belongs to the future
-    /// configurable-dimensions workflow rather than silently changing typography.
-    static func exportSizeForViewport(_ viewportSize: CGSize) -> CGSize { viewportSize }
-
     /// Build an NSColor from a clear-color tuple. Returns nil for transparent (alpha 0).
     static func color(from clearColor: (r: Double, g: Double, b: Double, a: Double)?) -> NSColor? {
         guard let c = clearColor, c.a > 0 else { return nil }
@@ -33,7 +28,7 @@ extension App {
     /// `sameFile` covers equal paths, symlinks, and existing hardlink aliases.
     static func validateGUIWriteDestination(_ output: URL, source: URL?) throws {
         guard let source, sameFile(output, source) else { return }
-        throw CLIError.invalid("destination aliases loaded source: \(source.path)")
+        throw CLIError.invalid("This is the structure file of the window. Choose another name, so that it is not overwritten.")
     }
 
     static func sameFile(_ lhs: URL, _ rhs: URL) -> Bool {

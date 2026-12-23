@@ -10,6 +10,16 @@ final class ShellModel {
     var readout: SelectionReadout?
     private(set) var notices: [Notice] = []
 
+    /// Why the structure is shown without bonds. A notice says so once, until the reason changes.
+    var bondProblem: String? {
+        didSet {
+            guard bondProblem != oldValue else { return }
+            dismissNotice(on: .bonds)
+            guard let bondProblem else { return }
+            show(Notice(subject: .bonds, symbol: "exclamationmark.triangle.fill", text: bondProblem))
+        }
+    }
+
     /// Shows a notice in place of an earlier one on the same subject.
     func show(_ notice: Notice) {
         notices.removeAll { $0.subject == notice.subject }
@@ -27,7 +37,7 @@ final class ShellModel {
 
 /// A message over the viewport that does not interrupt the user.
 struct Notice: Identifiable {
-    enum Subject { case fileChange, file, bonds, refusal, copy, failure }
+    enum Subject { case fileChange, file, bonds, refusal, copy, success, failure }
 
     let id = UUID()
     var subject: Subject

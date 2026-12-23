@@ -25,7 +25,7 @@ extension MainWindowController {
         state.onSaveCameraBookmark = { [weak self] slot in self?.saveCameraBookmark(at: slot) }
         state.onRecallCameraBookmark = { [weak self] slot in self?.recallCameraBookmark(at: slot) }
         state.onClearCameraBookmark = { [weak self] slot in self?.clearCameraBookmark(at: slot) }
-        state.onSaveProject = { [weak self] url in self?.saveProject(to: url) }
+        state.onSaveProject = { [weak self] url in self?.save(.project, to: url) }
     }
 
     private func connectReciprocalSpace() {
@@ -83,7 +83,7 @@ extension MainWindowController {
         state.onDisplaceAtoms = { [weak self] in self?.displaceFromState() }
         state.onApplyLattice = { [weak self] in self?.applyLatticeParameters() }
         state.onResetLattice = { [weak self] in self?.resetLatticeParameters() }
-        state.onExportStructure = { [weak self] format in self?.exportStructure(format) }
+        state.onExportStructure = { [weak self] format in self?.askAndExportStructure(format) }
     }
 
     /// The pointer in one plot marks the same energy in the other.
