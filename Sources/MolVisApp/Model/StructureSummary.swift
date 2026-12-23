@@ -39,7 +39,7 @@ struct StructureSummary: Equatable {
             counts[atom.atomicNumber, default: 0] += 1
         }
         elementCounts = counts
-        formula = StructureSummary.hillFormula(counts: counts)
+        formula = StructureSummary.formula(counts: counts, isMolecule: scene.cell == nil)
         let incomplete = symmetry?.unavailableReason?.isIncompleteInput ?? false
         let is3D = scene.isCrystal && scene.periodicDim == 3
 
@@ -99,23 +99,38 @@ struct StructureSummary: Equatable {
                 sym.pointGroupSymbol, sym.symmetryOperations.count)
     }
 
-    private static func hillFormula(counts: [Int: Int]) -> String {
-        let entries = counts.keys.map { ($0, ElementTable.symbol($0)) }
-        let hasCarbon = counts.keys.contains(6)
-
-        let ordered: [(Int, String)]
-        if hasCarbon {
-            let carbon = entries.filter { $0.0 == 6 }
-            let hydrogen = entries.filter { $0.0 == 1 }
-            let rest = entries.filter { $0.0 != 6 && $0.0 != 1 }.sorted { $0.1 < $1.1 }
-            ordered = carbon + hydrogen + rest
-        } else {
-            ordered = entries.sorted { $0.1 < $1.1 }
+    /// The formula for the number of atoms of each element, in the usual order: Hill's
+    /// for a molecule with carbon (C2H6O), otherwise electropositive elements first (ZnS).
+    static func formula(counts: [Int: Int], isMolecule: Bool) -> String {
+        let usesHillOrder = isMolecule && counts[6] != nil
+        func rank(_ atomicNumber: Int) -> Int {
+            guard usesHillOrder else { return electropositiveFirst[atomicNumber] ?? Int.max }
+            switch atomicNumber {
+            case 6: return 0
+            case 1: return 1
+            default: return 2
+            }
         }
-
-        return ordered.map { z, sym in
-            let n = counts[z]!
-            return n == 1 ? sym : "\(sym)\(n)"
-        }.joined()
+        let elements = counts.map { (rank: rank($0.key), symbol: ElementTable.symbol($0.key), count: $0.value) }
+            .sorted { ($0.rank, $0.symbol) < ($1.rank, $1.symbol) }
+        return elements.map { $0.count == 1 ? $0.symbol : "\($0.symbol)\($0.count)" }.joined()
     }
+
+    /// The position of each atomic number in IUPAC's element sequence for formulas (Red
+    /// Book 2005, table VI). It follows the groups of the periodic table, because
+    /// electronegativity values alone would give Te2Mo and H3N for MoTe2 and NH3.
+    private static let electropositiveFirst: [Int: Int] = {
+        let sequence = """
+            Og Rn Xe Kr Ar Ne He Fr Cs Rb K Na Li Ra Ba Sr Ca Mg Be
+            Lr No Md Fm Es Cf Bk Cm Am Pu Np U Pa Th Ac
+            Lu Yb Tm Er Ho Dy Tb Gd Eu Sm Pm Nd Pr Ce La Y Sc
+            Rf Hf Zr Ti Db Ta Nb V Sg W Mo Cr Bh Re Tc Mn Hs Os Ru Fe
+            Mt Ir Rh Co Ds Pt Pd Ni Rg Au Ag Cu Cn Hg Cd Zn
+            Nh Tl In Ga Al B Fl Pb Sn Ge Si C Mc Bi Sb As P N H
+            Lv Po Te Se S O Ts At I Br Cl F
+            """
+        let symbols = sequence.split(whereSeparator: \.isWhitespace)
+        let positions = symbols.enumerated().map { (ElementTable.atomicNumber(String($1)), $0) }
+        return Dictionary(positions, uniquingKeysWith: { first, _ in first })
+    }()
 }

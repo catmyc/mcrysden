@@ -27,8 +27,8 @@ final class StructureFormatTests: XCTestCase {
     }
 
     private func formula(_ loaded: LoadedScene) -> String {
-        let kinds = Dictionary(grouping: loaded.atoms) { ElementTable.symbol($0.atomicNumber) }
-        return kinds.keys.sorted().map { "\($0)\(kinds[$0]!.count)" }.joined()
+        let counts = Dictionary(loaded.atoms.map { ($0.atomicNumber, 1) }, uniquingKeysWith: +)
+        return StructureSummary.formula(counts: counts, isMolecule: loaded.cell == nil)
     }
 
     /// Sorted distances from an atom to the others and to all periodic images nearby.
@@ -125,7 +125,7 @@ final class StructureFormatTests: XCTestCase {
                                           "X= .0000000  Y= .2353200  Z= 0.6666667"])])
         let files: [(String, LoadedScene, Known)] = [
             ("GaAs", try Parser.load(fixture("gaas.struct")),
-             Known(formula: "As4Ga4", lengths: [5.654, 5.654, 5.654], neighbours: ["Ga": (4, 2.448), "As": (4, 2.448)])),
+             Known(formula: "Ga4As4", lengths: [5.654, 5.654, 5.654], neighbours: ["Ga": (4, 2.448), "As": (4, 2.448)])),
             // Its angles are 0, which means 90 in WIEN2k and XCrySDen.
             ("MoS2", try Parser.load(fixture("mos2.struct")),
              Known(formula: "Mo2S4", lengths: [3.159, 3.159, 12.293], neighbours: ["Mo": (6, 2.42), "S": (3, 2.42)])),

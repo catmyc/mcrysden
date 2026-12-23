@@ -40,11 +40,14 @@ extension InspectorTab {
     /// What to say when the open document lacks what this tab is for, and which
     /// files have it. Nil when it lacks nothing.
     func missingContent(in state: SideBarState) -> (title: String, detail: String)? {
+        let onlyGraph = "This file contains only a graph. Its settings are in the Analysis tab."
         switch self {
+        case .structure where state.showsOnlyGraph:
+            return ("No structure", onlyGraph)
         case .structure where !state.hasAtoms:
             return ("No structure", "Open a structure, such as an XSF, CIF, XYZ, PDB or POSCAR file, or the input or output of a calculation.")
         case .display where state.showsOnlyGraph:
-            return ("Nothing to style", "This file contains only a graph. Its settings are in the Analysis tab.")
+            return ("Nothing to style", onlyGraph)
         case .reciprocal where !state.isCrystal:
             return ("No reciprocal lattice", "The Brillouin zone and the k-path need a crystal: a file with cell vectors, such as XSF, CIF, POSCAR or Quantum ESPRESSO.")
         case .volume where !(state.hasScalarField || state.hasGrid2D || state.hasFermiSurface):

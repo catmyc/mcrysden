@@ -179,7 +179,7 @@ struct TripleNumberRow: View {
     var body: some View {
         let bindings = values()
         VStack(alignment: .leading, spacing: 4) {
-            if !label.isEmpty { Text(label) }
+            Text(label)
             HStack(spacing: 8) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     HStack(spacing: 3) {
@@ -304,6 +304,14 @@ struct InspectorNote: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+}
+
+extension String {
+    /// "band 3" as "Band 3".
+    var withCapital: String { prefix(1).uppercased() + dropFirst() }
+
+    /// A reason such as "no unit cell" as a sentence of its own.
+    var asSentence: String { withCapital + (hasSuffix(".") ? "" : ".") }
 }
 
 /// The name of a group of controls inside a section.

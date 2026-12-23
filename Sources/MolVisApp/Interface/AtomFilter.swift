@@ -21,17 +21,14 @@ struct AtomFilter {
     /// The first term that makes no sense. Nothing matches then, because a list
     /// that ignores a mistyped limit would look like a correct answer.
     private(set) var unreadableTerm: String?
-    private(set) var usesCoordination = false
     private var tests: [Test] = []
 
     init(_ text: String) {
         for term in text.split(whereSeparator: { $0.isWhitespace }) {
-            let lowercased = term.lowercased()
-            guard let test = Self.test(for: lowercased) else {
+            guard let test = Self.test(for: term.lowercased()) else {
                 unreadableTerm = String(term)
                 return
             }
-            usesCoordination = usesCoordination || lowercased.hasPrefix("cn:")
             tests.append(test)
         }
     }

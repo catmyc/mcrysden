@@ -235,7 +235,7 @@ extension MainWindowController {
         state.coordinationStatusText = "Ready"
         let lo = numbers.min() ?? 0
         let hi = numbers.max() ?? 0
-        state.coordinationSummaryText = "Atoms: \(numbers.count); coordination range: \(lo)…\(hi)"
+        state.coordinationSummaryText = "Neighbors per atom: " + (lo == hi ? "\(lo)" : "\(lo) to \(hi)")
         installCoordinationNumbers(numbers)
         coordinationWorkItem = nil
         coordinationCancellationToken = nil
@@ -346,7 +346,7 @@ extension MainWindowController {
         if !distortions.isEmpty {
             let mean = distortions.reduce(0.0) { Double($0) + Double($1) } / Double(distortions.count)
             if mean.isFinite {
-                parts.append(String(format: "Mean bond-length distortion: %.4f", mean))
+                parts.append(String(format: "Mean bond variation: %.2f%%", 100 * mean))
             }
         }
         if !angles.isEmpty {
