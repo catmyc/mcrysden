@@ -29,14 +29,14 @@ extension Renderer {
     /// which the two colors of a bond share its length.
     func atomColorBuffer() throws -> MTLBuffer? {
         if let buffer = buffers.atomColors { return buffer }
-        let sources = try structureBuffers().sources
+        let shown = try structureBuffers().shown
         var colors = cached(\.baseColors, makeBaseColors)
         for index in scene.selectedAtoms where colors.indices.contains(index) {
             colors[index] = Renderer.selectionColor
         }
         let styles = ElementStyles(overrides: scene.elementOverrides)
-        let buffer = try makeBuffer(sources.map { index in
-            SIMD4<Float>(colors[index], styles.covalentRadius(scene.atoms[index].atomicNumber))
+        let buffer = try makeBuffer(shown.map { item in
+            SIMD4<Float>(colors[item.atom], styles.covalentRadius(scene.atoms[item.atom].atomicNumber))
         })
         buffers.atomColors = buffer
         return buffer

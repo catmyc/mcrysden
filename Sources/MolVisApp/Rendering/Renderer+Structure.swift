@@ -9,10 +9,18 @@ struct StructureBuffers {
     let bonds: MTLBuffer?
     let bondCount: Int
     let clusters: [AtomCluster]
-    /// Scene atom behind each drawn atom.
-    let sources: [Int]
+    /// The drawn atoms in the order of `atoms`.
+    let shown: [DisplayedAtom]
+    /// Place in `shown` of the copy that stands for each scene atom, -1 for hidden ones.
+    let homes: [Int]
     let largestRadius: Float
     let longestBond: Float
+
+    /// Where a scene atom is drawn, or nil when it is hidden.
+    func position(of atom: Int) -> SIMD3<Float>? {
+        guard homes.indices.contains(atom), homes[atom] >= 0 else { return nil }
+        return shown[homes[atom]].position
+    }
 }
 
 /// Matches `StructureStyle` in the shaders.
@@ -92,7 +100,7 @@ extension Renderer {
         }
         pass.encoder.setRenderPipelineState(pass.pipelines.disc)
         pass.encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
-                                    instanceCount: structure.sources.count)
+                                    instanceCount: structure.shown.count)
     }
 
     private func bind(_ structure: StructureBuffers, _ style: StructureStyle, _ pass: ViewPass) throws {
@@ -166,46 +174,25 @@ extension Renderer {
     }
 
     private func makeStructure() throws -> StructureBuffers {
-        let shown = shownAtoms()
-        let (order, groups) = AtomClusters.make(shown.map { scene.atoms[$0].coord })
+        let displayed = scene.displayedAtoms()
+        let (order, groups) = AtomClusters.make(displayed.map(\.position))
         var clusters = groups
-        let sources = order.map { shown[$0] }
-        let radii = ElementStyles(overrides: scene.elementOverrides)
-        let atoms = sources.map { index -> SIMD4<Float> in
-            let atom = scene.atoms[index]
-            return SIMD4(atom.coord, radius(of: atom.atomicNumber, radii))
-        }
-        let bonds = sortedBonds(shownBonds(sources), into: &clusters, atomCount: atoms.count)
+        let shown = order.map { displayed[$0] }
+        let styles = ElementStyles(overrides: scene.elementOverrides)
+        let atoms = shown.map { SIMD4($0.position, radius(of: scene.atoms[$0.atom].atomicNumber, styles)) }
+        var places = [UInt32](repeating: 0, count: order.count)
+        for (place, index) in order.enumerated() { places[index] = UInt32(place) }
+        let pairs = scene.displayedBonds(between: displayed).map { SIMD2(places[$0.first], places[$0.second]) }
+        let bonds = sortedBonds(pairs, into: &clusters, atomCount: atoms.count)
         var longest: Float = 0
         for bond in bonds {
             longest = max(longest, simd_distance(atoms[Int(bond.x)].xyz, atoms[Int(bond.y)].xyz))
         }
+        var homes = [Int](repeating: -1, count: scene.atoms.count)
+        for (index, item) in displayed.enumerated().reversed() { homes[item.atom] = Int(places[index]) }
         return StructureBuffers(atoms: try makeBuffer(atoms), bonds: try makeBuffer(bonds), bondCount: bonds.count,
-                                clusters: clusters, sources: sources,
+                                clusters: clusters, shown: shown, homes: homes,
                                 largestRadius: atoms.map(\.w).max() ?? 0, longestBond: longest)
-    }
-
-    /// Scene atoms to draw. A clip plane or the repetition mode may hide some.
-    private func shownAtoms() -> [Int] {
-        let clipped = structureCullFlags()
-        let outside = repetitionCullFlags()
-        return scene.atoms.indices.filter { index in
-            if !clipped.isEmpty, clipped[index] { return false }
-            if !outside.isEmpty, outside[index] { return false }
-            return scene.atoms[index].coord.isFinite
-        }
-    }
-
-    /// Bonds between drawn atoms, as pairs of places in the atom buffer.
-    private func shownBonds(_ sources: [Int]) -> [SIMD2<UInt32>] {
-        var place = [Int](repeating: -1, count: scene.atoms.count)
-        for (index, source) in sources.enumerated() { place[source] = index }
-        return scene.bonds.compactMap { bond in
-            guard let displacement = scene.directBondDisplacement(for: bond),
-                  simd_length(displacement) > 1e-5,
-                  place[bond.i] >= 0, place[bond.j] >= 0 else { return nil }
-            return SIMD2(UInt32(place[bond.i]), UInt32(place[bond.j]))
-        }
     }
 
     /// Sorts the bonds by the cluster of their first atom and notes the ranges.
@@ -229,39 +216,6 @@ extension Renderer {
         case .spaceFill: return styles.vdwRadius(atomicNumber)
         case .wireFrame: return 0   // as thick as the bonds
         default: return styles.covalentRadius(atomicNumber)
-        }
-    }
-
-    /// For each scene atom, whether the clip plane hides it. Empty without a clip plane.
-    func structureCullFlags() -> [Bool] {
-        guard let cull = structureClipParams() else { return [] }
-        return scene.atoms.map { atom in
-            guard let fraction = scene.fractionalCoord(atom.coord), fraction.isFinite else { return false }
-            let distance = simd_dot(fraction, cull.hkl)
-            return distance.isFinite && distance < cull.distance - 1e-4
-        }
-    }
-
-    /// The clip plane as Miller indices and a distance in fractions of the cell, or
-    /// nil when it does not apply to atoms.
-    private func structureClipParams() -> (hkl: SIMD3<Float>, distance: Float)? {
-        guard let clip = scene.clipPlane, clip.enabled, clip.applyToStructure,
-              let cell = scene.cell else { return nil }
-        let hkl = SIMD3<Float>(Float(clip.h), Float(clip.k), Float(clip.l))
-        guard simd_length(hkl) > 1e-9 else { return nil }
-        let volume = simd_dot(cell.a, simd_cross(cell.b, cell.c))
-        return abs(volume) >= 1e-6 ? (hkl, clip.distance) : nil
-    }
-
-    /// For each scene atom, whether it lies outside the cell and the asymmetric unit
-    /// is shown alone. Empty when nothing is hidden for that reason.
-    private func repetitionCullFlags() -> [Bool] {
-        guard scene.repetitionMode == .asymmetricUnit, scene.superCell.total <= 1, scene.cell != nil else { return [] }
-        let low = SIMD3<Float>(repeating: -1e-4)
-        let high = SIMD3<Float>(repeating: 1 - 1e-4)
-        return scene.atoms.map { atom in
-            guard let fraction = scene.fractionalCoord(atom.coord), fraction.isFinite else { return false }
-            return any(fraction .< low) || any(fraction .> high)
         }
     }
 }

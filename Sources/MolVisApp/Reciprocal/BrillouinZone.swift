@@ -761,7 +761,7 @@ struct BZPresentation {
     static let landmarkPickMinimumRadius: Float = 4
     static let landmarkScreenRadiusCap: Float = 512
 
-    /// Scene centroid (the renderer's `sceneCentroid()`).
+    /// Middle of the displayed cells.
     let center: SIMD3<Float>
     /// World-units-per-BZ-unit scale = targetExtent / bzExtent.
     let inv: Float
@@ -788,7 +788,7 @@ struct BZPresentation {
         var extent: Double = 0
         for face in bz.faces { for v in face { extent = max(extent, scaleSafeLength(v)) } }
         let targetExtent = BZPresentation.fixedDisplayHalfExtent
-        self.center = scene.centroid
+        self.center = scene.cellBox?.center ?? scene.centroid
         let scale = extent.isFinite && extent > 0 ? Double(targetExtent) / extent : 0
         let floatScale = Float(scale)
         self.inv = scale.isFinite && floatScale.isFinite ? floatScale : 0

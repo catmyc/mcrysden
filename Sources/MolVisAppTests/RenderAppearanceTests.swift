@@ -86,7 +86,7 @@ final class RenderAppearanceTests: XCTestCase {
 }
 
 /// A square picture whose pixels are looked up by the point in space they show.
-private struct Picture {
+struct Picture {
     let pixels: [UInt8]
     let size: Int
     let camera: Camera

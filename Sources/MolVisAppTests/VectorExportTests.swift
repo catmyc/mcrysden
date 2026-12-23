@@ -16,7 +16,7 @@ final class VectorExportTests: XCTestCase {
     }
 
     private func load(_ name: String) throws -> Scene {
-        try Scene(loaded: try Parser.load(fixtureDirectory().appendingPathComponent("Fixtures/\(name)")))
+        Scene(loaded: try Parser.load(fixtureDirectory().appendingPathComponent("Fixtures/\(name)")))
     }
 
     private func camera(dist: Float) -> Camera {

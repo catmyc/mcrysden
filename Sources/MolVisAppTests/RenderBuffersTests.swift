@@ -56,11 +56,12 @@ final class RenderBuffersTests: XCTestCase {
         XCTAssertNotEqual(hydrogenColor.colors, moved.colors)
         XCTAssertEqual(hydrogenColor.cell, moved.cell)
 
+        let shownBefore = try renderer.structureBuffers().shown.count
         let clipped = try identitiesAfter {
             $0.clipPlane = ClipPlane(enabled: true, h: 0, k: 0, l: 1, distance: 0.5)
         }
         XCTAssertNotEqual(clipped.atoms, hydrogenColor.atoms)
-        XCTAssertLessThan(try renderer.structureBuffers().sources.count, renderer.scene.atoms.count)
+        XCTAssertLessThan(try renderer.structureBuffers().shown.count, shownBefore)
     }
 
     // MARK: Surfaces and planes
@@ -144,12 +145,12 @@ final class RenderBuffersTests: XCTestCase {
         let renderer = try makeRenderer(scene)
         let structure = try renderer.structureBuffers()
         XCTAssertGreaterThan(structure.clusters.count, 8)
-        XCTAssertEqual(Set(structure.sources).count, scene.atoms.count)
+        XCTAssertEqual(Set(structure.shown.map(\.atom)).count, scene.atoms.count)
         XCTAssertEqual(structure.clusters.flatMap { Array($0.atoms) }, Array(0..<scene.atoms.count))
         XCTAssertEqual(structure.clusters.flatMap { Array($0.bonds) }, Array(0..<scene.bonds.count))
         for cluster in structure.clusters {
             for index in cluster.atoms {
-                let place = scene.atoms[structure.sources[index]].coord
+                let place = structure.shown[index].position
                 XCTAssertLessThanOrEqual(simd_distance(place, cluster.center), cluster.radius + 1e-3)
             }
         }

@@ -9,7 +9,7 @@ import simd
 /// the shared `Renderer.encode(to:target:viewport:camera:)` path (the raster
 /// structure layer), then OVERLAY real vector primitives projected with the
 /// same camera:
-///   - cell frame edges (grey box per supercell replica),
+///   - cell frame edges (grey),
 ///   - Cartesian axes (the orientation-gizmo triad, pinned to the corner),
 ///   - Brillouin-zone wireframe (purple face outlines),
 ///   - k-path route (amber polyline, honoring breaks),
@@ -27,20 +27,6 @@ enum TrueVectorExportError: Error {
 /// validation so absurd sizes throw instead of trapping on the Int cast.
 enum TrueVectorExporter {
     static let maxAxisDimension: CGFloat = 16_384
-
-    // Colors matching the Metal renderer's draw paths exactly.
-    private static let cellFrameColor = SIMD3<Float>(0.75, 0.75, 0.75)
-    private static let bzColor = SIMD3<Float>(0.85, 0.30, 0.95)
-    private static let kPathColor = SIMD3<Float>(1.0, 0.55, 0.1)
-    private static let displacementArrowColor = SIMD3<Float>(1.0, 0.2, 0.9)
-
-    /// The 12 edges of a parallelepiped in terms of its 8 corner indices:
-    /// corners = [o, a, a+b, b, c, a+c, b+c, a+b+c].
-    private static let cellEdges: [(Int, Int)] = [
-        (0, 1), (1, 2), (2, 3), (3, 0), // bottom face
-        (4, 5), (5, 7), (7, 6), (6, 4), // top face
-        (0, 4), (1, 5), (2, 7), (3, 6), // verticals
-    ]
 
     /// Render the scene to a vector container (PDF / SVG) at `size`. Returns the
     /// CGImage raster that was wrapped + overlaid, so a caller can validate
@@ -219,8 +205,8 @@ enum TrueVectorExporter {
         ctx.setLineJoin(.round)
 
         // Cell frame.
-        if scene.showCellFrame, let cell = scene.cell {
-            drawCellFrame(ctx: ctx, scene: scene, cell: cell, view: view, proj: proj, w: w, h: h, lw: lw)
+        if scene.showCellFrame, let box = scene.cellBox {
+            drawCellFrame(ctx: ctx, box: box, view: view, proj: proj, w: w, h: h, lw: lw)
         }
 
         // Cartesian axes (orientation-gizmo triad, pinned to the corner).
@@ -260,7 +246,7 @@ enum TrueVectorExporter {
         }
 
         // k-path route.
-        if !scene.kPathPoints.isEmpty, let cell = scene.cell {
+        if scene.showBrillouinZone, !scene.kPathPoints.isEmpty, let cell = scene.cell {
             if let bz = BrillouinZone.build(cell: cell, atoms: scene.baseAtoms) {
                 let pres = BZPresentation(bz: bz, scene: scene)
                 if pres.inv.isFinite, pres.inv > 0 {
@@ -292,40 +278,26 @@ enum TrueVectorExporter {
         }
     }
 
-    private static func drawCellFrame(ctx: CGContext, scene: Scene, cell: Cell,
+    private static func drawCellFrame(ctx: CGContext, box: CellBox,
                                       view: float4x4, proj: float4x4, w: Float, h: Float, lw: CGFloat) {
-        let a = cell.a, b = cell.b, c = cell.c
-        let n = max(1, scene.atoms.count)
-        var centroid = SIMD3<Float>.zero
-        for at in scene.atoms { centroid += at.coord }
-        centroid /= Float(n)
-        let sc = scene.superCell
-        let base = centroid - (Float(sc.n1) * 0.5) * a
-                          - (Float(sc.n2) * 0.5) * b
-                          - (Float(sc.n3) * 0.5) * c
-        if let replicas = cellBoxCount(sc), replicas <= Scene.superCellAtomCap {
-            ctx.saveGState()
-            ctx.setStrokeColor(red: 0.75, green: 0.75, blue: 0.75, alpha: 1)
-            ctx.setLineWidth(lw)
-            let path = CGMutablePath()
-            for i in 0..<sc.n1 {
-                for j in 0..<sc.n2 {
-                    for k in 0..<sc.n3 {
-                        let t = a * Float(i) + b * Float(j) + c * Float(k)
-                        let o = base + t
-                        let corners = [o, a + o, a + b + o, b + o, c + o, a + c + o, b + c + o, a + b + c + o]
-                        for (ci, cj) in cellEdges {
-                            guard let p0 = project(corners[ci], view: view, proj: proj, w: w, h: h),
-                                  let p1 = project(corners[cj], view: view, proj: proj, w: w, h: h) else { continue }
-                            path.move(to: CGPoint(x: CGFloat(p0.x), y: CGFloat(h - p0.y)))
-                            path.addLine(to: CGPoint(x: CGFloat(p1.x), y: CGFloat(h - p1.y)))
-                        }
-                    }
-                }
-            }
-            ctx.addPath(path)
-            ctx.strokePath()
-            ctx.restoreGState()
+        ctx.saveGState()
+        ctx.setStrokeColor(red: 0.75, green: 0.75, blue: 0.75, alpha: 1)
+        ctx.setLineWidth(lw)
+        for (from, to) in projectedFrame(box, view: view, proj: proj, w: w, h: h) {
+            ctx.move(to: CGPoint(x: CGFloat(from.x), y: CGFloat(h - from.y)))
+            ctx.addLine(to: CGPoint(x: CGFloat(to.x), y: CGFloat(h - to.y)))
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    /// The lines of the cell frame in screen pixels, without those behind the viewer.
+    private static func projectedFrame(_ box: CellBox, view: float4x4, proj: float4x4,
+                                       w: Float, h: Float) -> [(SIMD2<Float>, SIMD2<Float>)] {
+        let points = box.segments().map { project($0, view: view, proj: proj, w: w, h: h) }
+        return stride(from: 0, to: points.count, by: 2).compactMap { index in
+            guard let from = points[index], let to = points[index + 1] else { return nil }
+            return (from, to)
         }
     }
 
@@ -476,37 +448,12 @@ enum TrueVectorExporter {
         let lw = max(1.0, scene.lineWidth)
 
         // Cell frame.
-        if scene.showCellFrame, let cell = scene.cell {
-            let a = cell.a, b = cell.b, c = cell.c
-            let n = max(1, scene.atoms.count)
-            var centroid = SIMD3<Float>.zero
-            for at in scene.atoms { centroid += at.coord }
-            centroid /= Float(n)
-            let sc = scene.superCell
-            let base = centroid - (Float(sc.n1) * 0.5) * a
-                              - (Float(sc.n2) * 0.5) * b
-                              - (Float(sc.n3) * 0.5) * c
-            // Skip only this overlay if the replica count is invalid; do not
-            // drop later overlays (axes, BZ, k-path, arrows).
-            if let replicas = cellBoxCount(sc), replicas <= Scene.superCellAtomCap {
-                var d = ""
-                for i in 0..<sc.n1 {
-                    for j in 0..<sc.n2 {
-                        for k in 0..<sc.n3 {
-                            let t = a * Float(i) + b * Float(j) + c * Float(k)
-                            let o = base + t
-                            let corners = [o, a + o, a + b + o, b + o, c + o, a + c + o, b + c + o, a + b + c + o]
-                            for (ci, cj) in cellEdges {
-                                guard let p0 = project(corners[ci], view: view, proj: proj, w: w, h: h),
-                                      let p1 = project(corners[cj], view: view, proj: proj, w: w, h: h) else { continue }
-                                d += " M \(fmt(p0.x)) \(fmt(p0.y)) L \(fmt(p1.x)) \(fmt(p1.y))"
-                            }
-                        }
-                    }
-                }
-                if !d.isEmpty {
-                    s += "<path d=\"\(d)\" fill=\"none\" stroke=\"#bfbfbf\" stroke-width=\"\(fmt(lw))\" stroke-linecap=\"round\"/>\n"
-                }
+        if scene.showCellFrame, let box = scene.cellBox {
+            let lines = projectedFrame(box, view: view, proj: proj, w: w, h: h).map { from, to in
+                " M \(fmt(from.x)) \(fmt(from.y)) L \(fmt(to.x)) \(fmt(to.y))"
+            }
+            if !lines.isEmpty {
+                s += "<path d=\"\(lines.joined())\" fill=\"none\" stroke=\"#bfbfbf\" stroke-width=\"\(fmt(lw))\" stroke-linecap=\"round\"/>\n"
             }
         }
 
@@ -565,7 +512,7 @@ enum TrueVectorExporter {
         }
 
         // k-path route.
-        if !scene.kPathPoints.isEmpty, let cell = scene.cell {
+        if scene.showBrillouinZone, !scene.kPathPoints.isEmpty, let cell = scene.cell {
             if let bz = BrillouinZone.build(cell: cell, atoms: scene.baseAtoms) {
                 let pres = BZPresentation(bz: bz, scene: scene)
                 // Skip only this overlay if the BZ presentation is degenerate.
@@ -665,14 +612,6 @@ enum TrueVectorExporter {
     }
 
     // MARK: Helpers
-
-    private static func cellBoxCount(_ sc: SuperCell) -> Int? {
-        guard sc.n1 > 0, sc.n2 > 0, sc.n3 > 0 else { return nil }
-        let ab = sc.n1.multipliedReportingOverflow(by: sc.n2)
-        guard !ab.overflow else { return nil }
-        let abc = ab.partialValue.multipliedReportingOverflow(by: sc.n3)
-        return abc.overflow ? nil : abc.partialValue
-    }
 
     private static func makePerpendicular(_ d: SIMD3<Float>) -> SIMD3<Float> {
         let cand = abs(d.x) < 0.9 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)

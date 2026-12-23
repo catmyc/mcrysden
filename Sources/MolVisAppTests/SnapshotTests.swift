@@ -1,3 +1,4 @@
+import simd
 import XCTest
 @testable import MolVisApp
 
@@ -27,6 +28,21 @@ final class SnapshotTests: Snapshotter {
         styled.depthCueingStrength = 0.5
         styled.backgroundType = .gradient_top
         try assertSnapshot(styled, name: "crystal-translucent-styled")
+
+        // Bonds in two colors, and copies of the atoms on all faces of the cell.
+        var crystal = try load("crystal_ZnS.r1").withBondFactor(1.2)
+        crystal.showCellFrame = true
+        try assertSnapshot(crystal, camera: view(center: SIMD3(2.71, 2.71, 2.71), distance: 8.5),
+                           name: "crystal-boundary-atoms")
+    }
+
+    /// A view that does not depend on the default framing.
+    private func view(center: SIMD3<Float>, distance: Float) -> Camera {
+        var camera = Camera()
+        camera.center = center
+        camera.distance = distance
+        camera.rotation = simd_quatf(angle: 0.5, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: -0.35, axis: SIMD3(1, 0, 0))
+        return camera
     }
 
     func testVolumeAndReciprocalSnapshots() throws {
