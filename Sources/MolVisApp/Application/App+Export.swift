@@ -98,7 +98,7 @@ extension App {
                 }
             }, to: url, size: size)
         }
-        if let dos = scene.densityOfStates, let bands = scene.bandStructure {
+        if let dos = scene.densityOfStates, let bands = scene.plottedBands {
             // Both present: one side-by-side image containing both panels. exportGraph
             // routes PDF through writeGraphVectorPDF (true vector for both graphs) and
             // raster-backed SVG/EPS/PS/PNG through the bitmap branch.
@@ -119,7 +119,7 @@ extension App {
                 $0.isExportTransparent = isTransparent
             }, to: url, size: size)
         }
-        if let bands = scene.bandStructure {
+        if let bands = scene.plottedBands {
             return try exportGraph(BandGrapherView(frame: NSRect(origin: .zero, size: size)), configure: {
                 $0.bandStructure = bands
                 $0.exportBackground = graphBackground

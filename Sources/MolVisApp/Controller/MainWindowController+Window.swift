@@ -192,7 +192,7 @@ extension MainWindowController {
         // and the plane composites with the structure via depth testing.
         let editingReciprocal = state.editKPathOnBZ && scene.isCrystal
         let hasDOS = scene.densityOfStates != nil
-        let hasBands = scene.bandStructure != nil
+        let hasBands = scene.plottedBands != nil
         let showSurface = !editingReciprocal && scene.showBandSurface && scene.bandSurface != nil
         bandSurfaceView.isHidden = !showSurface
         let showGraphs = !editingReciprocal && !showSurface && (hasDOS || hasBands)
