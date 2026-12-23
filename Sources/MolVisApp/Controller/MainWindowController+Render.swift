@@ -38,8 +38,7 @@ extension MainWindowController {
         // reload may change indices); rebuild them on every render request.
         updateDisplacementArrows()
         updateLabels()
-        let text = buildInfoText()
-        if infoPanel.string != text { infoPanel.string = text }
+        refreshShell()
         // Keep the sidebar Forces readout in sync with the scene's forceSet.
         if state.forceSummary != buildForceSummary() { state.forceSummary = buildForceSummary() }
         // Reflect viewport selection into the atom table (only when changed).

@@ -96,38 +96,7 @@ extension MainWindowController {
         selectedRouteNodeIndex = nil
         lastRouteGeneration = state.routeGeneration
         applyCameraForNewSceneIfNeeded()
-        // Graph data replaces the Metal canvas. DOS takes precedence if a loaded
-        // scene ever contains both DOS and band data.
-        let hasBands = scene.bandStructure != nil
-        bandGrapher.bandStructure = scene.bandStructure
-        bandGrapher.highSymmetryIndices = scene.bandStructure.map { bs in
-            bs.kPoints.indices.filter { !bs.kPoints[$0].label.isEmpty }
-        } ?? []
-        dosGrapher.densityOfStates = scene.densityOfStates
-        bandSurfaceView.bandSurface = scene.bandSurface
-        if let o = scene.bandSurfaceOrientation {
-            bandSurfaceView.azimuthDegrees = o.azimuthDegrees
-            bandSurfaceView.elevationDegrees = o.elevationDegrees
-        } else {
-            // A scene without a persisted orientation must not inherit the previous
-            // document's angles: reset to the view defaults.
-            bandSurfaceView.azimuthDegrees = 30
-            bandSurfaceView.elevationDegrees = 24
-        }
-        // Electronic-structure section is available when any graph/surface is populated.
-        // (Not a @Published scene field — set directly, not via state, to avoid
-        // persisting view-only availability into the scene.)
-        //
-        // The picker comes first: setting the flag triggers a sync that rebuilds
-        // the band surface from the picker's selection.
-        refreshBandSurfaceBandUI()
-        state.electronicStructureEnabled = hasBands || scene.densityOfStates != nil || scene.bandSurface != nil
-        updateElectronicStructureGraphs()
-        updatePowderXRD()
-        // A 2D scalar grid: the color-plane is now drawn as a textured quad in the
-        // Metal scene by the renderer (gated on scene.showColorPlane). No separate
-        // canvas swap needed.
-        updateContentVisibility()
+        installPlotData(from: scene)
         // A freshly installed scene owns a new atom set: drop the cached H-bond
         // fingerprint and re-derive the pairs for it (a no-op when disabled).
         hbondGeometryDidChange()
@@ -152,6 +121,27 @@ extension MainWindowController {
         // The readout stays hidden until the user selects an atom.
         setNeedsRender()
         documentDidChange()
+    }
+
+    /// Gives the plots their data, and shows the ones that have any.
+    func installPlotData(from scene: Scene) {
+        bandGrapher.bandStructure = scene.bandStructure
+        bandGrapher.highSymmetryIndices = scene.bandStructure.map { bands in
+            bands.kPoints.indices.filter { !bands.kPoints[$0].label.isEmpty }
+        } ?? []
+        dosGrapher.densityOfStates = scene.densityOfStates
+        bandSurfaceView.bandSurface = scene.bandSurface
+        // Without a saved orientation, start with the standard one, not with that of the last file.
+        let orientation = scene.bandSurfaceOrientation
+        bandSurfaceView.azimuthDegrees = orientation?.azimuthDegrees ?? 30
+        bandSurfaceView.elevationDegrees = orientation?.elevationDegrees ?? 24
+        // The band picker comes first: setting the flag rebuilds the band surface from it.
+        refreshBandSurfaceBandUI()
+        state.electronicStructureEnabled =
+            scene.bandStructure != nil || scene.densityOfStates != nil || scene.bandSurface != nil
+        updateElectronicStructureGraphs()
+        updatePowderXRD()
+        updateContentVisibility()
     }
 
     /// File > Revert To Saved: re-read the current source file (with the same

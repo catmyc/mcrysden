@@ -36,6 +36,20 @@ extension MainWindowController {
         state.replaceKPath(points: path.points, breaks: path.breaks, provenance: .generated, signature: signature)
     }
 
+    func chooseKPathFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.plainText]
+        panel.allowsOtherFileTypes = true
+        panel.beginSheetModal(for: window) { [weak self] result in
+            guard let self, result == .OK, let url = panel.url else { return }
+            do {
+                try importKPath(from: url)
+            } catch {
+                presentError(error, title: "The k-path could not be imported")
+            }
+        }
+    }
+
     /// Import a k-path from `url` and install it as the current route. Requires a
     /// crystal structure (a cell) so the route's reciprocal basis is meaningful.
     /// The imported route is marked user-edited (signature cleared) so it is never
@@ -90,8 +104,7 @@ extension MainWindowController {
                 let text = try KPathExport.export(path, as: format, cell: activeCell)
                 try text.write(to: url, atomically: true, encoding: .utf8)
             } catch {
-                print("[mcrysden] k-path export failed: \(error)")
-                self.presentExportError(error)
+                self.presentError(error, title: "The k-path could not be exported")
             }
         }
     }
@@ -103,27 +116,5 @@ extension MainWindowController {
         var path = path
         path.pointsPerSegment = state.kPathSampling
         return path
-    }
-
-    /// Present an export-failure alert as a sheet on the main window.
-    func presentExportError(_ error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "k-path export failed"
-        alert.informativeText = (error as? LocalizedError)?.errorDescription
-            ?? error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
-    }
-
-    /// Present an import-failure alert as a sheet on the main window.
-    func presentImportError(_ error: Error) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "k-path import failed"
-        alert.informativeText = (error as? LocalizedError)?.errorDescription
-            ?? error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
     }
 }

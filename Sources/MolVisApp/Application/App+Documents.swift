@@ -152,21 +152,23 @@ extension App {
             .first { $0.currentSourceURL == nil && $0.scene.atoms.isEmpty }
     }
 
-    /// Create and register a viewer window, cascaded off the key window so a
-    /// multi-file open event does not stack windows exactly on top of each other.
-    /// Mirrors `newDocument`'s placement.
+    /// Opens an empty viewer window, a step away from the active one.
     @MainActor
     @discardableResult
     func makeViewerWindow() -> MainWindowController {
-        let base = NSApp?.keyWindow ?? windowRegistry.controllers.last?.window
-        let wc = MainWindowController(scene: Scene())
-        windowRegistry.add(wc)
-        if let base {
-            let f = base.frame
-            wc.window.setFrame(NSRect(x: f.origin.x + 24, y: f.origin.y - 24,
-                                      width: f.width, height: f.height), display: false)
+        let neighbour = windowRegistry.active?.window
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        windowRegistry.add(controller)
+        // Release the controller only after AppKit is done closing its window.
+        controller.onClose = { [weak self, weak controller] in
+            DispatchQueue.main.async {
+                guard let self, let controller else { return }
+                self.windowRegistry.remove(controller)
+                self.updateAnalysisCheckmarks()
+            }
         }
-        return wc
+        controller.present(near: neighbour)
+        return controller
     }
 
     /// File > Revert To Saved: re-read the loaded source and reload it, exactly

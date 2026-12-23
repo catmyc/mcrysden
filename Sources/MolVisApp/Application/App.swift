@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate {
     var mainWC: MainWindowController? { get { windowRegistry.active } }
 
     let exportOptions = ExportOptions()
@@ -27,7 +27,6 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
         panel.contentView = NSHostingView(rootView: ExportOptionsView(options: exportOptions))
         panel.isFloatingPanel = true
         panel.isReleasedWhenClosed = false
-        panel.delegate = self
         exportOptionsPanel = panel
         panel.makeKeyAndOrderFront(nil)
     }
@@ -58,14 +57,6 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
 
     let windowRegistry = WindowRegistry()
 
-    @objc func windowWillClose(_ note: Notification) {
-        guard let window = note.object as? NSWindow,
-              let wc = window.delegate as? MainWindowController,
-              window === wc.window else { return }
-        windowRegistry.remove(wc)
-        updateAnalysisCheckmarks()
-    }
-
     @objc func windowDidBecomeKey(_ note: Notification) {
         if let wc = (note.object as? NSWindow)?.delegate as? MainWindowController {
             windowRegistry.makeActive(wc)
@@ -85,11 +76,8 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = buildMenu()
         updateAnalysisCheckmarks()
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(windowWillClose(_:)),
-                           name: NSWindow.willCloseNotification, object: nil)
-        center.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
-                           name: NSWindow.didBecomeKeyNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
+                                               name: NSWindow.didBecomeKeyNotification, object: nil)
     }
 
     @MainActor
@@ -126,9 +114,8 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
             var document = try Self.loadDocument(input, options: options)
             if let samples = options.msaaSampleCount { document.scene.msaaSampleCount = samples }
             options.preset?.apply(to: &document.scene)
-            let controller = MainWindowController(scene: Scene())
+            let controller = makeViewerWindow()
             controller.electronicStructureFlags = options.electronicFlags
-            windowRegistry.add(controller)
             controller.show(document)
         } catch {
             Console.error("failed to open \(input.path): \(error)")
@@ -140,8 +127,7 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
     /// next launch does not fail as well, and leave an empty window.
     @MainActor
     private func reopenLastDocument() {
-        let controller = MainWindowController(scene: Scene())
-        windowRegistry.add(controller)
+        let controller = makeViewerWindow()
         guard let path = UserDefaults.standard.string(forKey: Self.lastOpenedURLKey), !path.isEmpty else { return }
         do {
             controller.show(try Self.loadDocument(URL(fileURLWithPath: path)))
@@ -151,20 +137,8 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
         }
     }
 
-    /// File > New Window: open a fresh viewer window with an empty scene. Each
-    /// window owns its own MainWindowController + scene.
-    @objc func newDocument(_ sender: Any?) {
-        let base = NSApp.keyWindow
-        let wc = MainWindowController(scene: Scene())
-        windowRegistry.add(wc)
-        // Cascade new windows off the key window so they don't perfectly overlap.
-        if let base {
-            let f = base.frame
-            wc.window.setFrame(NSRect(x: f.origin.x + 24, y: f.origin.y - 24,
-                                      width: f.width, height: f.height), display: false)
-        }
-        wc.window.makeKeyAndOrderFront(nil)
-    }
+    @MainActor
+    @objc func newDocument(_ sender: Any?) { makeViewerWindow() }
 
     // MARK: - Finder / open-app events
 
@@ -239,7 +213,9 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
             openFileFromSystem(URL(fileURLWithPath: path))
             return false
         }
-        makeViewerWindow().window.makeKeyAndOrderFront(nil)
+        makeViewerWindow()
         return false
     }
+
+    func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
 }
