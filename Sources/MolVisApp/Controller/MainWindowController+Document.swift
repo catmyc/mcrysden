@@ -4,7 +4,7 @@ import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Installing and saving documents.
+/// Showing documents that have been read.
 extension MainWindowController {
     /// Apply a freshly-loaded scene: reframe the camera ONCE (spec §6 — the
     /// camera resets on file open) and sync the sidebar so the next sidebar
@@ -270,23 +270,4 @@ extension MainWindowController {
             self.state.backgroundType = .image
         }
     }
-
-    /// Capture the live scene, camera, and current source URL and persist the
-    /// view-state to `url` via StateStore. Wired to AppDelegate save actions.
-    /// The band-surface plot's live rotation is snapshotted into the scene first
-    /// so the saved state restores the exact interactive view (WYSIWYG).
-    @MainActor
-    internal func saveState(to url: URL) throws {
-        var snapshot = scene
-        snapshot.bandSurfaceOrientation = BandSurfaceOrientation(
-            azimuthDegrees: bandSurfaceView.azimuthDegrees,
-            elevationDegrees: bandSurfaceView.elevationDegrees)
-        try StateStore.save(snapshot, camera: camera, sourceURL: sourceURL, to: url,
-                            kPathSampling: state.kPathSampling,
-                            cameraBookmarks: cameraBookmarks)
-    }
-
-    /// The loaded source is needed by file actions to protect it from overwrite.
-    @MainActor
-    internal var currentSourceURL: URL? { sourceURL }
 }

@@ -37,7 +37,7 @@ final class ShellModel {
 
 /// A message over the viewport that does not interrupt the user.
 struct Notice: Identifiable {
-    enum Subject { case fileChange, bonds, refusal, copy, failure }
+    enum Subject { case fileChange, bonds, refusal, success, failure }
 
     let id = UUID()
     var subject: Subject

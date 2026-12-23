@@ -77,14 +77,6 @@ extension MainWindowController {
         }
     }
 
-    /// Install the canonical path from the scene's symmetry analysis into the
-    /// scene. Called when the structure changes and the path was auto-generated.
-    func regenerateCanonicalPathIfNeeded() {
-        guard scene.kPathProvenance == .generated else { return }
-        guard let cell = scene.cell else { return }
-        scene.installCanonicalPath(cell: cell)
-    }
-
     /// Present a save panel and write the k-path text for the chosen format.
     /// Surfaces export errors (e.g. KPF cannot represent disconnected paths)
     /// to the user via an alert sheet.

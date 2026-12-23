@@ -486,19 +486,6 @@ extension MainWindowController {
         }
     }
 
-    func saveProject(to url: URL) {
-        do {
-            try App.validateGUIWriteDestination(url, source: sourceURL)
-            try ProjectStore.save(scene, to: url)
-        } catch {
-            presentExportError(error, title: "Save project failed")
-        }
-    }
-
-    /// Lazily create and show the per-frame metrics plot window. Hosts a
-    /// `FrameMetricsPlotView` with a metric picker (NSSegmentedControl) and a CSV
-    /// export button. The plot is repopulated from `state.frameMetrics` each time
-    /// the window is shown.
     func showFramePlots() {
         if framePlotsWindow == nil {
             let plot = FrameMetricsPlotView(frame: NSRect(x: 0, y: 0, width: 640, height: 360))

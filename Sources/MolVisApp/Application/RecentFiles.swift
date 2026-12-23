@@ -12,6 +12,17 @@ enum RecentFiles {
         paths.filter { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0) }
     }
 
+    /// Names to list the files by. Calculations often write the same file name in many folders, so
+    /// equal names get their folder behind them.
+    static func names(of urls: [URL]) -> [String] {
+        let groups = Dictionary(grouping: urls, by: \.lastPathComponent)
+        return urls.map { url in
+            let name = url.lastPathComponent
+            guard let group = groups[name], group.count > 1 else { return name }
+            return "\(name) — \(url.deletingLastPathComponent().lastPathComponent)"
+        }
+    }
+
     /// The file to show again at the next launch. Clearing the list keeps it.
     static var last: URL? {
         guard let path = UserDefaults.standard.string(forKey: lastKey),

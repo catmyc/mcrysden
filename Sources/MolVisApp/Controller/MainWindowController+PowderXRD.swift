@@ -22,6 +22,7 @@ extension MainWindowController {
         xrdWindow?.makeKeyAndOrderFront(nil)
         xrdGrapher.pattern = state.xrdPattern
         xrdGrapher.showLabels = state.xrdShowLabels
+        updatePowderXRD()       // skips its work while the window is hidden
     }
 
     /// Recompute the powder XRD pattern for the current scene and settings.

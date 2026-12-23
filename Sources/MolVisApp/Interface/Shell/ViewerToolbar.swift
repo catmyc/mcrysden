@@ -80,16 +80,16 @@ final class ViewerToolbar: NSObject, NSToolbarDelegate {
                         CommandMenus.visibility())
         case .exportImage:
             return button(identifier, "Export", "square.and.arrow.up", "Export an image",
-                          #selector(App.exportDocument(_:)))
+                          #selector(MainWindowController.exportImageCommand(_:)))
         case .commands:
             return button(identifier, "Commands", "command", "Find any command by name",
                           #selector(App.showCommandPalette(_:)))
         case .saveState:
             return button(identifier, "Save State", "square.and.arrow.down", "Save the view and its settings",
-                          #selector(App.saveStateAs(_:)))
+                          #selector(MainWindowController.saveCommand(_:)))
         case .copyImage:
             return button(identifier, "Copy Image", "doc.on.doc", "Copy the view as an image",
-                          #selector(App.copyCurrentView(_:)))
+                          #selector(MainWindowController.copyImageCommand(_:)))
         case .printView:
             return button(identifier, "Print", "printer", "Print the view",
                           #selector(MainWindowController.printDocument(_:)))

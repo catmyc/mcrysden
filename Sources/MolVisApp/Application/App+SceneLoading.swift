@@ -1,6 +1,16 @@
 import Foundation
 import simd
 
+/// The files that the app saves itself, by their extension.
+enum SavedFormat: String {
+    /// The view and its settings, with a reference to the structure file.
+    case state = "mvis-state"
+    /// The structure together with its settings.
+    case project = "mvis"
+
+    init?(_ url: URL) { self.init(rawValue: url.pathExtension.lowercased()) }
+}
+
 /// A file that has been read, with what a saved state restores besides the scene.
 struct LoadedDocument {
     var scene: Scene
@@ -114,29 +124,24 @@ extension App {
         }
     }
 
-    /// File name extensions of what this app saves itself.
-    static let stateExtension = "mvis-state"
-    static let projectExtension = "mvis"
-
     static func canOpen(_ url: URL) -> Bool {
         if url.hasDirectoryPath { return false }
-        return [stateExtension, projectExtension, "tcl"].contains(url.pathExtension.lowercased())
-            || ParseFormat.from(url: url) != nil
+        return SavedFormat(url) != nil || url.pathExtension.lowercased() == "tcl" || ParseFormat.from(url: url) != nil
     }
 
     /// Reads a file that the user opens in a window: a structure, or a state or project saved by
     /// this app.
     static func readDocument(_ url: URL, as format: ParseFormat? = nil) throws -> LoadedDocument {
         var options = LaunchOptions()
-        switch url.pathExtension.lowercased() {
-        case projectExtension:
+        switch SavedFormat(url) {
+        case .project?:
             return LoadedDocument(scene: try ProjectStore.load(from: url), savedURL: url)
-        case stateExtension:
+        case .state?:
             options.stateURL = url
             var document = try loadDocument(try structureFile(ofState: url), options: options)
             document.savedURL = url
             return document
-        default:
+        case nil:
             options.format = format
             return try loadDocument(url, options: options)
         }
