@@ -39,7 +39,7 @@ extension App {
             let size = CGSize(width: self.exportOptions.width, height: self.exportOptions.height)
             do {
                 try self.exportOptions.validate()
-                try Self.validatedExportSize(size)
+                _ = try Self.validatedExportSize(size)
                 try Self.validateGUIWriteDestination(url, source: wc.currentSourceURL)
                 try wc.exportCurrentView(to: url, size: size, options: self.exportOptions)
             } catch {
@@ -148,8 +148,7 @@ extension App {
     /// second window on top of the empty one opened at launch.
     @MainActor
     func reusableEmptyWindow() -> MainWindowController? {
-        windowRegistry.windows
-            .compactMap { $0.delegate as? MainWindowController }
+        windowRegistry.controllers
             .first { $0.currentSourceURL == nil && $0.scene.atoms.isEmpty }
     }
 
@@ -159,7 +158,7 @@ extension App {
     @MainActor
     @discardableResult
     func makeViewerWindow() -> MainWindowController {
-        let base = NSApp?.keyWindow ?? windowRegistry.windows.last
+        let base = NSApp?.keyWindow ?? windowRegistry.controllers.last?.window
         let wc = MainWindowController(scene: Scene())
         windowRegistry.add(wc)
         if let base {

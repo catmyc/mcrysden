@@ -135,7 +135,7 @@ extension App {
         if menu.title == "Window" {
             // Remove the per-window items (everything after the 4 standard items).
             while menu.items.count > 4 { menu.removeItem(at: menu.items.count - 1) }
-            let windows = windowRegistry.windows
+            let windows = windowRegistry.controllers.map(\.window)
             if windows.count > 1 { menu.addItem(NSMenuItem.separator()) }
             for w in windows {
                 var name = w.title

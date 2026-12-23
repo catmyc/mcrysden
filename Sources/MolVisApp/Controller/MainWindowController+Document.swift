@@ -40,13 +40,27 @@ extension MainWindowController {
                      frameCount: url.map { Parser.frameCount($0, as: format) } ?? 1)
     }
 
+    /// Shows a document read by `App.loadDocument`, with what its state restores besides the scene.
+    func show(_ document: LoadedDocument) {
+        loadFile(document.scene, from: document.sourceURL, format: document.format,
+                 frameIndex: document.scene.currentFrame, cameraBookmarks: document.cameraBookmarks)
+        // The scene does not hold the sampling density, so it did not reach the sidebar yet.
+        state.kPathSampling = document.kPathSampling
+        guard let camera = document.camera else { return }
+        self.camera = camera
+        scene.camera = camera
+        // Set the switch from the restored camera, or the next sidebar change would undo it.
+        state.orthographic = !camera.perspective
+        setNeedsRender()
+    }
+
     /// Re-apply the CLI electronic-structure display flags (--bands/--dos/--band-surf)
     /// to a scene that is about to be installed, so derived data survives GUI
     /// re-parses (revert, frame changes). Failures are non-fatal here: the GUI
     /// already reported them at open time; a reload leaves the scene unchanged.
     func applyElectronicStructureFlags(to scene: inout Scene) {
         let flags = electronicStructureFlags
-        guard flags.bandPlot || flags.dosPlot || flags.bandSurf else { return }
+        guard flags.isAny else { return }
         do {
             try App.applyElectronicStructureFlags(scene: &scene, flags: flags,
                                                   kPathSampling: state.kPathSampling)

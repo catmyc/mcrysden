@@ -1,7 +1,5 @@
 import AppKit
-import Darwin
 import SwiftUI
-import UniformTypeIdentifiers
 
 final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate, NSWindowDelegate {
     var mainWC: MainWindowController? { get { windowRegistry.active } }
@@ -58,32 +56,6 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
     /// Quit automatically when the user closes the last window (issue 1).
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
-    // MARK: - Window controller registry
-
-    /// Tracks live viewer windows so menu actions can route to the active window
-    /// and the Window menu can list them. Windows are added on creation, removed
-    /// on close, and tracked for activation via didBecomeKey notifications — so
-    /// `active` never depends on NSApp (which is nil in tests / before launch).
-    final class WindowRegistry {
-        private var controllers: [MainWindowController] = []
-        private var activeController: MainWindowController?
-        func add(_ wc: MainWindowController) {
-            if !controllers.contains(where: { $0 === wc }) {
-                controllers.append(wc)
-                activeController = wc
-            }
-        }
-        func remove(_ wc: MainWindowController) {
-            controllers.removeAll { $0 === wc }
-            if activeController === wc { activeController = controllers.last }
-        }
-        func makeActive(_ wc: MainWindowController) {
-            if controllers.contains(where: { $0 === wc }) { activeController = wc }
-        }
-        var active: MainWindowController? { activeController ?? controllers.last }
-        var windows: [NSWindow] { controllers.map { $0.window } }
-    }
-
     let windowRegistry = WindowRegistry()
 
     @objc func windowWillClose(_ note: Notification) {
@@ -101,365 +73,82 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
         }
     }
 
-    func applicationDidFinishLaunching(_ n: Notification) {
+    // MARK: - Launch
+
+    private let request = LaunchRequest(arguments: Array(CommandLine.arguments.dropFirst()))
+
+    /// Without a bundle the process starts as a background program: no menu bar and no Dock
+    /// icon. Only a request for a window changes that, so headless work stays invisible.
+    @MainActor
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        guard request.opensWindow else { return }
+        NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = buildMenu()
-        NSApp.activate(ignoringOtherApps: true)         // bring to front so menu bar changes
         updateAnalysisCheckmarks()
-        NotificationCenter.default.addObserver(self, selector: #selector(windowWillClose(_:)),
-                                               name: NSWindow.willCloseNotification, object: nil)
-        NotificationCenter.default.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
-                                               name: NSWindow.didBecomeKeyNotification, object: nil)
-        let args = Array(CommandLine.arguments.dropFirst())
-        // --help short-circuits BEFORE parsing: asking for the usage text must
-        // never be turned into an error exit by an unrelated malformed flag on
-        // the same command line, and must never fall through to a headless
-        // action. Exit 0 directly so `mcrysden --help` is usable in scripts.
-        if Self.requestsHelp(args) {
-            Self.printHelp()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(windowWillClose(_:)),
+                           name: NSWindow.willCloseNotification, object: nil)
+        center.addObserver(self, selector: #selector(windowDidBecomeKey(_:)),
+                           name: NSWindow.didBecomeKeyNotification, object: nil)
+    }
+
+    @MainActor
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        switch request {
+        case .help:
+            print(HelpText.text)
             exit(EXIT_SUCCESS)
-        }
-        let options: LaunchOptions
-        do {
-            options = try Self.parseArguments(args)
-        } catch {
-            print("[mcrysden] \(error)")
+        case .invalid(let error):
+            Console.error("\(error)")
             exit(EXIT_FAILURE)
-        }
-        if options.help {
-            Self.printHelp()
-            exit(EXIT_SUCCESS)
-        }
-        // headless export path
-        if let outURL = options.exportURL, let inURL = options.inputURL {
-            do {
-                try Self.validateExportDestination(outURL, input: inURL, state: options.stateURL)
-                var kPathSampling = 20
-                var (scene, camera, _) = try Self.loadScene(
-                    from: inURL,
-                    format: options.format,
-                    cliFrame: options.frame,
-                    stateURL: options.stateURL,
-                    kPathImportURL: options.kPathImportURL,
-                    kPathSampling: &kPathSampling,
-                    electronicFlags: ElectronicStructureFlags(bandPlot: options.bandPlot,
-                                                             dosPlot: options.dosPlot,
-                                                             bandSurf: options.bandSurf)
-                )
-                let exportSize = CGSize(width: 800, height: 800)
-                // Apply a --preset override to the scene's rendering quality.
-                if let preset = options.preset {
-                    preset.apply(to: &scene)
-                }
-                // Carry the explicit --msaa override into the export's render options so
-                // it applies to the exported image without mutating the document scene.
-                // nil (flag omitted) leaves the scene default; any value (including 1)
-                // forces that sample count.
-                let renderOptions = RenderExportOptions(msaaSampleCount: options.msaaSampleCount)
-                try Self.exportScene(scene, camera: camera, to: outURL, size: exportSize,
-                                     options: renderOptions)
-            } catch {
-                print("[mcrysden] export failed: \(error)")
-                exit(EXIT_FAILURE)
-            }
-            NSApp.terminate(nil)
-            return
-        }
-        // headless single-file conversion (--convert / --pwi2xsf / --pwo2xsf / --struct2xsf).
-        if let outURL = options.convertURL, let inURL = options.inputURL {
-            do {
-                try Converter.convert(url: inURL, to: outURL, forcedFormat: options.format,
-                                      frameIndex: options.frame >= 0 ? options.frame : 0)
-            } catch {
-                print("[mcrysden] convert failed: \(error)")
-                exit(EXIT_FAILURE)
-            }
-            NSApp.terminate(nil)
-            return
-        }
-        // headless batch conversion (--convert-all).
-        if let outDir = options.convertAllURL, let inURL = options.inputURL {
-            do {
-                let count = try Converter.convertAll(
-                    inputDirectory: inURL,
-                    outputDirectory: outDir,
-                    targetFormat: options.convertFormat ?? .xsf,
-                    forcedFormat: options.format
-                )
-                print("[mcrysden] converted \(count) file(s) to \(outDir.path)")
-            } catch {
-                print("[mcrysden] convert-all failed: \(error)")
-                exit(EXIT_FAILURE)
-            }
-            NSApp.terminate(nil)
-            return
-        }
-        // headless animation export (--export-anim).
-        if let animURL = options.exportAnimationURL, let inURL = options.inputURL {
-            do {
-                try Self.validateExportDestination(animURL, input: inURL, state: options.stateURL)
-                // Load the reference frame ONCE with the companion state applied:
-                // this restores appearance, supercell, slab, the saved camera and
-                // the saved animation frame. Each exported frame is then re-parsed
-                // and re-dressed with these structural/appearance settings so the
-                // animation reflects what the user saved, not raw parser defaults.
-                var kPathSampling = 20
-                let (refScene, refCamera, _) = try Self.loadScene(
-                    from: inURL,
-                    format: options.format,
-                    cliFrame: options.frame,
-                    stateURL: options.stateURL,
-                    kPathImportURL: options.kPathImportURL,
-                    kPathSampling: &kPathSampling,
-                    electronicFlags: ElectronicStructureFlags(bandPlot: options.bandPlot,
-                                                             dosPlot: options.dosPlot,
-                                                             bandSurf: options.bandSurf)
-                )
-                let fc = Parser.frameCount(inURL, as: options.format)
-                let total = fc > 0 ? fc : 1
-                // --frame N is the starting frame and --frames K bounds the count;
-                // a state-restored currentFrame overrides --frame when none was given.
-                let start = options.frame >= 0 ? options.frame : refScene.currentFrame
-                let range = try Self.animationFrameRange(total: total,
-                                                         startFrame: start,
-                                                         frameCount: options.animFrameCount,
-                                                         name: inURL.lastPathComponent)
-                var scenes: [Scene] = []
-                scenes.reserveCapacity(range.count)
-                for i in range {
-                    var scene = Scene(loaded: try Parser.load(inURL, as: options.format, frameIndex: i))
-                    if refScene.superCell.total > 1 { scene = scene.widenSuperCell(refScene.superCell) }
-                    if let slab = refScene.slab { scene = scene.applySlab(slab) }
-                    scene.adoptAppearance(from: refScene)
-                    if let preset = options.preset { preset.apply(to: &scene) }
-                    if let msaa = options.msaaSampleCount { scene.msaaSampleCount = msaa }
-                    scenes.append(scene)
-                }
-                let size = options.animSize ?? CGSize(width: 640, height: 480)
-                let ext = animURL.pathExtension.lowercased()
-                let aformat: AnimationExportFormat = ext == "gif" ? .gif : (ext == "mp4" ? .mp4 : .apng)
-                try AnimationExporter.export(frames: scenes, camera: refCamera, size: size, fps: options.animFPS,
-                                             format: aformat, to: animURL)
-            } catch {
-                print("[mcrysden] export-anim failed: \(error)")
-                exit(EXIT_FAILURE)
-            }
-            NSApp.terminate(nil)
-            return
-        }
-        // headless script (--script).
-        if let scriptURL = options.scriptURL {
-            do {
-                let content = try readCappedText(scriptURL, cap: 16 * 1024 * 1024)
-                let workingDirectory = scriptURL.deletingLastPathComponent()
-                // Shared with ScriptRunner so `~`/`$HOME`, absolute, and
-                // script-relative paths resolve identically everywhere.
-                func resolve(_ arg: String) -> URL {
-                    ScriptRunner.resolvePath(arg, workingDirectory: workingDirectory)
-                }
-                final class Holder<T> { var value: T?; init() {} }
-                let currentScene = Holder<Scene>()
-                /// Source structure file backing `currentScene` (set by `load`),
-                /// used to reject `project-save` aliases the same way the GUI's
-                /// Save Project path does.
-                var currentSourceURL: URL?
-                var commands: [String: ([String]) throws -> String] = [:]
-
-                commands["echo"] = { args in
-                    args.joined(separator: " ")
-                }
-
-                commands["convert"] = { args in
-                    guard args.count == 2 else {
-                        throw CLIError.invalid("convert requires <input> <output>")
-                    }
-                    let inURL = resolve(args[0])
-                    let outURL = resolve(args[1])
-                    guard !App.sameFile(inURL, outURL) else {
-                        throw CLIError.invalid("output aliases input")
-                    }
-                    try Converter.convert(url: inURL, to: outURL, forcedFormat: nil)
-                    return "converted \(inURL.path) -> \(outURL.path)"
-                }
-
-                commands["export-anim"] = { args in
-                    guard args.count == 2 || args.count == 3 else {
-                        throw CLIError.invalid("export-anim requires <input> <output> [fps]")
-                    }
-                    let inURL = resolve(args[0])
-                    let outURL = resolve(args[1])
-                    let fps = args.count == 3 ? (Int(args[2]) ?? -1) : 10
-                    guard (1...600).contains(fps) else {
-                        throw CLIError.invalid("export-anim fps must be in 1...600")
-                    }
-                    guard !App.sameFile(inURL, outURL) else {
-                        throw CLIError.invalid("output aliases input")
-                    }
-                    let fc = Parser.frameCount(inURL, as: nil)
-                    let total = fc > 0 ? fc : 1
-                    let range = try App.animationFrameRange(total: total, startFrame: 0,
-                                                            frameCount: 0,
-                                                            name: inURL.lastPathComponent)
-                    var scenes: [Scene] = []
-                    scenes.reserveCapacity(range.count)
-                    for i in range {
-                        scenes.append(Scene(loaded: try Parser.load(inURL, as: nil, frameIndex: i)))
-                    }
-                    let ext = outURL.pathExtension.lowercased()
-                    guard let format = AnimationExportFormat(rawValue: ext) else {
-                        throw CLIError.invalid("unsupported animation format: \(ext)")
-                    }
-                    try AnimationExporter.export(frames: scenes, camera: nil,
-                                                 size: CGSize(width: 640, height: 480),
-                                                 fps: fps, format: format, to: outURL)
-                    return "exported animation -> \(outURL.path)"
-                }
-
-                commands["load"] = { args in
-                    guard args.count == 1 else {
-                        throw CLIError.invalid("load requires <input>")
-                    }
-                    let inURL = resolve(args[0])
-                    let scene = Scene(loaded: try Parser.load(inURL, as: nil))
-                    currentScene.value = scene
-                    currentSourceURL = inURL
-                    return "loaded \(args[0])"
-                }
-
-                commands["project-save"] = { args in
-                    guard args.count == 1 else {
-                        throw CLIError.invalid("project-save requires <output>")
-                    }
-                    guard let scene = currentScene.value else {
-                        throw CLIError.invalid("project-save requires a loaded scene (run load first)")
-                    }
-                    let outURL = resolve(args[0])
-                    if let source = currentSourceURL, App.sameFile(outURL, source) {
-                        throw CLIError.invalid("project-save output aliases loaded source: \(source.path)")
-                    }
-                    try ProjectStore.save(scene, to: outURL)
-                    return "saved project -> \(outURL.path)"
-                }
-
-                commands["project-load"] = { args in
-                    guard args.count == 1 else {
-                        throw CLIError.invalid("project-load requires <input>")
-                    }
-                    let scene = try ProjectStore.load(from: resolve(args[0]))
-                    currentScene.value = scene
-                    return "loaded project \(args[0])"
-                }
-
-                commands["plugins"] = { args in
-                    if args.count == 1 {
-                        let inURL = resolve(args[0])
-                        currentScene.value = Scene(loaded: try Parser.load(inURL, as: nil))
-                        currentSourceURL = inURL
-                    }
-                    var out = PluginRegistry.listText()
-                        .split(separator: "\n", omittingEmptySubsequences: false)
-                        .map(String.init)
-                    if let scene = currentScene.value {
-                        for (name, output) in PluginRegistry.runAll(scene: scene) {
-                            out.append("\(name): \(output ?? "<unavailable>")")
-                        }
-                    }
-                    return out.joined(separator: "\n")
-                }
-
-                let ctx = ScriptContext(
-                    workingDirectory: workingDirectory,
-                    onOutput: { print($0) },
-                    commands: commands
-                )
-                try ScriptRunner.run(script: content, context: ctx)
-            } catch {
-                print("[mcrysden] script failed: \(error)")
-                exit(EXIT_FAILURE)
-            }
-            NSApp.terminate(nil)
-            return
-        }
-        // GUI path. Resolve which file to open: explicit CLI input always wins;
-        // otherwise fall back to the stored lastOpenedURL (implicit reopen).
-        // An `odoc` open event is delivered BEFORE this method, so when Finder
-        // already handed us documents, do not additionally reopen the stored
-        // lastOpenedURL (or add an empty window) on top of them.
-        if didOpenFilesFromSystem, options.inputURL == nil { return }
-        let (inputURL, isReopen) = Self.resolveLaunchURL(options: options)
-        if let inURL = inputURL {
-            do {
-                // loadScene honors a saved animation frame by re-parsing it (the
-                // saved frame becomes geometry, not just metadata).
-                var kPathSampling = 20
-                var (scene, camera, cameraBookmarks) = try Self.loadScene(
-                    from: inURL,
-                    format: options.format,
-                    cliFrame: options.frame,
-                    stateURL: options.stateURL,
-                    kPathImportURL: options.kPathImportURL,
-                    kPathSampling: &kPathSampling,
-                    electronicFlags: ElectronicStructureFlags(bandPlot: options.bandPlot,
-                                                             dosPlot: options.dosPlot,
-                                                             bandSurf: options.bandSurf)
-                )
-                // Apply a --msaa override to the document scene in GUI mode. The
-                // sidebar picker (Appearance > MSAA) writes the same field, so a CLI
-                // override simply sets the initial value the user would otherwise pick
-                // by hand. All explicit values (including 1 = Off) override a loaded
-                // state's setting; nil (flag omitted) leaves the scene default intact.
-                if let msaa = options.msaaSampleCount {
-                    scene.msaaSampleCount = msaa
-                }
-                // Apply a --preset override to the scene's rendering quality.
-                if let preset = options.preset {
-                    preset.apply(to: &scene)
-                }
-                let wc = MainWindowController(scene: Scene())
-                wc.electronicStructureFlags = ElectronicStructureFlags(bandPlot: options.bandPlot,
-                                                                       dosPlot: options.dosPlot,
-                                                                       bandSurf: options.bandSurf)
-                windowRegistry.add(wc)
-                wc.loadFile(
-                    scene,
-                    from: inURL,
-                    format: options.format,
-                    frameIndex: scene.currentFrame,
-                    cameraBookmarks: cameraBookmarks
-                )
-                // kPathSampling is a UI-only preference, not a scene field, so it is not
-                // restored by syncFromScene; apply the value decoded from state here.
-                wc.state.kPathSampling = kPathSampling
-                if let camera {
-                    wc.camera = camera
-                    wc.scene.camera = camera
-                    // Sync the orthographic toggle from the RESTORED camera (not the
-                    // scene.camera that syncFromScene already mirrored), else the
-                    // next sidebar sync re-syncs projection from a stale flag.
-                    wc.state.orthographic = !camera.perspective
-                    wc.setNeedsRender()
-                }
-            } catch {
-                print("[mcrysden] failed to open \(inURL.path): \(error)")
-                if isReopen {
-                    // An implicit reopen of a stale/missing file must not terminate
-                    // the app. Drop the broken key and open an empty viewer so the
-                    // user can continue instead of getting a blank launch on every run.
-                    UserDefaults.standard.removeObject(forKey: Self.lastOpenedURLKey)
-                    windowRegistry.add(MainWindowController(scene: Scene()))
-                } else {
-                    // Explicit CLI input the user asked for: report and exit.
-                    exit(EXIT_FAILURE)
-                }
-            }
-        } else {
-            windowRegistry.add(MainWindowController(scene: Scene()))
+        case .headless(let action, let options):
+            exit(HeadlessRunner(options: options).run(action))
+        case .window(let options):
+            openLaunchWindow(options)
+            NSApp.activate()
         }
     }
 
-    /// Test-only seam: add a window to the registry without going through the
-    /// full menu action. Lets controller tests assert Window-menu contents.
-    internal func testAddWindow(_ wc: MainWindowController) {
-        windowRegistry.add(wc)
+    /// Finder delivers its documents before this point, so do not reopen the last file as well.
+    @MainActor
+    private func openLaunchWindow(_ options: LaunchOptions) {
+        if let input = options.inputURL {
+            openCommandLineFile(input, options)
+        } else if !didOpenFilesFromSystem {
+            reopenLastDocument()
+        }
+    }
+
+    /// The user is at a terminal: a file that does not open ends the process with the reason.
+    @MainActor
+    private func openCommandLineFile(_ input: URL, _ options: LaunchOptions) {
+        do {
+            var document = try Self.loadDocument(input, options: options)
+            if let samples = options.msaaSampleCount { document.scene.msaaSampleCount = samples }
+            options.preset?.apply(to: &document.scene)
+            let controller = MainWindowController(scene: Scene())
+            controller.electronicStructureFlags = options.electronicFlags
+            windowRegistry.add(controller)
+            controller.show(document)
+        } catch {
+            Console.error("failed to open \(input.path): \(error)")
+            exit(EXIT_FAILURE)
+        }
+    }
+
+    /// A last document that is gone or broken must not stop the launch: forget it, so that the
+    /// next launch does not fail as well, and leave an empty window.
+    @MainActor
+    private func reopenLastDocument() {
+        let controller = MainWindowController(scene: Scene())
+        windowRegistry.add(controller)
+        guard let path = UserDefaults.standard.string(forKey: Self.lastOpenedURLKey), !path.isEmpty else { return }
+        do {
+            controller.show(try Self.loadDocument(URL(fileURLWithPath: path)))
+        } catch {
+            Console.error("failed to open \(path): \(error)")
+            UserDefaults.standard.removeObject(forKey: Self.lastOpenedURLKey)
+        }
     }
 
     /// File > New Window: open a fresh viewer window with an empty scene. Each
@@ -496,11 +185,11 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
     /// force-format flags) deliberately do not apply here: an open event carries
     /// nothing but a path.
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        guard request.opensWindow else { return sender.reply(toOpenOrPrint: .success) }
         // AppKit also turns plain command-line file arguments into an `odoc`
         // event. Those paths are already owned by `parseArguments` (which may
         // pair them with --frame/a force-format flag, or run a headless action
-        // and exit), so opening them again here would double-load the document
-        // -- and would pop a GUI window in the middle of a headless export.
+        // and exit), so opening them again here would double-load the document.
         // Anything present in our own argv is therefore CLI-owned and skipped.
         // Compare by resolved file identity rather than raw string equality: a
         // path passed on the command line (e.g. `./data.xyz`) and the same
@@ -552,50 +241,5 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
         }
         makeViewerWindow().window.makeKeyAndOrderFront(nil)
         return false
-    }
-}
-
-/// Display-data flags for electronic-structure plots requested on the command
-/// line: `--bands` (plot bands; interpolate a k-mesh along a route), `--dos`
-/// (reconstruct the total DOS from a mesh), `--band-surf` (3D band-surface
-/// plot near the Fermi level). Carried on the window controller so derived
-/// data survives GUI re-parses (frame changes, revert).
-struct ElectronicStructureFlags {
-    var bandPlot = false
-    var dosPlot = false
-    var bandSurf = false
-}
-
-extension App.CLIError: LocalizedError {
-    var errorDescription: String? { description }
-}
-
-extension PngExportError: LocalizedError {
-    var errorDescription: String? {
-        switch self {
-        case .noGPU: return "no Metal GPU is available"
-        case .noTex: return "the requested export dimensions are invalid or unsupported"
-        case .noCGImage: return "could not create the rendered image"
-        case .noPNG: return "could not encode PNG data"
-        case .noQueue, .noCommandBuffer: return "could not prepare the Metal export command"
-        case .encodeFailed: return "Metal could not encode the export frame"
-        case .commandBufferError(let error): return error?.localizedDescription ?? "Metal failed while rendering the export"
-        }
-    }
-}
-
-extension RasterExportError: LocalizedError {
-    var errorDescription: String? {
-        switch self {
-        case .noGPU: return "no Metal GPU is available"
-        case .noTex: return "the requested export dimensions are invalid or unsupported"
-        case .noCGImage: return "could not create the rendered image"
-        case .noContext: return "could not create the export graphics context"
-        case .noData: return "could not write export data"
-        case .unsupported: return "the requested export format is unsupported"
-        case .noQueue, .noCommandBuffer: return "could not prepare the Metal export command"
-        case .encodeFailed: return "Metal could not encode the export frame"
-        case .commandBufferError(let error): return error?.localizedDescription ?? "Metal failed while rendering the export"
-        }
     }
 }

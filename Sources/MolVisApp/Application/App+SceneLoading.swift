@@ -1,7 +1,25 @@
-import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
+import Foundation
 import simd
+
+/// A parsed file, with what its companion state restores besides the scene.
+struct LoadedDocument {
+    var scene: Scene
+    var sourceURL: URL
+    var format: ParseFormat?
+    var camera: Camera?
+    var cameraBookmarks = [CameraBookmark?](repeating: nil, count: CameraBookmark.slotCount)
+    var kPathSampling = 20
+}
+
+/// The plots requested on the command line: `--bands`, `--dos` and `--band-surf`. The window
+/// controller keeps them, because the derived data must survive a change of frame and a revert.
+struct ElectronicStructureFlags {
+    var bandPlot = false
+    var dosPlot = false
+    var bandSurf = false
+
+    var isAny: Bool { bandPlot || dosPlot || bandSurf }
+}
 
 /// Scene loading shared by the CLI and the GUI.
 extension App {
@@ -93,80 +111,55 @@ extension App {
         }
     }
 
-    /// Parse a structure at the CLI frame, apply a companion state (which widens
-    /// the supercell, applies the slab, and may encode a saved animation frame),
-    /// then — if the state restored a saved frame — re-parse THAT frame and
-    /// re-apply the structural transforms. Without this, the saved currentFrame
-    /// would be metadata-only and the saved frame's geometry would never show.
-    static func loadScene(
-        from url: URL,
-        format: ParseFormat?,
-        cliFrame: Int,
-        stateURL: URL?,
-        kPathImportURL: URL? = nil,
-        kPathSampling: inout Int,
-        electronicFlags: ElectronicStructureFlags = ElectronicStructureFlags()
-    ) throws -> (scene: Scene, camera: Camera?, cameraBookmarks: [CameraBookmark?]) {
-        if let stateURL, sameFile(url, stateURL) {
+    /// Reads `url` as the command line asks: frame, companion state, k-path and plots.
+    static func loadDocument(_ url: URL, options: LaunchOptions = LaunchOptions()) throws -> LoadedDocument {
+        if let state = options.stateURL, sameFile(url, state) {
             throw CLIError.invalid("input and state alias the same file: \(url.path)")
         }
-        let fc = Parser.frameCount(url, as: format)
-        if cliFrame >= 0, fc == 0 || cliFrame >= fc {
-            throw CLIError.invalid("--frame \(cliFrame) is out of range for \(url.lastPathComponent)")
+        let frameCount = Parser.frameCount(url, as: options.format)
+        if options.frame >= 0, options.frame >= frameCount {
+            throw CLIError.invalid("--frame \(options.frame) is out of range for \(url.lastPathComponent)")
         }
-        // The frame the initial load actually shows: cliFrame is -1 (default open) or an
-        // explicit --frame N (>= 0). Record it on the scene so the GUI scrubber and the
-        // displayed geometry agree -- without this the scene always reports frame 0 no
-        // matter which cycle is shown.
-        let loadedFrame = cliFrame < 0 ? 0 : cliFrame
-        var scene = Scene(loaded: try Parser.load(url, as: format, frameIndex: cliFrame))
+        // Without --frame the parser shows the first frame. Record what is shown, so that the
+        // frame slider and the geometry agree.
+        let loadedFrame = max(0, options.frame)
+        var scene = Scene(loaded: try Parser.load(url, as: options.format, frameIndex: options.frame))
         scene.currentFrame = loadedFrame
-        var camera: Camera? = nil
-        var cameraBookmarks = Array<CameraBookmark?>(
-            repeating: nil,
-            count: CameraBookmark.slotCount
-        )
-        if let stateURL {
-            kPathSampling = try StateStore.load(
-                into: &scene,
-                camera: &camera,
-                cameraBookmarks: &cameraBookmarks,
-                from: stateURL
-            )
+        var document = LoadedDocument(scene: scene, sourceURL: url, format: options.format)
+        if let state = options.stateURL {
+            document.kPathSampling = try StateStore.load(into: &document.scene, camera: &document.camera,
+                                                         cameraBookmarks: &document.cameraBookmarks, from: state)
         }
-        // Resolve the displayed frame (clamp a saved frame + reparse it) via the shared
-        // helper so the GUI path and the frame-state tests run IDENTICAL logic.
-        try resolveAnimationFrame(scene: &scene, from: url, format: format,
-                                  loadedFrame: loadedFrame, fc: fc)
-        // A --kpath import wins over any route restored from a companion state file,
-        // so apply it last (after the state's route has been carried onto the scene).
-        if let kPathImportURL {
-            try applyKPathImport(to: &scene, from: kPathImportURL, kPathSampling: &kPathSampling)
+        try resolveAnimationFrame(scene: &document.scene, from: url, format: options.format,
+                                  loadedFrame: loadedFrame, fc: frameCount)
+        // An imported route wins over the one in the state, so it comes after it.
+        if let route = options.kPathImportURL {
+            try applyKPathImport(to: &document.scene, from: route, kPathSampling: &document.kPathSampling)
         }
-        if electronicFlags.bandPlot || electronicFlags.dosPlot || electronicFlags.bandSurf {
-            try applyElectronicStructureFlags(scene: &scene, flags: electronicFlags, kPathSampling: kPathSampling)
+        if options.electronicFlags.isAny {
+            try applyElectronicStructureFlags(scene: &document.scene, flags: options.electronicFlags,
+                                              kPathSampling: document.kPathSampling)
         }
-        return (scene, camera, cameraBookmarks)
+        return document
     }
 
     /// Resolve which animation frame a scene (just loaded, and optionally state-restored)
     /// should display. A saved `currentFrame` is clamped into `0..<fc` (and warned on); if
     /// it differs from the frame we initially loaded, that cycle is re-parsed and the
-    /// appearance/structural settings restored from state are carried over. INTERNAL so
-    /// the frame-state tests exercise the EXACT production logic instead of a mirror.
+    /// appearance/structural settings restored from state are carried over.
     static func resolveAnimationFrame(scene: inout Scene, from url: URL, format: ParseFormat?,
                                       loadedFrame: Int, fc: Int) throws {
         if fc == 0 {
             // Non-animated file: a malformed saved state or --frame N must never leave a
             // stale nonzero/negative index in the scene (it would desync the scrubber).
             if scene.currentFrame != 0 {
-                print("[mcrysden] warning: saved frame \(scene.currentFrame) on a non-animated file; reset to 0")
+                Console.error("warning: saved frame \(scene.currentFrame) on a non-animated file; reset to 0")
                 scene.currentFrame = 0
             }
         } else if scene.currentFrame < 0 || scene.currentFrame >= fc {
             // Animated file: clamp a saved index into the valid range.
             let clamped = min(max(0, scene.currentFrame), fc - 1)
-            print("[mcrysden] warning: saved frame \(scene.currentFrame) out of range (0..<\(fc)); clamped to \(clamped)")
+            Console.error("warning: saved frame \(scene.currentFrame) out of range (0..<\(fc)); clamped to \(clamped)")
             scene.currentFrame = clamped
         }
         // Honor a saved frame that differs from what we loaded (a saved 0 overrides --frame N).
@@ -240,20 +233,5 @@ extension App {
         if imported.format == .vasp {
             kPathSampling = min(200, max(2, imported.path.pointsPerSegment))
         }
-    }
-
-    /// Resolve which file to open at launch. An explicit CLI input always wins;
-    /// with no CLI input, fall back to the stored lastOpenedURL (implicit reopen).
-    /// The `isReopen` flag lets the caller treat an implicit reopen failure as
-    /// non-fatal (clear the key, open an empty viewer) rather than exiting.
-    static func resolveLaunchURL(options: LaunchOptions) -> (url: URL?, isReopen: Bool) {
-        if let explicit = options.inputURL {
-            return (explicit, false)
-        }
-        guard let path = UserDefaults.standard.string(forKey: lastOpenedURLKey),
-              !path.isEmpty else {
-            return (nil, false)
-        }
-        return (URL(fileURLWithPath: path), true)
     }
 }
