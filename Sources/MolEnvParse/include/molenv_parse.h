@@ -53,9 +53,12 @@ typedef struct {
 MolEnvScene* parse_xsf   (const char *path);
 MolEnvScene* parse_xyz   (const char *path);
 MolEnvScene* parse_pdb   (const char *path);
-MolEnvScene* parse_pwi   (const char *path);
 MolEnvScene* parse_cif   (const char *path);
 MolEnvScene* parse_poscar(const char *path);
+
+/// The atomic number of the element that an atom label such as "C", "C01", "FE2+", "Ow"
+/// or "8" stands for, in any letter case. 0 for others, such as the dummy atom "X".
+int molenv_element_of_label(const char *label);
 
 /// Where one frame of an animated file starts, with all that the lines before it
 /// have set.

@@ -85,11 +85,31 @@ static int molenv_symbol_to_z(const char *s) {
        comparison without modifying them. */
     char t[4]={0}; for(int i=0;i<3 && s[i]; i++) t[i]=tolower((unsigned char)s[i]);
     for (size_t i=0;i<sizeof(el)/sizeof(el[0]);i++) {
+        if (tolower((unsigned char)el[i].sym[0]) != t[0]) continue;
         char u[4]={0};
         for (int j=0;j<3 && el[i].sym[j];j++) u[j]=tolower((unsigned char)el[i].sym[j]);
         if (strcmp(t,u)==0) return el[i].z;
     }
     return 0;
+}
+
+int molenv_element_of_label(const char *label) {
+    label += strspn(label, " \t");
+    if (isdigit((unsigned char)*label)) {
+        char *end = NULL;
+        long number = strtol(label, &end, 10);
+        return *end == '\0' && number <= 118 ? (int)number : 0;
+    }
+    size_t letters = 0;
+    while (isalpha((unsigned char)label[letters])) letters++;
+    /* "Bq" is a ghost atom, not boron. */
+    if (letters == 0 || strncasecmp(label, "bq", 2) == 0) return 0;
+    if (letters == 1 && strchr("DdTt", *label)) return 1;   /* deuterium, tritium */
+    char symbol[3] = {label[0], letters > 1 ? label[1] : '\0', '\0'};
+    int z = molenv_symbol_to_z(symbol);
+    if (z > 0 || letters == 1) return z;
+    symbol[1] = '\0';
+    return molenv_symbol_to_z(symbol);
 }
 
 static double det3d(const double m[3][3]) {
@@ -783,519 +803,14 @@ MolEnvScene* parse_pdb(const char *path) {
     return s;
 }
 
-/* ----- Quantum Espresso PWscf input (.pwi / .in / .inp) ----- */
-
-
-/* 1 Bohr in Angstroms (QE constant bohr_radius_angs). */
-#define BOHR_TO_ANG 0.529177210903f
-
-/* Port of QE's latgen.f90: given ibrav + celldm, fill cell[3][3] (row-major
-   lattice vectors, in Bohr). Returns 0 on success, -1 if ibrav unsupported. */
-static int latgen(int ibrav, const double celldm[6], double cell[3][3]) {
-    double a = celldm[1], b = celldm[1] * celldm[2], c = celldm[1] * celldm[3];
-    double cosbc = celldm[4], cosac = celldm[5], cosab = celldm[6];
-    double sqrt3 = sqrt(3.0), sq3 = sqrt3 / 2.0;
-    double t;
-    int i, j;
-    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) cell[i][j] = 0.0;
-    switch (ibrav) {
-    case 1: /* sc */
-        cell[0][0] = a; cell[1][1] = a; cell[2][2] = a; break;
-    case 2: /* fcc */
-        cell[0][0] = -a/2; cell[0][2] =  a/2;
-        cell[1][1] =  a/2; cell[1][2] =  a/2;
-        cell[2][0] = -a/2; cell[2][1] =  a/2; break;
-    case 3: /* bcc */
-        cell[0][0] =  a/2; cell[0][1] =  a/2; cell[0][2] =  a/2;
-        cell[1][0] = -a/2; cell[1][1] =  a/2; cell[1][2] =  a/2;
-        cell[2][0] = -a/2; cell[2][1] = -a/2; cell[2][2] =  a/2; break;
-    case 4: /* hexagonal */
-        cell[0][0] = a;
-        cell[1][0] = -a/2; cell[1][1] = a * sq3;
-        cell[2][2] = c; break;
-    case 5: { /* Trigonal R, 3-fold axis along (001) c: three length-a vectors, pairwise cos == celldm(4). */
-        if (cosbc < -0.5 || cosbc > 1.0) return -1;
-        double sr2 = sqrt(2.0);
-        double term1 = sqrt(1.0 + 2.0 * cosbc);
-        double term2 = sqrt(1.0 - cosbc);
-        cell[0][0] = a * term2 / sr2;
-        cell[0][1] = -cell[0][0] / sqrt3;
-        cell[0][2] = a * term1 / sqrt3;
-        cell[1][1] = sr2 * a * term2 / sqrt3;
-        cell[1][2] = a * term1 / sqrt3;
-        cell[2][0] = -a * term2 / sr2;
-        cell[2][1] = cell[0][1];
-        cell[2][2] = a * term1 / sqrt3;
-        break;
-    }
-    case -5: { /* Trigonal R, 3-fold axis along (111): three length-a vectors, pairwise cos == celldm(4). */
-        if (cosbc < -0.5 || cosbc > 1.0) return -1;
-        double term1 = sqrt(1.0 + 2.0 * cosbc);
-        double term2 = sqrt(1.0 - cosbc);
-        double f1 = a * (term1 - 2.0 * term2) / 3.0;
-        double f2 = a * (term1 + term2) / 3.0;
-        cell[0][0] = f1; cell[0][1] = f2; cell[0][2] = f2;
-        cell[1][0] = f2; cell[1][1] = f1; cell[1][2] = f2;
-        cell[2][0] = f2; cell[2][1] = f2; cell[2][2] = f1;
-        break;
-    }
-    case 6: /* tetragonal */
-        cell[0][0] = a; cell[1][1] = a; cell[2][2] = c; break;
-    case 7: /* tetragonal I (bct) */
-        cell[0][0] =  a/2; cell[0][1] = -a/2; cell[0][2] = c/2;
-        cell[1][0] =  a/2; cell[1][1] =  a/2; cell[1][2] = c/2;
-        cell[2][0] = -a/2; cell[2][1] = -a/2; cell[2][2] = c/2; break;
-    case 8: /* orthorhombic */
-        cell[0][0] = a; cell[1][1] = b; cell[2][2] = c; break;
-    case 9: /* orthorhombic base-centered */
-        cell[0][0] =  a/2; cell[0][1] =  b/2;
-        cell[1][0] = -a/2; cell[1][1] =  b/2;
-        cell[2][2] = c; break;
-    case -9: /* orthorhombic base-centered (alt) */
-        cell[0][0] =  a/2; cell[0][1] = -b/2;
-        cell[1][0] =  a/2; cell[1][1] =  b/2;
-        cell[2][2] = c; break;
-    case 91: /* orthorhombic one-face base-centered (A) */
-        cell[0][0] = a;
-        cell[1][1] =  b/2; cell[1][2] = -c/2;
-        cell[2][1] =  b/2; cell[2][2] =  c/2; break;
-    case 10: /* orthorhombic face-centered */
-        cell[0][0] =  a/2; cell[0][2] =  c/2;
-        cell[1][0] =  a/2; cell[1][1] =  b/2;
-        cell[2][1] =  b/2; cell[2][2] =  c/2; break;
-    case 11: /* orthorhombic body-centered */
-        cell[0][0] =  a/2; cell[0][1] =  b/2; cell[0][2] =  c/2;
-        cell[1][0] = -a/2; cell[1][1] =  b/2; cell[1][2] =  c/2;
-        cell[2][0] = -a/2; cell[2][1] = -b/2; cell[2][2] =  c/2; break;
-    case 12: /* monoclinic P, unique axis c: tilt in the a-b plane, cos = celldm(4). */
-        if (cosbc < -1.0 || cosbc > 1.0) return -1;
-        double sc = sin(acos(cosbc));
-        cell[0][0] = a; cell[2][2] = c;
-        cell[1][0] = b * cosbc; cell[1][1] = b * sc; break;
-    case -12: /* monoclinic P, unique axis b: tilt in the a-c plane, cos = celldm(5). */
-        if (cosac < -1.0 || cosac > 1.0) return -1;
-        double sb = sin(acos(cosac));
-        cell[0][0] = a; cell[1][1] = b;
-        cell[2][0] = c * cosac; cell[2][2] = c * sb; break;
-    case 13: { /* One-face centered monoclinic, unique axis c: cos == celldm(4). */
-        if (cosbc < -1.0 || cosbc > 1.0) return -1;
-        double sen = sqrt(1.0 - cosbc * cosbc);
-        cell[0][0] =  a / 2.0;
-        cell[0][2] = -(a * celldm[3]) / 2.0;   /* a1(3) = -a1(1)*(c/a) = -c/2 */
-        cell[1][0] =  b * cosbc;               /* a2(1) = a*(b/a)*cos */
-        cell[1][1] =  b * sen;                 /* a2(2) = a*(b/a)*sen */
-        cell[2][0] =  a / 2.0;
-        cell[2][2] =  (a * celldm[3]) / 2.0;    /* a3(3) = -a1(3) = c/2 */
-        break;
-    }
-    case -13: { /* One-face centered monoclinic, unique axis b: cos == celldm(5). */
-        if (cosac < -1.0 || cosac > 1.0) return -1;
-        double sen = sqrt(1.0 - cosac * cosac);
-        cell[0][0] =  a / 2.0;
-        cell[0][1] =  b / 2.0;
-        cell[1][0] = -a / 2.0;
-        cell[1][1] =  b / 2.0;
-        cell[2][0] =  c * cosac;
-        cell[2][2] =  c * sen;
-        break;
-    }
-    case 14: { /* triclinic */
-        double sinab = sin(acos(cosab));
-        double omega = a*b*c * sqrt(1.0 - cosab*cosab - cosac*cosac - cosbc*cosbc
-                                     + 2.0*cosab*cosac*cosbc);
-        cell[0][0] = a;
-        cell[1][0] = b * cosab;
-        cell[1][1] = b * sinab;
-        cell[2][0] = c * cosac;
-        cell[2][1] = c * (cosbc - cosac*cosab) / sinab;
-        cell[2][2] = omega / (a * b * sinab);
-        (void)omega; break;
-    }
-    default: return -1;
-    }
-    return 0;
-}
-
-/* Strip trailing digits from a QE species label to recover the element symbol
-   (e.g. "Fe1" -> "Fe", "O" -> "O"). QE labels the same element differently
-   across inequivalent sites this way. Writes the result into out (cap 4). */
-static void qe_element(const char *s, char *out) {
-    int i = 0;
-    while (s[i] && i < 3) { out[i] = s[i]; i++; }
-    /* walk back over trailing digits */
-    while (i > 0 && out[i-1] >= '0' && out[i-1] <= '9') i--;
-    out[i] = '\0';
-}
-
-/* Trim leading/trailing whitespace in place. */
-static void trim_in_place(char *s) {
-    char *a = s;
-    while (*a == ' ' || *a == '\t') a++;
-    if (a != s) { size_t n = strlen(a); memmove(s, a, n + 1); }
-    size_t n = strlen(s);
-    while (n > 0 && (s[n-1] == ' ' || s[n-1] == '\t')) s[--n] = '\0';
-}
-
-/* Parse a celldm(N) key. Returns the index (1..6) or 0 if not celldm.
-    Case-insensitive so "CELldm(1)", "Celldm(1)" etc. all resolve (QE input is
-    case-insensitive). */
-static int celldm_index(const char *key) {
-    if (strncasecmp(key, "celldm(", 7) != 0) return 0;
-    return atoi(key + 7);
-}
-
-/* Grow the four parallel atom buffers to ``ncap`` slots each. On success the
-   originals are freed and replaced through the pointers, returning 1. On any
-   allocation failure, ownership-safe cleanup frees exactly the live allocation
-   per axis (the new buffer if that realloc succeeded, else the original) and
-   returns 0 with *ax..*asym untouched apart from the freed ones — the caller
-   then abandons the buffers and returns NULL. No double-free whether all,
-   none, or a subset succeed. */
-static int grow4(double **ax, double **ay, double **az, char (**asym)[8], int ncap)
-{
-    double *tx = realloc(*ax, ncap * sizeof(double));
-    double *ty = realloc(*ay, ncap * sizeof(double));
-    double *tz = realloc(*az, ncap * sizeof(double));
-    char (*ts)[8] = realloc(*asym, ncap * sizeof(*ts));
-    if (!tx || !ty || !tz || !ts) {
-        if (tx) free(tx); else free(*ax); *ax = NULL;
-        if (ty) free(ty); else free(*ay); *ay = NULL;
-        if (tz) free(tz); else free(*az); *az = NULL;
-        if (ts) free(ts); else free(*asym); *asym = NULL;
-        return 0;
-    }
-    *ax = tx; *ay = ty; *az = tz; *asym = ts;
-    return 1;
-}
-
-MolEnvScene* parse_pwi(const char *path) {
-    last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
-
-    char line[1024];
-    int ln = 0;
-    int ibrav = 0, nat = 0, ntyp = 0;
-    double celldm[7] = {0}; /* 1-indexed: celldm[1..6] */
-    int in_system = 0;
-
-    /* Species table from ATOMIC_SPECIES: symbol -> Z (max 32 species). */
-    char species_sym[32][8];
-    int species_z[32];
-    int nspecies = 0;
-
-    /* Raw atom data + position unit (dynamically grown). */
-    int cap = 64, natoms = 0;
-    double *ax = malloc(cap * sizeof(double));
-    double *ay = malloc(cap * sizeof(double));
-    double *az = malloc(cap * sizeof(double));
-    char (*asym)[8] = malloc(cap * sizeof(*asym));
-    char pos_unit[16] = "alat"; /* default */
-
-    /* CELL_PARAMETERS (ibrav=0). */
-    double cellpar[3][3] = {{0}};
-    char cell_unit[16] = "alat";
-    int have_cellpar = 0;
-
-    if (!ax || !ay || !az || !asym) {
-        free(ax); free(ay); free(az); free(asym);
-        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-    }
-
-    while (fgets(line, sizeof(line), fp)) {
-        ln++;
-        /* Strip leading/trailing whitespace + newlines. */
-        char *p = line;
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        size_t len = strlen(p);
-        while (len > 0 && (p[len-1] == ' ' || p[len-1] == '\t' ||
-                           p[len-1] == '\n' || p[len-1] == '\r')) p[--len] = '\0';
-
-        if (in_system) {
-            if (*p == '/') { in_system = 0; continue; }
-            /* key = value (support multiple comma-separated assignments per line) */
-            char *scan = p;
-            while (scan && *scan) {
-                while (*scan == ' ' || *scan == '\t') scan++;
-                if (*scan == '\0' || *scan == '!' || *scan == '/') break;
-                char *eq = strchr(scan, '=');
-                if (!eq) break;
-                char key[64];
-                int klen = (int)(eq - scan);
-                if (klen >= (int)sizeof(key)) klen = (int)sizeof(key) - 1;
-                memcpy(key, scan, klen); key[klen] = '\0';
-                while (klen > 0 && key[klen-1] == ' ') key[--klen] = '\0';
-                char *vp = eq + 1;
-                while (*vp == ' ') vp++;
-                /* find end of value: comma, ! comment, or end of string */
-                char *vend = vp;
-                while (*vend && *vend != ',' && *vend != '!' && *vend != '/') vend++;
-                char saved = *vend;
-                if (*vend == ',' || *vend == '!' || *vend == '/') *vend = '\0';
-                /* strip trailing spaces from value */
-                char *ve = vend - 1;
-                while (ve >= vp && (*ve == ' ' || *ve == '\t')) *ve-- = '\0';
-                size_t vlen = strlen(vp);
-                if (vlen >= 2 && ((vp[0]=='\'' && vp[vlen-1]=='\'') || (vp[0]=='"' && vp[vlen-1]=='"'))) {
-                    vp[vlen-1] = '\0'; vp++;
-                }
-
-                int ci = celldm_index(key);
-                if (ci >= 1 && ci <= 6) {
-                    /* Validate finite: atof on overflowed values produces +/-inf
-                       which silently corrupts the generated cell. */
-                    char *celldm_end = NULL;
-                    double cv = strtod(vp, &celldm_end);
-                    if (!isfinite(cv)) {
-                        free(ax); free(ay); free(az); free(asym);
-                        fclose(fp); set_error(path, ln, "non-finite celldm value"); return NULL;
-                    }
-                    celldm[ci] = cv;
-                } else if (strcasecmp(key, "ibrav") == 0) {
-                    ibrav = atoi(vp);
-                } else if (strcasecmp(key, "nat") == 0) {
-                    char *endp = NULL;
-                    long v = strtol(vp, &endp, 10);
-                    if (endp == vp || !endp || (*endp != '\0' && *endp != ' ') || v < 1 || v > 500000) {
-                        free(ax); free(ay); free(az); free(asym);
-                        fclose(fp); set_error(path, ln, "nat out of range (1..500000)"); return NULL;
-                    }
-                    nat = (int)v;
-                } else if (strcasecmp(key, "ntyp") == 0) {
-                    char *endp = NULL;
-                    long v = strtol(vp, &endp, 10);
-                    if (endp == vp || !endp || (*endp != '\0' && *endp != ' ') || v < 1 || v > 32) {
-                        free(ax); free(ay); free(az); free(asym);
-                        fclose(fp); set_error(path, ln, "ntyp out of range (1..32)"); return NULL;
-                    }
-                    ntyp = (int)v;
-                }
-                if (saved == '!') break;
-                if (saved == ',') { scan = vend + 1; continue; }
-                break;
-            }
-            continue;
-        }
-
-        if (strcasecmp(p, "&SYSTEM") == 0) { in_system = 1; continue; }
-
-        if (strcmp(p, "ATOMIC_SPECIES") == 0) {
-            /* Read exactly ntyp species lines (skip blank/comment lines). */
-            while (nspecies < ntyp && fgets(line, sizeof(line), fp)) {
-                ln++;
-                char *q = line;
-                while (*q == ' ' || *q == '\t') q++;
-                if (*q == '\0' || *q == '#' || *q == '/') continue;
-                char sym[16], pp[256]; double mass;
-                if (sscanf(q, "%15s %lf %255s", sym, &mass, pp) < 2) continue;
-                if (nspecies >= 32) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "too many species (max 32)"); return NULL;
-                }
-                snprintf(species_sym[nspecies], sizeof(species_sym[0]), "%s", sym);
-                char el[4]; qe_element(sym, el);
-                species_z[nspecies] = molenv_symbol_to_z(el[0] ? el : sym);
-                nspecies++;
-            }
-            continue;
-        }
-
-        if (strncmp(p, "ATOMIC_POSITIONS", 16) == 0) {
-            /* optional {unit}, (unit), or bare keyword: "ATOMIC_POSITIONS crystal"
-               (PWscf accepts all three forms). */
-            char *b = strchr(p, '{');
-            if (b) {
-                char *be = strchr(b, '}');
-                if (be) { *be = '\0'; snprintf(pos_unit, sizeof(pos_unit), "%s", b + 1); trim_in_place(pos_unit); }
-            } else {
-                char *op = strchr(p, '(');
-                if (op) {
-                    char *cp = strchr(op, ')');
-                    if (cp) { *cp = '\0'; snprintf(pos_unit, sizeof(pos_unit), "%s", op + 1); trim_in_place(pos_unit); }
-                } else {
-                    /* bare form: the token after "ATOMIC_POSITIONS" is the unit */
-                    char *u = p + 16;
-                    while (*u == ' ' || *u == '\t') u++;
-                    char *e = u;
-                    while (*e && *e != ' ' && *e != '\t') e++;
-                    if (*e) *e = '\0';
-                    if (*u) { snprintf(pos_unit, sizeof(pos_unit), "%s", u); trim_in_place(pos_unit); }
-                }
-            }
-            /* Read exactly nat position lines. */
-            while (natoms < nat && fgets(line, sizeof(line), fp)) {
-                ln++;
-                char *q = line;
-                while (*q == ' ' || *q == '\t') q++;
-                if (*q == '\0' || *q == '#' || *q == '/') break;
-                char sym[16]; double x, y, z;
-                if (sscanf(q, "%15s %lf %lf %lf", sym, &x, &y, &z) < 4) break;
-                if (natoms >= cap) {
-                    if (cap > 1 << 29) {     /* never need more than this many slots */
-                        if (ax) { free(ax); } if (ay) { free(ay); }
-                        if (az) { free(az); } if (asym) { free(asym); }
-                        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-                    }
-                    int ncap = cap * 2;
-                    if (ncap < cap) ncap = cap + (1 << 28); /* overflow-safe growth */
-                    if (!grow4(&ax, &ay, &az, &asym, ncap)) {
-                        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-                    }
-                    cap = ncap;
-                }
-                snprintf(asym[natoms], sizeof(asym[0]), "%s", sym);
-                ax[natoms] = x; ay[natoms] = y; az[natoms] = z;
-                natoms++;
-            }
-            /* A QE input declares nat atoms and prints exactly nat position
-               lines; exiting early means a truncated / malformed block. Refuse
-               the partial structure rather than silently returning it. */
-            if (nat > 0 && natoms != nat) {
-                free(ax); free(ay); free(az); free(asym);
-                fclose(fp); set_error(path, 0, "truncated ATOMIC_POSITIONS block"); return NULL;
-            }
-            continue;
-        }
-
-        if (strncasecmp(p, "CELL_PARAMETERS", 15) == 0) {
-            char *b = strchr(p, '{');
-            if (b) {
-                char *be = strchr(b, '}');
-                if (be) { *be = '\0'; snprintf(cell_unit, sizeof(cell_unit), "%s", b + 1); trim_in_place(cell_unit); }
-            } else {
-                char *op = strchr(p, '(');
-                if (op) {
-                    char *cp = strchr(op, ')');
-                    if (cp) { *cp = '\0'; snprintf(cell_unit, sizeof(cell_unit), "%s", op + 1); trim_in_place(cell_unit); }
-                } else {
-                    /* bare form: CELL_PARAMETERS bohr / angstrom / alat */
-                    char *u = p + 15;
-                    while (*u == ' ' || *u == '\t') u++;
-                    char *e = u;
-                    while (*e && *e != ' ' && *e != '\t') e++;
-                    *e = '\0';
-                    if (*u) snprintf(cell_unit, sizeof(cell_unit), "%s", u);
-                }
-            }
-            int r = 0;
-            while (r < 3 && fgets(line, sizeof(line), fp)) {
-                ln++;
-                double u, v, w;
-                if (sscanf(line, "%lf %lf %lf", &u, &v, &w) < 3) continue;
-                cellpar[r][0] = u; cellpar[r][1] = v; cellpar[r][2] = w;
-                r++;
-            }
-            have_cellpar = (r == 3);
-            continue;
-        }
-
-        /* K_POINTS and anything else: skip. */
-    }
-    fclose(fp);
-
-    /* Validate. */
-    if (natoms == 0) {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "no ATOMIC_POSITIONS found"); return NULL;
-    }
-
-    /* Build the cell in Angstroms. */
-    double cell[3][3];
-    if (ibrav == 0) {
-        if (!have_cellpar) {
-            free(ax); free(ay); free(az); free(asym);
-            set_error(path, 0, "ibrav=0 requires CELL_PARAMETERS"); return NULL;
-        }
-        /* cellpar is in cell_unit; convert to Ang. strcasecmp: valid uppercase
-           tokens like (BOHR) must not silently fall through to angstrom. An
-           unknown unit is a hard error, not a silent default. */
-        float scale = 1.0f;
-        if (strcasecmp(cell_unit, "bohr") == 0) scale = BOHR_TO_ANG;
-        else if (strcasecmp(cell_unit, "alat") == 0) scale = (float)(celldm[1] * BOHR_TO_ANG);
-        else if (strcasecmp(cell_unit, "angstrom") == 0) scale = 1.0f;
-        else if (strcasecmp(cell_unit, "crystal") == 0) { /* fractional atoms need a cell below */ scale = 1.0f; }
-        else {
-            free(ax); free(ay); free(az); free(asym);
-            set_error(path, 0, "unknown CELL_PARAMETERS unit in pwi"); return NULL;
-        }
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) cell[i][j] = cellpar[i][j] * scale;
-        /* Validate the derived cell is finite and in float range. */
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
-            if (!in_float_range(cell[i][j])) { free(ax); free(ay); free(az); free(asym); set_error(path, 0, "non-finite cell in pwi"); return NULL; }
-    } else {
-        if (latgen(ibrav, celldm, cell) != 0) {
-            char buf[128]; snprintf(buf, sizeof(buf), "unsupported ibrav=%d", ibrav);
-            free(ax); free(ay); free(az); free(asym);
-            set_error(path, 0, buf); return NULL;
-        }
-        /* latgen returns Bohr -> convert to Ang. */
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) cell[i][j] *= BOHR_TO_ANG;
-        /* Validate the generated cell is finite and in float range. */
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
-            if (!in_float_range(cell[i][j])) { free(ax); free(ay); free(az); free(asym); set_error(path, 0, "non-finite cell from latgen"); return NULL; }
-    }
-
-    if (!cell_rank_usable(cell, 3)) {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "singular cell in pwi"); return NULL;
-    }
-
-    /* Convert atom positions to Cartesian Angstroms. */
-    float pos_scale = 1.0f;
-    int frac = 0;
-    if (strcasecmp(pos_unit, "bohr") == 0) pos_scale = BOHR_TO_ANG;
-    else if (strcasecmp(pos_unit, "alat") == 0) { pos_scale = (float)(celldm[1] * BOHR_TO_ANG); if (!isfinite(pos_scale) || !in_float_range((double)celldm[1] * BOHR_TO_ANG)) { free(ax); free(ay); free(az); free(asym); set_error(path, 0, "non-finite alat scale in pwi"); return NULL; } }
-    else if (strcasecmp(pos_unit, "crystal") == 0) frac = 1;
-    else if (strcasecmp(pos_unit, "angstrom") == 0) { /* scale=1 */ }
-    else {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "unknown ATOMIC_POSITIONS unit in pwi"); return NULL;
-    }
-
-    MolEnvScene *s = new_scene(path);
-    if (!s) { free(ax); free(ay); free(az); free(asym); return NULL; }
-    s->atoms = calloc(natoms, sizeof(MolEnvAtom));
-    if (!s->atoms) {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "out of memory"); molenv_scene_free(s); return NULL;
-    }
-
-    for (int i = 0; i < natoms; i++) {
-        double px = ax[i], py = ay[i], pz = az[i];
-        double cx, cy, cz;
-        if (frac) {
-            cx = px*cell[0][0] + py*cell[1][0] + pz*cell[2][0];
-            cy = px*cell[0][1] + py*cell[1][1] + pz*cell[2][1];
-            cz = px*cell[0][2] + py*cell[1][2] + pz*cell[2][2];
-        } else {
-            cx = px * pos_scale; cy = py * pos_scale; cz = pz * pos_scale;
-        }
-        if (!in_float_range(cx) || !in_float_range(cy) || !in_float_range(cz)) {
-            free(ax); free(ay); free(az); free(asym);
-            molenv_scene_free(s); set_error(path, 0, "non-finite atom coordinate in pwi"); return NULL;
-        }
-        MolEnvAtom *a = &s->atoms[i];
-        a->coord[0] = (float)cx; a->coord[1] = (float)cy; a->coord[2] = (float)cz;
-        snprintf(a->label, sizeof(a->label), "%s", asym[i]);
-        char el[4]; qe_element(asym[i], el);
-        a->atomic_number = molenv_symbol_to_z(el[0] ? el : asym[i]);
-    }
-    free(ax); free(ay); free(az); free(asym);
-
-    s->natoms = natoms;
-    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) s->cell[i][j] = (float)cell[i][j];
-    s->is_crystal = 1;
-    s->periodic_dim = 3;
-    snprintf(s->title, sizeof(s->title), "%s", "QE structure");
-    return s;
-}
-
 /* ----- Quantum Espresso PWscf output (.pwo, .out) -----
 
    Every ATOMIC_POSITIONS block is a frame. Its cell comes from the latest
    CELL_PARAMETERS block, or from the crystal axes at the top. The forces and the
    energy of a step are read in Swift, from the same part of the file. */
+
+/* 1 bohr in angstrom. */
+#define BOHR_TO_ANG 0.529177210903f
 
 /* What a PWscf output has said so far about the run and the cell. */
 typedef struct {
@@ -1417,7 +932,7 @@ static int read_positions(PWOReader *r, MolEnvScene *out) {
     out->natoms = r->natoms;
     for (int i = 0; i < r->natoms; i++) {
         MolEnvAtom *atom = &out->atoms[i];
-        char name[16], element[4];
+        char name[16];
         double p[3];
         if (!next_line(in) || sscanf(in->text, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) < 4)
             return line_error(in, "a step has fewer atoms than the calculation");
@@ -1428,8 +943,7 @@ static int read_positions(PWOReader *r, MolEnvScene *out) {
             atom->coord[axis] = (float)x;
         }
         snprintf(atom->label, sizeof atom->label, "%s", name);
-        qe_element(atom->label, element);
-        atom->atomic_number = molenv_symbol_to_z(element[0] ? element : atom->label);
+        atom->atomic_number = molenv_element_of_label(name);
     }
     return 1;
 }

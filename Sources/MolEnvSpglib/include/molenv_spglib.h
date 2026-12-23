@@ -128,6 +128,18 @@ MolEnvSpglibStatus molenv_spglib_operations(int32_t spacegroup_number,
 int32_t molenv_spglib_select_hall_number(int32_t spacegroup_number,
                                          const char *symbol);
 
+/* The operations of the first Hall setting of a group whose choice begins with
+   `setting`, as spglib names it: "b1" or "c2" (unique axis and cell choice of a
+   monoclinic group), "R" or "H" (axes of a rhombohedral one), "2" (origin). A
+   group without such a choice gives its first setting. Buffers and errors are
+   as for molenv_spglib_operations. */
+MolEnvSpglibStatus molenv_spglib_operations_in_setting(int32_t spacegroup_number,
+                                                       const char *setting,
+                                                       int32_t rotations[],
+                                                       double translations[],
+                                                       int32_t max_operations,
+                                                       int32_t *out_operations);
+
 /* Symbol-aware variant of molenv_spglib_operations. When `symbol` is
    non-NULL, the Hall setting is selected by matching the symbol (via
    molenv_spglib_select_hall_number); when NULL, the plain convention-based

@@ -254,7 +254,7 @@ enum Parser {
         case .pdb:
             return try readWithC(url, parse_pdb)
         case .pwi:
-            return try readWithC(url, parse_pwi)
+            return try parseText(url, QEInput.parse)
         case .cif:
             return try readWithC(url, parse_cif)
         case .poscar:
