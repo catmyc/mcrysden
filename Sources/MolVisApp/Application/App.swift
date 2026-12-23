@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMenuDelegate {
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var mainWC: MainWindowController? { get { windowRegistry.active } }
 
     let exportOptions = ExportOptions()
@@ -47,10 +47,6 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
     /// The menu title to restore when the pending reset timer fires. Preserved
     /// across cancelled timers so a rapid repeat restores to the true original.
     var copyResetOriginal: String?
-
-    /// UserDefaults key for the last successfully-opened file, reopened on launch
-    /// when no CLI input is given. Stores the file's path as a plain string.
-    static let lastOpenedURLKey = "mcrysden.lastOpenedURL"
 
     /// Quit automatically when the user closes the last window (issue 1).
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
@@ -117,24 +113,17 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
             let controller = makeViewerWindow()
             controller.electronicStructureFlags = options.electronicFlags
             controller.show(document)
+            RecentFiles.note(input)
         } catch {
             Console.error("failed to open \(input.path): \(error)")
             exit(EXIT_FAILURE)
         }
     }
 
-    /// A last document that is gone or broken must not stop the launch: forget it, so that the
-    /// next launch does not fail as well, and leave an empty window.
     @MainActor
     private func reopenLastDocument() {
-        let controller = makeViewerWindow()
-        guard let path = UserDefaults.standard.string(forKey: Self.lastOpenedURLKey), !path.isEmpty else { return }
-        do {
-            controller.show(try Self.loadDocument(URL(fileURLWithPath: path)))
-        } catch {
-            Console.error("failed to open \(path): \(error)")
-            UserDefaults.standard.removeObject(forKey: Self.lastOpenedURLKey)
-        }
+        let viewer = makeViewerWindow()
+        if let url = RecentFiles.last { viewer.open(url) }
     }
 
     @MainActor
@@ -153,9 +142,7 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
     /// the event is answered by AppKit's default no-op and the file is silently
     /// never opened.
     ///
-    /// Each file goes through the SAME `openFile` path the Open... menu item
-    /// uses, so format sniffing, recent-documents bookkeeping, file watching and
-    /// error reporting are identical. CLI-only options (`--frame`, the
+    /// Each file opens the same way as with File > Open. CLI-only options (`--frame`, the
     /// force-format flags) deliberately do not apply here: an open event carries
     /// nothing but a path.
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
@@ -183,38 +170,19 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
             seenSystem.append(candidate)
             return true
         }
-        guard !systemFiles.isEmpty else {
-            // Nothing left for us to open (empty event, or every path is CLI
-            // owned) -- still answer so the sender is not left waiting for a
-            // reply that never comes.
-            sender.reply(toOpenOrPrint: .success)
-            return
+        if !systemFiles.isEmpty {
+            didOpenFilesFromSystem = true
+            openInOtherWindows(systemFiles.map { URL(fileURLWithPath: $0) }, as: nil)
         }
-        didOpenFilesFromSystem = true
-        var failed = false
-        for path in systemFiles {
-            if !openFileFromSystem(URL(fileURLWithPath: path)) { failed = true }
-        }
-        sender.reply(toOpenOrPrint: failed ? .failure : .success)
+        // The window reports a file that cannot be read.
+        sender.reply(toOpenOrPrint: .success)
     }
 
-    /// Clicking the Dock icon with no visible window must restore a usable
-    /// viewer: raise an existing window, reopen the last document through the
-    /// shared open path, or present an empty window. Returning false tells
-    /// AppKit the reopen was handled here.
+    /// Clicking the Dock icon brings windows back by itself. Without a viewer window, for example
+    /// when only the help is open, it makes a new one.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if flag { return true }
-        if let existing = windowRegistry.active {
-            existing.window.makeKeyAndOrderFront(nil)
-            return false
-        }
-        if let path = UserDefaults.standard.string(forKey: Self.lastOpenedURLKey),
-           !path.isEmpty, FileManager.default.fileExists(atPath: path) {
-            openFileFromSystem(URL(fileURLWithPath: path))
-            return false
-        }
-        makeViewerWindow()
-        return false
+        if windowRegistry.controllers.isEmpty { newDocument(nil) }
+        return true
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }

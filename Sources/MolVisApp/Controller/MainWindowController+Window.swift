@@ -13,8 +13,12 @@ extension MainWindowController {
         shell.settle()
     }
 
-    /// Puts the details, the messages and the status bar around the viewport.
+    /// Puts the start page, the details, the messages and the status bar around the viewport.
     private func installOverlays() {
+        shell.stage.setCover(WelcomeView(
+            model: shell.model, recentFiles: RecentFiles.urls,
+            chooseFile: { NSApp.sendAction(#selector(App.openDocument(_:)), to: nil, from: nil) },
+            open: { [weak self] url in self?.open(url) }))
         let panel = SelectionPanel(model: shell.model,
                                    copy: { [weak self] in self?.copySelection() },
                                    clear: { [weak self] in self?.clearSelection() })
@@ -54,9 +58,10 @@ extension MainWindowController {
     /// edited, or another frame was shown. Refreshes window chrome only, so it
     /// must not write to `state` or `scene`.
     func documentDidChange() {
-        window.title = sourceURL?.lastPathComponent ?? "mcrysden"
-        window.representedURL = sourceURL
+        window.title = documentURL?.lastPathComponent ?? "mcrysden"
+        window.representedURL = documentURL
         window.subtitle = DocumentSubtitle.text(for: state.structureSummary)
+        shell.stage.isCovered = !hasDocument
         refreshShell()
     }
 
@@ -85,7 +90,7 @@ extension MainWindowController {
             result: readout?.measurement?.value)
     }
 
-    var hasDocument: Bool { sourceURL != nil || !scene.atoms.isEmpty }
+    var hasDocument: Bool { documentURL != nil || !scene.atoms.isEmpty }
 
     private var visiblePlot: StatusLine.Plot? {
         if !bandSurfaceView.isHidden { return .bandSurface }
@@ -140,8 +145,7 @@ extension MainWindowController {
         loadGeneration += 1
         for auxiliary in [atomTableWindow, neighborTableWindow, polyhedronTableWindow,
                           comparisonWindow, xrdWindow, framePlotsWindow] { auxiliary?.close() }
-        onClose?()
-        onClose = nil
+        owner?.viewerDidClose(self)
     }
 
     /// Stops every computation that would report to this window.
@@ -180,25 +184,6 @@ extension MainWindowController {
         }
         // Canvas yields to graphs and the band surface (band surface wins).
         canvas.isHidden = editingReciprocal ? false : (showGraphs || showSurface)
-    }
-}
-
-/// Opens a file that is dropped anywhere on the window. AppKit passes the drag to the delegate.
-extension MainWindowController: NSDraggingDestination {
-    func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        Self.droppedFile(sender) == nil ? [] : .copy
-    }
-
-    func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let url = Self.droppedFile(sender) else { return false }
-        loadDroppedFile(url)
-        return true
-    }
-
-    private static func droppedFile(_ sender: NSDraggingInfo) -> URL? {
-        let options: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
-        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL]
-        return urls?.first { !$0.hasDirectoryPath && App.supportsOpenURL($0) }
     }
 }
 

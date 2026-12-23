@@ -57,34 +57,54 @@ extension App {
 
     /// A single source of truth for every supported format: its force-flag, the file
     /// extensions (primary first) the Open panel offers, and the parser to use.
-    /// `formatFlags`, `forcedFormat`, the Open panel and --help are all derived from
-    /// this table so they can never drift apart.
+    /// `formatFlags`, `forcedFormat`, the Open panel, --help and the help window are all
+    /// derived from this table so they can never drift apart.
     struct FormatInfo {
         let flag: String
+        let name: String
         let extensions: [String]
         let format: ParseFormat
     }
 
     static let formatTable: [FormatInfo] = [
-        FormatInfo(flag: "--xsf",     extensions: ["xsf", "xsf.gz"],             format: .xsf),
-        FormatInfo(flag: "--axsf",    extensions: ["axsf"],                      format: .axsf),
-        FormatInfo(flag: "--xyz",     extensions: ["xyz"],                       format: .xyz),
-        FormatInfo(flag: "--pdb",     extensions: ["pdb"],                       format: .pdb),
-        FormatInfo(flag: "--pwi",     extensions: ["pwi", "in", "inp"],          format: .pwi),
-        FormatInfo(flag: "--pwo",     extensions: ["pwo", "out"],                format: .pwo),
-        FormatInfo(flag: "--cif",     extensions: ["cif"],                       format: .cif),
-        FormatInfo(flag: "--poscar",  extensions: ["poscar", "contcar", "vasp"], format: .poscar),
-        FormatInfo(flag: "--cube",    extensions: ["cube", "g98"],               format: .cube),
-        FormatInfo(flag: "--bxsf",    extensions: ["bxsf", "bxsf.gz"],           format: .bxsf),
-        FormatInfo(flag: "--struct",  extensions: ["struct"],                    format: .struct_),
-        FormatInfo(flag: "--crystal", extensions: ["r1"],                        format: .crystal),
-        FormatInfo(flag: "--orca",    extensions: ["orca"],                      format: .orca),
-        FormatInfo(flag: "--fhi",     extensions: ["fhi", "coord"],              format: .fhi),
-        FormatInfo(flag: "--bands",   extensions: ["bands"],                     format: .bands),
-        FormatInfo(flag: "--dos-table", extensions: ["dos", "pdos", "pdos_tot"], format: .dos),
-        FormatInfo(flag: "--gzmat",   extensions: ["gzmat", "zmat"],             format: .gzmat),
-        FormatInfo(flag: "--crystal-band", extensions: ["band", "fort9"],        format: .crystalBand),
-        FormatInfo(flag: "--crystal-dos", extensions: ["doss", "fort8"],         format: .crystalDOS),
+        FormatInfo(flag: "--xsf", name: "XCrySDen structure (XSF)",
+                   extensions: ["xsf", "xsf.gz"], format: .xsf),
+        FormatInfo(flag: "--axsf", name: "XCrySDen animation (AXSF)",
+                   extensions: ["axsf"], format: .axsf),
+        FormatInfo(flag: "--xyz", name: "XYZ coordinates",
+                   extensions: ["xyz"], format: .xyz),
+        FormatInfo(flag: "--pdb", name: "Protein Data Bank (PDB)",
+                   extensions: ["pdb"], format: .pdb),
+        FormatInfo(flag: "--pwi", name: "Quantum ESPRESSO input",
+                   extensions: ["pwi", "in", "inp"], format: .pwi),
+        FormatInfo(flag: "--pwo", name: "Quantum ESPRESSO output",
+                   extensions: ["pwo", "out"], format: .pwo),
+        FormatInfo(flag: "--cif", name: "Crystallographic Information File (CIF)",
+                   extensions: ["cif"], format: .cif),
+        FormatInfo(flag: "--poscar", name: "VASP structure (POSCAR, CONTCAR)",
+                   extensions: ["poscar", "contcar", "vasp"], format: .poscar),
+        FormatInfo(flag: "--cube", name: "Gaussian cube",
+                   extensions: ["cube", "g98"], format: .cube),
+        FormatInfo(flag: "--bxsf", name: "Fermi surface (BXSF)",
+                   extensions: ["bxsf", "bxsf.gz"], format: .bxsf),
+        FormatInfo(flag: "--struct", name: "WIEN2k structure",
+                   extensions: ["struct"], format: .struct_),
+        FormatInfo(flag: "--crystal", name: "CRYSTAL input",
+                   extensions: ["r1"], format: .crystal),
+        FormatInfo(flag: "--orca", name: "ORCA output",
+                   extensions: ["orca"], format: .orca),
+        FormatInfo(flag: "--fhi", name: "FHI-aims structure",
+                   extensions: ["fhi", "coord"], format: .fhi),
+        FormatInfo(flag: "--bands", name: "Quantum ESPRESSO band structure",
+                   extensions: ["bands"], format: .bands),
+        FormatInfo(flag: "--dos-table", name: "Density of states",
+                   extensions: ["dos", "pdos", "pdos_tot"], format: .dos),
+        FormatInfo(flag: "--gzmat", name: "Gaussian Z-matrix",
+                   extensions: ["gzmat", "zmat"], format: .gzmat),
+        FormatInfo(flag: "--crystal-band", name: "CRYSTAL band structure",
+                   extensions: ["band", "fort9"], format: .crystalBand),
+        FormatInfo(flag: "--crystal-dos", name: "CRYSTAL density of states",
+                   extensions: ["doss", "fort8"], format: .crystalDOS)
     ]
 
     /// Force-format flags (take no value).

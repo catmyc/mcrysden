@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import simd
 
-/// Open, save, export and copy actions.
+/// Open, save, export and copy actions, and the windows that carry them out.
 extension App {
     /// File > Save State As...
     @MainActor
@@ -89,115 +89,40 @@ extension App {
         alert.beginSheetModal(for: controller.window)
     }
 
-    /// File > Open...
+    /// File > Open…
     @MainActor
     @objc func openDocument(_ sender: Any?) {
-        guard let wc = mainWC else { return }
-        let panel = NSOpenPanel()
-        // Use a broad UTI and let ParseFormat perform the authoritative filename
-        // filtering. QE projected-DOS suffixes encode atom/wfc metadata and cannot
-        // be represented by a finite allowedContentTypes list.
-        panel.allowedContentTypes = [.data]
-        panel.delegate = self
-        panel.beginSheetModal(for: wc.window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            self.openFile(url, into: wc)
+        let viewer = mainWC
+        OpenPanel.show(on: viewer?.window) { [weak self] urls, format in
+            guard let self else { return }
+            (viewer ?? self.makeViewerWindow()).open(urls, as: format)
         }
     }
 
-    /// Shared Open path used by Open..., Open Recent, Finder open events, and
-    /// drag-and-drop: parse `url` and load it into `wc`. A parse failure is now
-    /// surfaced in an alert on the target window as well as logged: the Finder
-    /// path has no console for the user to read, and a window that silently did
-    /// not change is indistinguishable from a hang.
+    /// File > Open Recent > <file>
     @MainActor
-    @discardableResult
-    func openFile(_ url: URL, into wc: MainWindowController? = nil) -> Bool {
-        let wc = wc ?? mainWC
-        guard let wc else { return false }
-        // XCrySDen view scripts (.tcl) apply to the LIVE window instead of
-        // replacing its document: the script carries only view state.
-        if url.pathExtension.lowercased() == "tcl" {
-            wc.loadXcrydenScript(url)
-            return true
-        }
-        do {
-            let scene = Scene(loaded: try Parser.load(url))
-            wc.loadFile(scene, from: url, format: nil, frameIndex: 0)
-            return true
-        } catch {
-            print("[mcrysden] open failed: \(error)")
-            presentFileOperationError(error, title: "Could not open \(url.lastPathComponent)", for: wc)
-            return false
-        }
+    @objc func openRecentFile(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        (mainWC ?? makeViewerWindow()).open(url)
     }
 
-    /// Open `url` in a reusable empty viewer window when there is one, else in a
-    /// new window. Returns false when the file could not be parsed (the alert has
-    /// already been presented by `openFile`).
-    @MainActor
-    @discardableResult
-    func openFileFromSystem(_ url: URL) -> Bool {
-        let target = reusableEmptyWindow() ?? makeViewerWindow()
-        let ok = openFile(url, into: target)
-        target.window.makeKeyAndOrderFront(nil)
-        return ok
-    }
-
-    /// An already-open window holding no document, reused instead of stacking a
-    /// second window on top of the empty one opened at launch.
-    @MainActor
-    func reusableEmptyWindow() -> MainWindowController? {
-        windowRegistry.controllers
-            .first { $0.currentSourceURL == nil && $0.scene.atoms.isEmpty }
-    }
+    @objc func clearRecentDocuments(_ sender: Any?) { RecentFiles.clear() }
 
     /// Opens an empty viewer window, a step away from the active one.
     @MainActor
     @discardableResult
     func makeViewerWindow() -> MainWindowController {
         let neighbour = windowRegistry.active?.window
-        let controller = MainWindowController(scene: Scene(), showWindow: false)
-        windowRegistry.add(controller)
-        // Release the controller only after AppKit is done closing its window.
-        controller.onClose = { [weak self, weak controller] in
-            DispatchQueue.main.async {
-                guard let self, let controller else { return }
-                self.windowRegistry.remove(controller)
-                self.updateAnalysisCheckmarks()
-            }
-        }
-        controller.present(near: neighbour)
-        return controller
+        let viewer = MainWindowController(scene: Scene(), showWindow: false)
+        viewer.owner = self
+        windowRegistry.add(viewer)
+        viewer.present(near: neighbour)
+        return viewer
     }
 
-    /// File > Revert To Saved: re-read the loaded source and reload it, exactly
-    /// as Open does. Disabled when no file is loaded (menu delegate). The
-    /// controller owns sourceURL/forcedFormat, so the work happens there.
+    /// File > Revert To Saved
     @MainActor
-    @objc func revertToSaved(_ sender: Any?) {
-        mainWC?.revertToSource()
-    }
-
-    /// File > Open Recent > <file>: open a recently-viewed document.
-    @MainActor
-    @objc func openRecentFile(_ sender: NSMenuItem) {
-        guard let url = sender.representedObject as? URL else { return }
-        openFile(url)
-    }
-
-    /// File > Open Recent > Clear Menu: empty the recent-documents list.
-    @objc func clearRecentDocuments(_ sender: Any?) {
-        NSDocumentController.shared.clearRecentDocuments(nil)
-    }
-
-    static func supportsOpenURL(_ url: URL) -> Bool {
-        url.hasDirectoryPath || ParseFormat.from(url: url) != nil
-    }
-
-    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
-        Self.supportsOpenURL(url)
-    }
+    @objc func revertToSaved(_ sender: Any?) { mainWC?.revertToSource() }
 
     /// Edit > Copy Current View — render the live viewport scene/camera to a CGImage
     /// and place it on the general pasteboard. Momentary menu-title change is the
@@ -258,5 +183,33 @@ extension App {
             self?.copyResetTimer = nil
             self?.copyResetOriginal = nil
         }
+    }
+}
+
+/// The windows call these on the main thread.
+extension App: ViewerOwner {
+    func viewerDidClose(_ viewer: MainWindowController) {
+        // Release the controller only after AppKit is done closing its window.
+        DispatchQueue.main.async { [weak self] in
+            self?.windowRegistry.remove(viewer)
+            self?.updateAnalysisCheckmarks()
+        }
+    }
+
+    func viewer(_ viewer: MainWindowController, didOpen url: URL) { RecentFiles.note(url) }
+
+    func viewer(_ viewer: MainWindowController, couldNotOpen url: URL) {
+        if RecentFiles.last == url { RecentFiles.forgetLast() }
+    }
+
+    func openInOtherWindows(_ urls: [URL], as format: ParseFormat?) {
+        MainActor.assumeIsolated {
+            for url in urls { (emptyViewer ?? makeViewerWindow()).open(url, as: format) }
+        }
+    }
+
+    /// A window without a document, used before another one is opened next to it.
+    private var emptyViewer: MainWindowController? {
+        windowRegistry.controllers.first { !$0.hasDocument && $0.shell.model.openingFile == nil }
     }
 }

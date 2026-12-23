@@ -18,7 +18,7 @@ extension MainWindowController {
         case .modified:
             shell.model.show(Notice(subject: .fileChange, symbol: "arrow.triangle.2.circlepath",
                                     text: "\(name) has changed on disk.",
-                                    action: ("Reload", { [weak self] in self?.revertToSource() })))
+                                    action: ("Reload", { [weak self] in self?.reloadChangedFile() })))
         case .removed:
             shell.model.show(Notice(subject: .fileChange, symbol: "questionmark.folder",
                                     text: "\(name) was moved or deleted."))

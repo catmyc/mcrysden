@@ -6,7 +6,9 @@ import SwiftUI
 final class ViewerStage: NSViewController {
     private let viewport: NSView
     private let bars = NSStackView()
+    private var cover: NSView?
     private var lastOverlay: NSView?
+    private var dropTarget: NSView?
 
     init(viewport: NSView) {
         self.viewport = viewport
@@ -42,6 +44,41 @@ final class ViewerStage: NSViewController {
         bar.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
         bars.addArrangedSubview(bar)
         bar.widthAnchor.constraint(equalTo: bars.widthAnchor).isActive = true
+    }
+
+    /// Hides the viewport behind the cover.
+    var isCovered: Bool {
+        get { cover?.isHidden == false }
+        set { cover?.isHidden = !newValue }
+    }
+
+    /// Sets what an empty window shows. Call it before adding overlays, which stay in front.
+    func setCover(_ content: some View) {
+        cover?.removeFromSuperview()
+        cover = addFullSize(content)
+    }
+
+    /// Set while a file that can be opened is dragged over the window.
+    var dropTitle: String? {
+        didSet {
+            guard dropTitle != oldValue else { return }
+            dropTarget?.removeFromSuperview()
+            dropTarget = dropTitle.map { addFullSize(DropTarget(title: $0)) }
+        }
+    }
+
+    private func addFullSize(_ content: some View) -> NSView {
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        host.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host)
+        NSLayoutConstraint.activate([
+            host.topAnchor.constraint(equalTo: viewport.topAnchor),
+            host.bottomAnchor.constraint(equalTo: viewport.bottomAnchor),
+            host.leadingAnchor.constraint(equalTo: viewport.leadingAnchor),
+            host.trailingAnchor.constraint(equalTo: viewport.trailingAnchor)
+        ])
+        return host
     }
 
     /// Puts a panel over the top right of the viewport, below the panels that are already there.

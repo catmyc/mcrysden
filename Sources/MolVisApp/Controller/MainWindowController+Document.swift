@@ -4,7 +4,7 @@ import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Opening, installing, reverting and saving documents.
+/// Installing and saving documents.
 extension MainWindowController {
     /// Apply a freshly-loaded scene: reframe the camera ONCE (spec §6 — the
     /// camera resets on file open) and sync the sidebar so the next sidebar
@@ -24,15 +24,13 @@ extension MainWindowController {
         // loadFile renders later, so suppress the invalidation render.
         invalidateComparisonRequest(render: false)
         self.scene = scene
-        self.sourceURL = url
-        self.forcedFormat = format
-        if let url {
-            // Record in the standard recent-documents list and persist the path so
-            // the file can be reopened on the next launch when no CLI input is given.
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            UserDefaults.standard.set(url.path, forKey: App.lastOpenedURLKey)
-            startFileWatching(url)
-        }
+        documentURL = url
+        sourceURL = url
+        forcedFormat = format
+        shell.model.openingFile = nil
+        // Undoing an edit of the previous file would bring its atoms back into this one.
+        window.undoManager?.removeAllActions()
+        if let url { startFileWatching(url) } else { stopFileWatching() }
         // Basis transforms are session-only; a fresh file open restores the input
         // representation regardless of any transform applied to the previous scene.
         currentCellRepresentation = .input
@@ -44,6 +42,10 @@ extension MainWindowController {
     func show(_ document: LoadedDocument) {
         loadFile(document.scene, from: document.sourceURL, format: document.format,
                  frameIndex: document.scene.currentFrame, cameraBookmarks: document.cameraBookmarks)
+        if let savedURL = document.savedURL {
+            documentURL = savedURL
+            documentDidChange()
+        }
         // The scene does not hold the sampling density, so it did not reach the sidebar yet.
         state.kPathSampling = document.kPathSampling
         guard let camera = document.camera else { return }
@@ -65,7 +67,7 @@ extension MainWindowController {
             try App.applyElectronicStructureFlags(scene: &scene, flags: flags,
                                                   kPathSampling: state.kPathSampling)
         } catch {
-            print("[mcrysden] warning: electronic-structure flags failed on reload: \(error)")
+            Console.error("warning: electronic-structure flags failed on reload: \(error)")
         }
     }
 
@@ -96,12 +98,22 @@ extension MainWindowController {
         selectedRouteNodeIndex = nil
         lastRouteGeneration = state.routeGeneration
         applyCameraForNewSceneIfNeeded()
+        // The frame counter comes before the plots, whose settings start a sync: with the old
+        // file's frame index still in place, that would load that frame of the new file.
+        animationSourceDidChange(frameIndex: frameIndex, frameCount: frameCount)
         installPlotData(from: scene)
         // A freshly installed scene owns a new atom set: drop the cached H-bond
         // fingerprint and re-derive the pairs for it (a no-op when disabled).
         hbondGeometryDidChange()
-        // Initialise the animation controls WITHOUT triggering onChange (which
-        // would otherwise try to reload frame 0 on top of this fresh load).
+        coordinationGeometryDidChange()
+        refreshAtomTable()
+        // The readout stays hidden until the user selects an atom.
+        setNeedsRender()
+        documentDidChange()
+    }
+
+    /// Points the animation controls at the new document and drops what belonged to the old one.
+    private func animationSourceDidChange(frameIndex: Int, frameCount: Int) {
         let saved = state.onChange
         state.onChange = nil
         state.frameIndex = frameIndex
@@ -109,18 +121,11 @@ extension MainWindowController {
         state.isPlaying = false
         state.onChange = saved
         stopPlayback()
-        // A fresh scene may have a different source/frame count — invalidate the
-        // cached thumbnails/metrics/alignment so the next refresh rebuilds for this document.
         lastAnimationDataKey = nil
         state.trajectoryTrailsAvailable = false
         alignedFrames = nil
         state.alignTrajectory = false
         refreshAnimationData()
-        coordinationGeometryDidChange()
-        refreshAtomTable()
-        // The readout stays hidden until the user selects an atom.
-        setNeedsRender()
-        documentDidChange()
     }
 
     /// Gives the plots their data, and shows the ones that have any.
@@ -142,20 +147,6 @@ extension MainWindowController {
         updateElectronicStructureGraphs()
         updatePowderXRD()
         updateContentVisibility()
-    }
-
-    /// File > Revert To Saved: re-read the current source file (with the same
-    /// forced format, if any) and reload it, exactly as Open does. No-op when no
-    /// file is loaded.
-    func revertToSource() {
-        guard let url = sourceURL else { return }
-        do {
-            let scene = Scene(loaded: try Parser.load(url, as: forcedFormat))
-            currentCellRepresentation = .input
-            loadFile(scene, from: url, format: forcedFormat, frameIndex: 0)
-        } catch {
-            print("[mcrysden] revert failed: \(error)")
-        }
     }
 
     /// Scene -> sidebar mirror for the Tier-1 appearance fields, the exact
@@ -188,27 +179,6 @@ extension MainWindowController {
     /// installation paths (`installScene`, `reloadFrame`).
     func mirrorTier1AppearanceToState(from scene: Scene) {
         MainWindowController.mirrorTier1Appearance(scene, into: state)
-    }
-
-    /// Parse and load a structure file dropped onto the viewer (drag-and-drop).
-    /// Mirrors the Open workflow: parse, load, non-fatal console error on failure.
-    /// Parsing runs off the main thread so a large structure never blocks the drag
-    /// session; a generation counter guards against out-of-order async completion.
-    func loadDroppedFile(_ url: URL) {
-        loadGeneration += 1
-        let gen = loadGeneration
-        let capturedURL = url
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                let scene = Scene(loaded: try Parser.load(capturedURL))
-                Task { @MainActor in
-                    guard let self, self.loadGeneration == gen else { return }
-                    self.loadFile(scene, from: capturedURL, format: nil, frameIndex: 0)
-                }
-            } catch {
-                print("[mcrysden] drop open failed: \(error)")
-            }
-        }
     }
 
     // MARK: - XCrySDen script (.tcl) save / load

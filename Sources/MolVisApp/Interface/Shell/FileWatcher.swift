@@ -54,8 +54,19 @@ final class FileWatcher {
             let isRemoved = isGone && !startObserving()
             isGone = false
             onChange(isRemoved ? .removed : .modified)
+            if isRemoved { waitForReturn() }
         }
         self.report = report
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.quietTime, execute: report)
+    }
+
+    /// A calculation that starts again often deletes its output file and writes a new one.
+    private func waitForReturn() {
+        let look = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if startObserving() { reportSoon() } else { waitForReturn() }
+        }
+        report = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: look)
     }
 }

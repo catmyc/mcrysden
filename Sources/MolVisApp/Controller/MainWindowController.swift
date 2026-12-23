@@ -45,8 +45,8 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     let shell: ViewerShell
     let viewerToolbar = ViewerToolbar()
 
-    /// Called once when the window has closed, so that the owner can release the controller.
-    var onClose: (() -> Void)?
+    /// Keeps this controller alive until its window closes, and opens further windows.
+    weak var owner: ViewerOwner?
 
     /// Holds exactly one visible layer: the 3D canvas, the linked graphs or the band surface.
     let viewport = NSView()
@@ -77,8 +77,12 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     // MARK: - Document
 
-    /// The file behind `scene` and the format it was read with, so that single animation frames
-    /// can be read again. nil in an empty viewer.
+    /// The file the user opened: a structure, or a state or project saved by this app. The window
+    /// is named after it. nil in an empty viewer.
+    var documentURL: URL?
+
+    /// The structure file behind `scene` and the format it was read with, so that single animation
+    /// frames can be read again. nil in an empty viewer and for a project.
     var sourceURL: URL?
     var forcedFormat: ParseFormat?
     var fileWatcher: FileWatcher?

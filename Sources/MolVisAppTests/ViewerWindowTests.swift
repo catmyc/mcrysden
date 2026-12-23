@@ -62,11 +62,78 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertEqual(controller.state.measurementMode, .none)
     }
 
+    @MainActor
+    func testFilesOpenInTheBackground() throws {
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        let model = controller.shell.model
+        func open(_ url: URL) {
+            controller.open(url)
+            XCTAssertEqual(model.status.text, "Opening \(url.lastPathComponent)…")
+            wait(until: model.openingFile == nil)
+        }
+        XCTAssertTrue(controller.shell.stage.isCovered, "an empty window shows the start page")
+        open(Self.fixtures.appendingPathComponent("h2o.xyz"))
+        XCTAssertFalse(controller.shell.stage.isCovered)
+        XCTAssertEqual([controller.window.title, controller.window.subtitle], ["h2o.xyz", "H₂O · 3 atoms"])
+
+        // A broken file leaves the open one alone. A hidden window shows the reason as a notice.
+        open(Self.fixtures.appendingPathComponent("bad.xyz"))
+        XCTAssertEqual(controller.window.title, "h2o.xyz")
+        XCTAssertEqual(controller.scene.atoms.count, 3)
+        XCTAssertEqual(model.notices.map(\.subject), [.failure])
+        XCTAssertTrue(model.notices[0].text.hasPrefix("bad.xyz could not be opened. "), model.notices[0].text)
+
+        // The app opens what it has saved itself.
+        let folder = try makeFolder()
+        let (state, project) = (folder.appendingPathComponent("a.mvis-state"), folder.appendingPathComponent("a.mvis"))
+        controller.state.displayMode = .spaceFill
+        try controller.saveState(to: state)
+        try ProjectStore.save(controller.scene, to: project)
+        controller.state.displayMode = .wireFrame
+        open(state)
+        XCTAssertEqual(controller.window.title, "a.mvis-state")
+        XCTAssertEqual(controller.sourceURL?.lastPathComponent, "h2o.xyz")
+        XCTAssertEqual(controller.scene.displayMode, .spaceFill)
+        open(project)
+        XCTAssertEqual(controller.window.title, "a.mvis")
+        XCTAssertNil(controller.sourceURL)
+        XCTAssertEqual(controller.scene.atoms.count, 3)
+    }
+
+    func testReloadFollowsTheFileAndKeepsTheView() throws {
+        let url = try makeFolder().appendingPathComponent("run.axsf")
+        func write(_ lengths: [Double]) throws {
+            let cell = "CRYSTAL\nPRIMVEC\n9 0 0\n0 9 0\n0 0 9\n"
+            let steps = lengths.enumerated().map { "PRIMCOORD \($0 + 1)\n2 1\n8 0 0 0\n1 0 0 \($1)\n" }
+            try ("ANIMSTEPS \(lengths.count)\n" + cell + steps.joined()).write(to: url, atomically: true, encoding: .utf8)
+        }
+        try write([1, 1.1])
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        controller.open(url)
+        wait(until: controller.shell.model.openingFile == nil)
+        XCTAssertEqual(controller.state.frameCount, 2)
+        controller.seekToFrame(1)
+        controller.state.displayMode = .wireFrame
+        controller.camera.distance = 7
+        controller.beginMeasurementMode(.distance)
+        controller.toggleSelection(0)
+        controller.toggleSelection(1)
+
+        // The calculation has written another step.
+        try write([1, 1.1, 1.2])
+        controller.reloadChangedFile()
+        wait(until: controller.shell.model.openingFile == nil)
+        XCTAssertEqual(controller.state.frameCount, 3)
+        XCTAssertEqual(controller.state.frameIndex, 2, "the last frame was shown, so follow the file")
+        XCTAssertEqual(controller.shell.model.readout?.measurement?.value, "1.200 Å")
+        XCTAssertEqual(controller.scene.displayMode, .wireFrame)
+        XCTAssertEqual(controller.camera.distance, 7)
+    }
+
     func testChangedAndRemovedFilesAreReported() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).xyz")
+        let url = try makeFolder().appendingPathComponent("water.xyz")
         let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("h2o.xyz"))
         try data.write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
         let controller = MainWindowController(scene: Scene(), showWindow: false)
         controller.loadFile(Scene(loaded: try Parser.load(url)), from: url)
         let model = controller.shell.model
@@ -81,6 +148,14 @@ final class ViewerWindowTests: XCTestCase {
         try FileManager.default.removeItem(at: url)
         wait(until: model.notices.first?.action == nil)
         XCTAssertEqual(model.notices.map(\.text), ["\(url.lastPathComponent) was moved or deleted."])
+    }
+
+    /// A temporary folder that is removed after the test.
+    private func makeFolder() throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder
     }
 
     /// Runs the main loop until `condition` holds, for five seconds at most.

@@ -91,7 +91,7 @@ enum HelpText {
 
     private static let formats: String = {
         let rows = App.formatTable.map { info in
-            (info.flag, info.extensions.map { "." + $0 }.joined(separator: " "))
+            (info.flag, info.name + ": " + info.extensions.map { "." + $0 }.joined(separator: " "))
         }
         return section("""
             Input formats. The file name selects the format, and for .out the content does. One of
