@@ -42,79 +42,81 @@ static int bs_buffer_size_ok(int width, int height) {
            (double)width * (double)height <= (double)INT_MAX;
 }
 
-void band_surface_raster_triangles_opaque(uint8_t *pixels,
-                                          float *depth_buffer,
-                                          int width,
-                                          int height,
-                                          const float *xyzd,
-                                          const uint8_t *rgb,
-                                          int triangle_count) {
-    if (pixels == NULL || depth_buffer == NULL || xyzd == NULL || rgb == NULL ||
-        !bs_buffer_size_ok(width, height) || triangle_count <= 0) {
+/// Fill one triangle. `a`, `b` and `c` hold x, y and viewer depth, `ca`, `cb` and `cc` the colours
+/// at these corners; both run evenly across the triangle.
+static void bs_fill_triangle(uint8_t *pixels, float *depth_buffer, int width, int height,
+                             const float *a, const float *b, const float *c,
+                             const uint8_t *ca, const uint8_t *cb, const uint8_t *cc) {
+    if (!bs_finite3(a[0], a[1], a[2]) || !bs_finite3(b[0], b[1], b[2]) ||
+        !bs_finite3(c[0], c[1], c[2])) {
+        return;
+    }
+    int min_x, max_x, min_y, max_y;
+    if (!bs_pixel_bounds(bs_min3(a[0], b[0], c[0]), bs_max3(a[0], b[0], c[0]), width, &min_x, &max_x) ||
+        !bs_pixel_bounds(bs_min3(a[1], b[1], c[1]), bs_max3(a[1], b[1], c[1]), height, &min_y, &max_y)) {
         return;
     }
 
-    for (int tri = 0; tri < triangle_count; ++tri) {
-        const float *v = xyzd + tri * 9;
-        const uint8_t *c = rgb + tri * 3;
-        const float ax = v[0], ay = v[1], da = v[2];
-        const float bx = v[3], by = v[4], db = v[5];
-        const float cx = v[6], cy = v[7], dc = v[8];
-        if (!bs_finite3(ax, ay, da) || !bs_finite3(bx, by, db) ||
-            !bs_finite3(cx, cy, dc)) {
-            continue;
-        }
+    const float v0x = b[0] - a[0], v0y = b[1] - a[1];
+    const float v1x = c[0] - a[0], v1y = c[1] - a[1];
+    const float d00 = v0x * v0x + v0y * v0y;
+    const float d01 = v0x * v1x + v0y * v1y;
+    const float d11 = v1x * v1x + v1y * v1y;
+    const float denom = d00 * d11 - d01 * d01;
+    if (!isfinite(denom) || denom == 0.0f) return;
+    const float inv_denom = 1.0f / denom;
 
-        int min_x, max_x, min_y, max_y;
-        if (!bs_pixel_bounds(bs_min3(ax, bx, cx), bs_max3(ax, bx, cx),
-                             width, &min_x, &max_x) ||
-            !bs_pixel_bounds(bs_min3(ay, by, cy), bs_max3(ay, by, cy),
-                             height, &min_y, &max_y)) {
-            continue;
-        }
+    // Weights of `b` and `c` change by the same amount from pixel to pixel.
+    const float dvdx = (d11 * v0x - d01 * v1x) * inv_denom;
+    const float dwdx = (d00 * v1x - d01 * v0x) * inv_denom;
+    const float depth_b = b[2] - a[2], depth_c = c[2] - a[2];
+    float rgb_a[3], rgb_b[3], rgb_c[3];
+    for (int k = 0; k < 3; ++k) {
+        rgb_a[k] = (float)ca[k] + 0.5f;
+        rgb_b[k] = (float)cb[k] - (float)ca[k];
+        rgb_c[k] = (float)cc[k] - (float)ca[k];
+    }
 
-        const float v0x = bx - ax, v0y = by - ay;
-        const float v1x = cx - ax, v1y = cy - ay;
-        const float d00 = v0x * v0x + v0y * v0y;
-        const float d01 = v0x * v1x + v0y * v1y;
-        const float d11 = v1x * v1x + v1y * v1y;
-        const float denom = d00 * d11 - d01 * d01;
-        if (!isfinite(denom) || denom == 0.0f) continue;
-        const float inv_denom = 1.0f / denom;
-
-        // Barycentric edge increments. The depth is affine in (v, w):
-        // depth = da + v*(db-da) + w*(dc-da).
-        const float dvdx = (d11 * v0x - d01 * v1x) * inv_denom;
-        const float dwdx = (d00 * v1x - d01 * v0x) * inv_denom;
-        const float dzdx = (db - da) * dvdx + (dc - da) * dwdx;
-
-        const uint8_t r = c[0], g = c[1], b = c[2];
-        float d20y = ((float)min_x - ax) * v0x + ((float)min_y - ay) * v0y;
-        float d21y = ((float)min_x - ax) * v1x + ((float)min_y - ay) * v1y;
-        for (int y = min_y; y <= max_y; ++y) {
-            float d20 = d20y;
-            float d21 = d21y;
-            float vv = (d11 * d20 - d01 * d21) * inv_denom;
-            float ww = (d00 * d21 - d01 * d20) * inv_denom;
-            float depth = da + vv * (db - da) + ww * (dc - da);
-            int row = y * width;
-            for (int x = min_x; x <= max_x; ++x) {
-                if (isfinite(vv) && isfinite(ww) && isfinite(depth) &&
-                    vv >= 0.0f && ww >= 0.0f && vv + ww <= 1.0f &&
-                    depth > depth_buffer[row + x]) {
-                    int o = (row + x) * 4;
-                    depth_buffer[row + x] = depth;
-                    pixels[o] = r;
-                    pixels[o + 1] = g;
-                    pixels[o + 2] = b;
-                    pixels[o + 3] = 255;
-                }
-                vv += dvdx;
-                ww += dwdx;
-                depth += dzdx;
+    // The tolerance closes the seams between neighbours, which rounding would open.
+    const float tolerance = 1.0e-5f;
+    for (int y = min_y; y <= max_y; ++y) {
+        const float qx = (float)min_x - a[0], qy = (float)y - a[1];
+        const float d20 = qx * v0x + qy * v0y;
+        const float d21 = qx * v1x + qy * v1y;
+        float v = (d11 * d20 - d01 * d21) * inv_denom;
+        float w = (d00 * d21 - d01 * d20) * inv_denom;
+        const int row = y * width;
+        for (int x = min_x; x <= max_x; ++x, v += dvdx, w += dwdx) {
+            // A NaN fails every one of these comparisons.
+            if (!(v >= -tolerance && w >= -tolerance && v + w <= 1.0f + tolerance)) continue;
+            const float depth = a[2] + v * depth_b + w * depth_c;
+            if (!(depth > depth_buffer[row + x])) continue;
+            depth_buffer[row + x] = depth;
+            uint8_t *pixel = pixels + (size_t)(row + x) * 4;
+            for (int k = 0; k < 3; ++k) {
+                const float value = rgb_a[k] + v * rgb_b[k] + w * rgb_c[k];
+                pixel[k] = value <= 0.0f ? 0 : (value >= 255.0f ? 255 : (uint8_t)value);
             }
-            d20y += v0y;
-            d21y += v1y;
+            pixel[3] = 255;
+        }
+    }
+}
+
+void band_surface_raster_grid(uint8_t *pixels, float *depth_buffer, int width, int height,
+                              const float *xyzd, const uint8_t *rgb, int points_per_side) {
+    if (pixels == NULL || depth_buffer == NULL || xyzd == NULL || rgb == NULL ||
+        !bs_buffer_size_ok(width, height) || points_per_side < 2 || points_per_side > 4096) {
+        return;
+    }
+    const int n = points_per_side;
+    for (int t = 0; t + 1 < n; ++t) {
+        for (int s = 0; s + 1 < n; ++s) {
+            const size_t p00 = (size_t)(t * n + s) * 3, p10 = p00 + 3;
+            const size_t p01 = p00 + (size_t)n * 3, p11 = p01 + 3;
+            bs_fill_triangle(pixels, depth_buffer, width, height, xyzd + p00, xyzd + p10, xyzd + p11,
+                             rgb + p00, rgb + p10, rgb + p11);
+            bs_fill_triangle(pixels, depth_buffer, width, height, xyzd + p00, xyzd + p11, xyzd + p01,
+                             rgb + p00, rgb + p11, rgb + p01);
         }
     }
 }

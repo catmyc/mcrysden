@@ -76,6 +76,11 @@ extension Scene {
         self.bandStructure = loaded.bandStructure
         self.densityOfStates = loaded.densityOfStates
         self.grid2D = loaded.grid2D
+        // The Fermi level cuts the bands of a layer in lines. Drawn as a surface they are walls along
+        // the third axis, which the first view looks along, so show the bands over the plane instead.
+        if let fermiSurface, bandStructure == nil {
+            bandSurface = try? BXSFBandSurface.build(from: fermiSurface, cell: cell)
+        }
         // Forces/energy/stress parsed from a QE output (final SCF iteration);
         // nil for non-QE files. `loaded.atoms[i].force` already carries per-atom
         // arrows aligned by the printed index below.

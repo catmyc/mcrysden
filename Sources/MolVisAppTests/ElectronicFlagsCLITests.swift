@@ -166,9 +166,12 @@ final class ElectronicFlagsCLITests: XCTestCase {
         var controllerScene = Scene()
         controllerScene.bandStructure = mesh
         controllerScene.bandSurface = surfScene.bandSurface
+        let cornerNames = ["Γ", "X", "Y", "M"]
+        controllerScene.bandSurface?.regionLabels = cornerNames
         let wc = MainWindowController(scene: controllerScene, showWindow: false)
         wc.state.bandSurfaceBandSelection = [0 * 10_000 + 0]
         XCTAssertEqual(wc.scene.bandSurface?.sheets.map(\.band), [0])
+        XCTAssertEqual(wc.scene.bandSurface?.regionLabels, cornerNames, "another choice of bands keeps the names")
         XCTAssertEqual(wc.state.bandSurfaceEffectiveSelection, [0 * 10_000 + 0])
 
         // Error: flags with no bandStructure throw

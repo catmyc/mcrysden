@@ -111,7 +111,7 @@ extension MainWindowController {
             opts.bandOffset = surface.bandOffset
             let rebuilt = try BandSurfaceBuilder.build(
                 bands: mesh, region: Array(surface.region.prefix(3)),
-                regionLabels: Array(surface.regionLabels.prefix(3)), options: opts)
+                regionLabels: surface.regionLabels, options: opts)
             scene.bandSurface = rebuilt
             bandSurfaceView.bandSurface = rebuilt
             state.setBandSurfaceEffectiveSelection(Set(rebuilt.sheets.map { $0.spin * 10_000 + $0.band }))
