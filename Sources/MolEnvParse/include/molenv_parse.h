@@ -42,8 +42,6 @@ typedef struct {
 typedef struct {
     int        natoms;
     MolEnvAtom *atoms;
-    int        nbonds;
-    MolEnvBond *bonds;
     float      cell[3][3];   // row-major; all zeros for molecules
     int        is_crystal;   // 1 if cell is set
     int        periodic_dim; // 0..3
@@ -70,7 +68,17 @@ MolEnvScene* parse_pwo   (const char *path, int frame_index);
 int          molenv_pwo_frame_count(const char *path);
 MolEnvScene* parse_cif   (const char *path);
 MolEnvScene* parse_poscar(const char *path);
-MolEnvBond*  molenv_make_bonds(const MolEnvScene *scene, float factor, int *out_nbonds);
+
+/// Largest structure whose bonds are worked out.
+#define MOLENV_BOND_ATOM_LIMIT 500000
+/// Bonds between atoms that are closer than `factor` times the sum of their
+/// covalent radii, in ascending (i, j) order. A crystal bonds along its first
+/// `periodic_dim` cell vectors: the pair as displayed wins when it is close
+/// enough, otherwise the closest image of atom j counts. Free the result with
+/// `molenv_free_bonds`. When the bonds cannot be worked out the result is NULL
+/// and `*out_problem` says why, as a clause in a static string.
+MolEnvBond*  molenv_make_bonds(const MolEnvScene *scene, float factor, int *out_nbonds,
+                               const char **out_problem);
 void         molenv_free_bonds(MolEnvBond *bonds);
 void         molenv_grid_free(MolEnvGrid *g);
 void         molenv_scene_free(MolEnvScene*);

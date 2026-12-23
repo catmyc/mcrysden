@@ -44,7 +44,6 @@ void molenv_grid_free(MolEnvGrid *g) {
 void molenv_scene_free(MolEnvScene *s) {
     if (!s) return;
     free(s->atoms);
-    free(s->bonds);
     molenv_grid_free(s->grid);
     free(s->grid);
     free(s);
@@ -91,41 +90,6 @@ static int molenv_symbol_to_z(const char *s) {
         if (strcmp(t,u)==0) return el[i].z;
     }
     return 0;
-}
-
-/* Covalent-radius bond heuristic, operating purely on a MolEnvScene. */
-/* Scaled covalent radius for element z (thread-safe: no shared mutable state).
-   Returns 1.05 * rcovdef[z] with a 0-fallback for z out of range, matching the
-   old static cov[119] cache semantics without the data race. */
-static float bond_rcov(int z) {
-    static const float rcovdef[] = {
-        0.38f, 0.38f, 0.38f, 1.23f, 0.89f, 0.91f,
-        0.77f, 0.75f, 0.73f, 0.71f, 0.71f,
-        1.60f, 1.40f, 1.25f, 1.11f, 1.00f,
-        1.04f, 0.99f, 0.98f, 2.13f, 1.74f,
-        1.60f, 1.40f, 1.35f, 1.40f, 1.40f,
-        1.40f, 1.35f, 1.35f, 1.35f, 1.35f,
-        1.30f, 1.25f, 1.15f, 1.15f, 1.14f,
-        1.12f, 2.20f, 2.00f, 1.85f, 1.55f,
-        1.45f, 1.45f, 1.35f, 1.30f, 1.35f,
-        1.40f, 1.60f, 1.55f, 1.55f, 1.41f,
-        1.45f, 1.40f, 1.40f, 1.31f, 2.60f,
-        2.00f, 1.75f, 1.55f, 1.55f, 1.55f,
-        1.55f, 1.55f, 1.55f, 1.55f, 1.55f,
-        1.55f, 1.55f, 1.55f, 1.55f, 1.55f,
-        1.55f, 1.55f, 1.45f, 1.35f, 1.35f,
-        1.30f, 1.35f, 1.35f, 1.35f, 1.50f,
-        1.90f, 1.80f, 1.60f, 1.55f, 1.55f,
-        1.55f, 2.80f, 1.44f, 1.95f, 1.55f,
-        1.55f, 1.55f, 1.55f, 1.55f, 1.55f,
-        1.55f, 1.55f, 1.55f, 1.55f, 1.55f,
-        1.73f, 1.70f, 1.70f, 1.60f, 1.53f,
-        1.43f, 1.38f, 1.32f, 1.29f, 1.28f,
-        1.21f, 1.22f, 1.36f, 1.43f, 1.62f,
-        1.75f, 1.65f, 1.57f
-    };
-    int n = (int)(sizeof(rcovdef)/sizeof(rcovdef[0]));
-    return (z >= 0 && z < n) ? 1.05f * rcovdef[z] : 0.0f;
 }
 
 static double det3d(const double m[3][3]) {
@@ -175,247 +139,6 @@ static int parse_bounded_long(const char *token, long minimum, long maximum, lon
     *out = value;
     return 1;
 }
-
-#define MOLENV_BOND_MAX_ATOMS 8000
-#define MOLENV_BOND_MAX_CAP 2000000     /* ~32 MB bond buffer ceiling */
-#define MOLENV_BOND_MAX_DEGREE 128     /* per-atom degree cap */
-#define MOLENV_BOND_SEARCH_LIMIT 100000
-
-/* Pseudoinverse rows for the active periodic lattice vectors. A full 3D
-   determinant is not required: polymer and slab cells intentionally have only
-   one or two periodic vectors. */
-typedef struct {
-    int dim;
-    double basis[3][3];
-    double pinv[3][3];
-    double row_norm[3];
-} PeriodicBondBasis;
-
-static int periodic_bond_basis_init(const MolEnvScene *s, PeriodicBondBasis *out) {
-    memset(out, 0, sizeof(*out));
-    int dim = s->periodic_dim;
-    if (dim < 1 || dim > 3) return 0;
-    out->dim = dim;
-    for (int i = 0; i < dim; i++) {
-        for (int j = 0; j < 3; j++) {
-            double value = (double)s->cell[i][j];
-            if (!isfinite(value)) return -1;
-            out->basis[i][j] = value;
-        }
-    }
-
-    if (dim == 1) {
-        double g = 0.0;
-        for (int j = 0; j < 3; j++) g += out->basis[0][j] * out->basis[0][j];
-        if (!isfinite(g) || g <= 1e-30) return -1;
-        for (int j = 0; j < 3; j++) out->pinv[0][j] = out->basis[0][j] / g;
-    } else if (dim == 2) {
-        double g00 = 0.0, g01 = 0.0, g11 = 0.0;
-        for (int j = 0; j < 3; j++) {
-            g00 += out->basis[0][j] * out->basis[0][j];
-            g01 += out->basis[0][j] * out->basis[1][j];
-            g11 += out->basis[1][j] * out->basis[1][j];
-        }
-        double det = g00 * g11 - g01 * g01;
-        double scale = g00 * g11;
-        if (!isfinite(det) || !isfinite(scale) || scale <= 0.0 || det <= 1e-12 * scale) return -1;
-        double i00 = g11 / det, i01 = -g01 / det, i11 = g00 / det;
-        for (int j = 0; j < 3; j++) {
-            out->pinv[0][j] = i00 * out->basis[0][j] + i01 * out->basis[1][j];
-            out->pinv[1][j] = i01 * out->basis[0][j] + i11 * out->basis[1][j];
-        }
-    } else {
-        double m[3][3];
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) m[i][j] = out->basis[i][j];
-        double det = det3d(m);
-        double scale = 1.0;
-        for (int i = 0; i < 3; i++) {
-            double length_sq = 0.0;
-            for (int j = 0; j < 3; j++) length_sq += m[i][j] * m[i][j];
-            if (!isfinite(length_sq) || length_sq <= 0.0) return -1;
-            scale *= sqrt(length_sq);
-        }
-        if (!isfinite(det) || !isfinite(scale) || scale <= 0.0 || fabs(det) <= 1e-12 * scale) return -1;
-        double inv[3][3];
-        inv[0][0]=(m[1][1]*m[2][2]-m[2][1]*m[1][2])/det;
-        inv[0][1]=(m[0][2]*m[2][1]-m[0][1]*m[2][2])/det;
-        inv[0][2]=(m[0][1]*m[1][2]-m[0][2]*m[1][1])/det;
-        inv[1][0]=(m[1][2]*m[2][0]-m[1][0]*m[2][2])/det;
-        inv[1][1]=(m[0][0]*m[2][2]-m[0][2]*m[2][0])/det;
-        inv[1][2]=(m[0][2]*m[1][0]-m[0][0]*m[1][2])/det;
-        inv[2][0]=(m[1][0]*m[2][1]-m[1][1]*m[2][0])/det;
-        inv[2][1]=(m[0][1]*m[2][0]-m[0][0]*m[2][1])/det;
-        inv[2][2]=(m[0][0]*m[1][1]-m[0][1]*m[1][0])/det;
-        /* B has lattice vectors as rows, so coefficient i is d dot inv[*][i]. */
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) out->pinv[i][j] = inv[j][i];
-    }
-
-    for (int i = 0; i < dim; i++) {
-        double norm_sq = 0.0;
-        for (int j = 0; j < 3; j++) norm_sq += out->pinv[i][j] * out->pinv[i][j];
-        if (!isfinite(norm_sq) || norm_sq <= 0.0) return -1;
-        out->row_norm[i] = sqrt(norm_sq);
-    }
-    return 1;
-}
-
-/* Find the closest periodic image of d that lies within `tol`. The coefficient
-   box is derived from the lattice pseudoinverse, so every possible image inside
-   the threshold is enumerated exactly. `image` is the lattice translation of
-   atom j in the convention used by d = atom_i - atom_j. */
-static int periodic_bond_within(const PeriodicBondBasis *basis,
-                                double dx, double dy, double dz, double tol,
-                                int64_t image[3]) {
-    double d[3] = {dx, dy, dz};
-    if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz) || !isfinite(tol) || tol < 0.0) return -1;
-    if (image) image[0] = image[1] = image[2] = 0;
-    double lo_d[3], hi_d[3];
-    int64_t lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
-    int64_t total = 1;
-    for (int i = 0; i < basis->dim; i++) {
-        double center = d[0] * basis->pinv[i][0] +
-                        d[1] * basis->pinv[i][1] +
-                        d[2] * basis->pinv[i][2];
-        double bound = tol * basis->row_norm[i];
-        if (!isfinite(center) || !isfinite(bound) || center < -1e15 || center > 1e15) return -1;
-        lo_d[i] = ceil(center - bound - 1e-12);
-        hi_d[i] = floor(center + bound + 1e-12);
-        if (!isfinite(lo_d[i]) || !isfinite(hi_d[i]) ||
-            lo_d[i] < -1e15 || hi_d[i] > 1e15 || hi_d[i] < lo_d[i]) return 0;
-        lo[i] = (int64_t)lo_d[i];
-        hi[i] = (int64_t)hi_d[i];
-        int64_t span = hi[i] - lo[i] + 1;
-        if (span <= 0 || total > MOLENV_BOND_SEARCH_LIMIT / span) return -1;
-        total *= span;
-    }
-
-    double tol_sq = tol * tol;
-    if (!isfinite(tol_sq)) return -1;
-    int64_t n[3] = {lo[0], lo[1], lo[2]};
-    int found = 0;
-    double best = INFINITY;
-    int64_t best_image[3] = {0, 0, 0};
-    for (int64_t attempt = 0; attempt < total; attempt++) {
-        double cx = d[0], cy = d[1], cz = d[2];
-        for (int i = 0; i < basis->dim; i++) {
-            double coefficient = (double)n[i];
-            cx -= coefficient * basis->basis[i][0];
-            cy -= coefficient * basis->basis[i][1];
-            cz -= coefficient * basis->basis[i][2];
-        }
-        double distance_sq = cx * cx + cy * cy + cz * cz;
-        if (isfinite(distance_sq) && distance_sq <= tol_sq) {
-            // The enumeration order is deterministic; retain the first image on
-            // an exact tie so skewed/half-cell inputs remain reproducible.
-            if (!found || distance_sq < best) {
-                found = 1;
-                best = distance_sq;
-                best_image[0] = n[0]; best_image[1] = n[1]; best_image[2] = n[2];
-            }
-        }
-
-        for (int i = 0; i < basis->dim; i++) {
-            if (n[i] < hi[i]) {
-                n[i]++;
-                break;
-            }
-            n[i] = lo[i];
-        }
-    }
-    if (found && image) {
-        image[0] = best_image[0]; image[1] = best_image[1]; image[2] = best_image[2];
-    }
-    return found;
-}
-
-static MolEnvBond* make_bonds(const MolEnvScene *s, const char *path, float factor, int *out_nbonds) {
-    /* Documented workload guard: the O(n^2) bond pass is skipped above this count
-       (n^2/2 pair comparisons: 8000 atoms => ~32M, well under a second in C). A
-       scene can still render (bonds == 0); bonds are recomputed on demand in
-       Scene+Init if a smaller structure legitimately needs them. The guard reads
-       natoms (an int) before dereferencing the atom buffer, so any size is refused
-       promptly and never allocates. */
-    if (!s || !out_nbonds || !isfinite(factor) || factor < 0.0f) {
-        if (out_nbonds) *out_nbonds = 0;
-        return NULL;
-    }
-    if (s->natoms < 0 || s->natoms > MOLENV_BOND_MAX_ATOMS) { set_error(path,0,"too many atoms for bond heuristic"); *out_nbonds=0; return NULL; }
-    PeriodicBondBasis periodic_basis;
-    int periodic_status = 0;
-    if (s->is_crystal && s->periodic_dim >= 1) {
-        periodic_status = periodic_bond_basis_init(s, &periodic_basis);
-        if (periodic_status < 0) {
-            set_error(path, 0, "invalid periodic cell for bond heuristic");
-            *out_nbonds = 0;
-            return NULL;
-        }
-    }
-    int cap = s->natoms * 4, nb = 0;
-    if (cap < 4) cap = 4;
-    MolEnvBond *b = calloc((size_t)cap, sizeof(MolEnvBond));
-    if (!b) { set_error(path,0,"out of memory"); *out_nbonds=0; return NULL; }
-    int *degree = calloc((size_t)s->natoms, sizeof(int));
-    if (!degree) { free(b); set_error(path,0,"out of memory"); *out_nbonds=0; return NULL; }
-
-    const int do_periodic = periodic_status > 0;
-
-    for (int i=0;i<s->natoms;i++) for (int j=i+1;j<s->natoms;j++) {
-        int zi=s->atoms[i].atomic_number, zj=s->atoms[j].atomic_number;
-        if (zi<=0 || zi>118 || zj<=0 || zj>118) continue;
-        double r=(double)bond_rcov(zi)+(double)bond_rcov(zj);
-        double tol = r * (double)factor;
-        double rcut2=tol*tol;
-        double dx=(double)s->atoms[i].coord[0]-(double)s->atoms[j].coord[0],
-               dy=(double)s->atoms[i].coord[1]-(double)s->atoms[j].coord[1],
-               dz=(double)s->atoms[i].coord[2]-(double)s->atoms[j].coord[2];
-        if (!isfinite(dx) || !isfinite(dy) || !isfinite(dz) || !isfinite(rcut2)) {
-            free(degree); free(b); set_error(path,0,"non-finite atom coordinate in bond heuristic"); *out_nbonds=0; return NULL;
-        }
-
-        int64_t image[3] = {0, 0, 0};
-        double direct_d2 = dx * dx + dy * dy + dz * dz;
-        int bonded = direct_d2 <= rcut2 + 1e-12 * fmax(1.0, rcut2);
-        // Always prefer the direct pair when it is within the covalent cutoff.
-        // This keeps in-cell bonds in the home image for coordinates on a cell
-        // boundary, where a rounded periodic copy can be a few ulps shorter.
-        if (!bonded && do_periodic) {
-            int within = periodic_bond_within(&periodic_basis, dx, dy, dz, tol, image);
-            if (within < 0) {
-                free(degree); free(b); set_error(path,0,"periodic bond search exceeded safety limit"); *out_nbonds=0; return NULL;
-            }
-            bonded = within > 0;
-        }
-
-        if (bonded) {
-            if (degree[i] >= MOLENV_BOND_MAX_DEGREE || degree[j] >= MOLENV_BOND_MAX_DEGREE) {
-                free(degree); free(b); set_error(path,0,"per-atom bond degree exceeded"); *out_nbonds=0; return NULL;
-            }
-            if (nb>=cap) {
-                if (cap > MOLENV_BOND_MAX_CAP / 2) { free(degree); free(b); set_error(path,0,"bond capacity exceeded"); *out_nbonds=0; return NULL; }
-                int ncap = cap * 2;
-                if (ncap < cap || ncap > MOLENV_BOND_MAX_CAP) ncap = MOLENV_BOND_MAX_CAP;
-                MolEnvBond *t=realloc(b, (size_t)ncap * sizeof(MolEnvBond));
-                if (!t) { free(degree); free(b); set_error(path,0,"out of memory"); *out_nbonds=0; return NULL; }
-                b=t; cap = ncap;
-            }
-            b[nb].i=i; b[nb].j=j;
-            b[nb].image[0] = image[0];
-            b[nb].image[1] = image[1];
-            b[nb].image[2] = image[2];
-            nb++;
-            degree[i]++; degree[j]++;
-        }
-    }
-    free(degree);
-    *out_nbonds = nb;
-    return b;
-}
-
-/* Public wrapper — used by Swift to recompute bonds after supercell expansion. */
-MolEnvBond* molenv_make_bonds(const MolEnvScene *scene, float factor, int *out_nbonds) {
-    return make_bonds(scene, "", factor, out_nbonds);
-}
-void molenv_free_bonds(MolEnvBond *bonds) { free(bonds); }
 
 static MolEnvScene* parse_xyz_impl(const char *path);
 
@@ -965,8 +688,6 @@ MolEnvScene* parse_xsf(const char *path) {
         }
     }
     fclose(fp);
-
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -1063,7 +784,6 @@ MolEnvScene* parse_axsf(const char *path, int frame_index) {
             molenv_scene_free(s); set_error(path, 0, "singular periodic cell"); return NULL;
         }
     }
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -1180,7 +900,6 @@ MolEnvScene* parse_pdb(const char *path) {
     s->is_crystal = 0;
     s->periodic_dim = 0;
     snprintf(s->title,sizeof(s->title),"%s",title);
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -1689,7 +1408,6 @@ MolEnvScene* parse_pwi(const char *path) {
     s->is_crystal = 1;
     s->periodic_dim = 3;
     snprintf(s->title, sizeof(s->title), "%s", "QE structure");
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -2011,7 +1729,6 @@ MolEnvScene* parse_pwo(const char *path, int frame_index) {
     s->is_crystal = have_cell;
     s->periodic_dim = 3;
     snprintf(s->title, sizeof(s->title), "%s", "QE PWscf output");
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -3581,7 +3298,6 @@ process_row:
         s->periodic_dim = 3;
         memcpy(s->cell, cell, sizeof(s->cell));
         snprintf(s->title, sizeof(s->title), "%s", title);
-        s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
         return s;
     }
 
@@ -3651,8 +3367,6 @@ process_row:
         s->is_crystal = 0;
         s->periodic_dim = 0;
     }
-
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
@@ -3917,11 +3631,10 @@ MolEnvScene* parse_poscar(const char *path) {
     }
     fclose(fp);
     s->natoms = ai;
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
     return s;
 }
 
-/* ----- XYZ (unchanged except make_bonds now does real work) ----- */
+/* ----- XYZ ----- */
 
 static MolEnvScene* parse_xyz_impl(const char *path) {
     FILE *fp = fopen(path, "r");
@@ -3987,8 +3700,5 @@ static MolEnvScene* parse_xyz_impl(const char *path) {
     s->natoms = na;
     s->is_crystal = 0;
     s->periodic_dim = 0;
-
-    s->bonds = make_bonds(s, path, 1.0f, &s->nbonds);
-
     return s;
 }

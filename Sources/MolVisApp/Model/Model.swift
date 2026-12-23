@@ -455,6 +455,9 @@ struct Scene: Codable {
     /// Atoms closer than this factor times the sum of their covalent radii are
     /// bonded (XCrySDen's "chemical connectivity factor").
     var bondFactor: Float = Scene.defaultBondFactor
+    /// Why the structure is shown without bonds, as a sentence for the user; nil
+    /// when the bond search was complete.
+    var bondProblem: String?
     var currentFrame: Int = 0      // AXSF animation frame index (GUI only)
     var camera: Camera = Camera()
 
@@ -590,6 +593,7 @@ struct Scene: Codable {
         atomScale = try c.decodeIfPresent(Float.self, forKey: .atomScale) ?? 0.35
         bondRadius = try c.decodeIfPresent(Float.self, forKey: .bondRadius) ?? 0.10
         bondFactor = try c.decodeIfPresent(Float.self, forKey: .bondFactor) ?? Scene.defaultBondFactor
+        bondProblem = try c.decodeIfPresent(String.self, forKey: .bondProblem)
         currentFrame = try c.decodeIfPresent(Int.self, forKey: .currentFrame) ?? 0
         camera = try c.decodeIfPresent(Camera.self, forKey: .camera) ?? Camera()
         showIsoSurface = try c.decodeIfPresent(Bool.self, forKey: .showIsoSurface) ?? true

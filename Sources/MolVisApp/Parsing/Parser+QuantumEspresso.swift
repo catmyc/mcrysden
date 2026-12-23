@@ -12,21 +12,7 @@ extension Parser {
     /// `Scene`, so a QE output can finally expose forces, energy and arrows.
     static func loadPWO(_ url: URL, frameIndex: Int, computeMeshDOS: Bool = false) throws -> LoadedScene {
         let raw = try readCappedText(url)
-        let cPath = url.path.cString(using: .utf8)!
-        guard let scene = parse_pwo(cPath, Int32(frameIndex)) else {
-            let msg = String(cString: molenv_last_error())
-            var path = url.path, line = 0, reason = msg
-            if let match = msg.range(of: #"^(.+):(\d+):\s?(.*)$"#, options: .regularExpression) {
-                let body = String(msg[match]); let parts = body.components(separatedBy: ":")
-                if parts.count >= 3, let n = Int(parts[parts.count-2]) {
-                    path = parts[0..<parts.count-2].joined(separator: ":"); line = n
-                    reason = parts[parts.count-1].trimmingCharacters(in: .whitespaces)
-                }
-            }
-            throw ParseError.parse(path: path, line: line, reason: reason)
-        }
-        defer { molenv_scene_free(scene) }
-        var out = copyOut(scene.pointee)
+        var out = try readWithC(url) { parse_pwo($0, Int32(clamping: frameIndex)) }
         out.title = out.title.isEmpty ? url.lastPathComponent : out.title
         // Converged forces of the requested SCF frame (frameIndex selects it via the geometry
         // block windows; see ForceParser.parse). Requires the block to match the parsed atom
