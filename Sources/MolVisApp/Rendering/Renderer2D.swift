@@ -50,17 +50,9 @@ final class Renderer2D: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        guard let drawable = view.currentDrawable, let cb = renderer.commandQueue.makeCommandBuffer() else { return }
-        var cam = renderer.currentCamera
-        cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-        cam.perspective = false
-        let vp = MTLViewport(originX: 0, originY: 0,
-                             width: Double(view.drawableSize.width),
-                             height: Double(view.drawableSize.height),
-                             znear: 0, zfar: 1)
-        if renderer.encode(to: cb, target: drawable.texture, viewport: vp, camera: cam) {
-            cb.present(drawable)
-        }
-        cb.commit()
+        var camera = renderer.currentCamera
+        camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+        camera.perspective = false
+        renderer.draw(in: view, camera: camera)
     }
 }

@@ -54,9 +54,11 @@ struct SceneBounds {
 struct SurfaceBuffer {
     let vertices: MTLBuffer?
     let vertexCount: Int
-    /// 16-bit vertex numbers, or nil when every three vertices form a triangle.
-    var indices: MTLBuffer?
-    var indexCount = 0
+    /// The surface has too many triangles. Nothing is drawn then, because a part of it
+    /// would mislead.
+    var isTooLarge = false
+
+    static let tooLarge = SurfaceBuffer(vertices: nil, vertexCount: 0, isTooLarge: true)
 }
 
 extension Renderer {
@@ -116,11 +118,11 @@ extension Renderer {
             buffers.zoneLines = nil
         }
 
-        dropStaleSurfaces(old: old, atoms: atoms, cell: cell, field: field, overrides: overrides)
+        dropStaleSurfaces(old: old, shownAtoms: shownAtoms, cell: cell, field: field, overrides: overrides)
         if old.backgroundImagePath != new.backgroundImagePath { buffers.backgroundImage = nil }
     }
 
-    private func dropStaleSurfaces(old: Scene, atoms: Bool, cell: Bool, field: Bool, overrides: Bool) {
+    private func dropStaleSurfaces(old: Scene, shownAtoms: Bool, cell: Bool, field: Bool, overrides: Bool) {
         let new = scene
         let clip = cell || old.clipPlane != new.clipPlane
         if field || clip || old.isoLevel != new.isoLevel || old.isoSurfaces != new.isoSurfaces {
@@ -136,7 +138,7 @@ extension Renderer {
             buffers.colorPlane = nil
         }
         let was = old.molecularSurfaceSettings, now = new.molecularSurfaceSettings
-        if atoms || overrides || was.enabled != now.enabled || was.probeRadius != now.probeRadius
+        if shownAtoms || overrides || was.enabled != now.enabled || was.probeRadius != now.probeRadius
             || was.colorHex != now.colorHex {
             buffers.molecularSurface = nil
         }

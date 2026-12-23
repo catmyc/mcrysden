@@ -47,15 +47,11 @@ extension Renderer {
     }
 
     private func draw(_ surface: SurfaceBuffer, _ pass: ViewPass) {
+        if surface.isTooLarge { problem = "A surface is not shown because it has too many triangles." }
         guard surface.vertexCount > 0 else { return }
         pass.encoder.setRenderPipelineState(pass.pipelines.surface)
         pass.encoder.setVertexBuffer(surface.vertices, offset: 0, index: 0)
-        if let indices = surface.indices {
-            pass.encoder.drawIndexedPrimitives(type: .triangle, indexCount: surface.indexCount, indexType: .uint16,
-                                               indexBuffer: indices, indexBufferOffset: 0)
-        } else {
-            pass.encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: surface.vertexCount)
-        }
+        pass.encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: surface.vertexCount)
     }
 
     // MARK: Meshes
@@ -84,28 +80,33 @@ extension Renderer {
     private func makeSurface(_ field: ScalarField, level: Float, sign: Float,
                              color: SIMD3<Float>) throws -> SurfaceBuffer {
         let mesh = IsoMesh(field: field, isoLevel: level, sign: sign, color: color)
-        guard !mesh.overflow else { throw RenderError.surfaceTooLarge }
-        var vertices = mesh.vertices
-        if let plane = isoClipPlane() {
-            let clipped = FieldSlice.clipTrianglesWithOverflow(vertices, plane: plane, keepSide: 1)
-            guard !clipped.overflow else { throw RenderError.surfaceTooLarge }
-            vertices = clipped.vertices
-        }
+        guard !mesh.overflow else { return .tooLarge }
+        guard let plane = isoClipPlane() else { return try upload(mesh.vertices) }
+        let clipped = FieldSlice.clipTrianglesWithOverflow(mesh.vertices, plane: plane, keepSide: 1)
+        return clipped.overflow ? .tooLarge : try upload(clipped.vertices)
+    }
+
+    private func upload(_ vertices: [Float]) throws -> SurfaceBuffer {
         let floatsPerVertex = MemoryLayout<MeshVertex>.stride / MemoryLayout<Float>.stride
         return SurfaceBuffer(vertices: try makeBuffer(vertices), vertexCount: vertices.count / floatsPerVertex)
     }
 
-    /// An empty surface when the structure is too large or has no atoms.
+    /// The surface around the atoms that are shown.
     private func makeMolecularSurface() throws -> SurfaceBuffer {
         let settings = scene.molecularSurfaceSettings
         let color = ColorUtil.hexColor(settings.colorHex) ?? SIMD3(0.69, 0.74, 0.77)
-        guard let mesh = MolecularSurface.mesh(atoms: scene.atoms, probeRadius: settings.probeRadius,
-                                               overrides: scene.elementOverrides) else {
-            return SurfaceBuffer(vertices: nil, vertexCount: 0)
+        let atoms = scene.displayedAtoms().map { item -> Atom in
+            var atom = scene.atoms[item.atom]
+            atom.coord = item.position
+            return atom
         }
-        let vertices = zip(mesh.positions, mesh.normals).map { MeshVertex($0, normal: $1, color: color) }
-        return SurfaceBuffer(vertices: try makeBuffer(vertices), vertexCount: vertices.count,
-                             indices: try makeBuffer(mesh.indices), indexCount: mesh.indices.count)
+        do {
+            let mesh = try MolecularSurface.mesh(atoms: atoms, probeRadius: settings.probeRadius, color: color,
+                                                 overrides: scene.elementOverrides)
+            return try upload(mesh.vertices)
+        } catch RenderError.surfaceTooLarge {
+            return .tooLarge
+        }
     }
 
     /// The clip plane in world space, or nil when it does not apply to isosurfaces.

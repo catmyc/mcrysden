@@ -1,221 +1,116 @@
 import Foundation
 import simd
 
-/// Molecular (solvent-accessible style) surface — the union of atomic surfaces
-/// inflated by a probe radius (van der Waals + probe, a water-sized probe by
-/// default). Produces a closed triangle mesh for the renderer.
+/// The surface that the center of a probe ball reaches when it rolls over a molecule: the
+/// outside of all atoms, with the radius of the ball added to their van der Waals radii.
 ///
-/// Contract (fixed):
-///  - `mesh(atoms:probeRadius:overrides:)` returns nil when disabled, empty, or
-///    over the atom cap; the result is cached by the controller against the
-///    settings + atom set.
-///  - Bounded: capped at 8 192 input atoms and ≤ 65 527 output vertices (the
-///    vertex buffer is indexed by UInt16, so the budget is capped at
-///    UInt16.max − 8). Fails non-fatally (nil) beyond the caps.
-///  - The mesh is closed (watertight) up to float tolerance; normals face
-///    outward.
+/// It is the zero level of a distance field, so `IsoMesh` can draw it like any isosurface.
 enum MolecularSurface {
-    static let maxAtoms = 8_192
-    /// Soft vertex budget before coarsening; the hard limit is UInt16.max − 8
-    /// because `Mesh.indices` is [UInt16].
-    static let maxVertices = 524_288
-    /// Hard vertex ceiling imposed by the UInt16 index buffer.
-    static let vertexIndexCap = Int(UInt16.max) - 8
-    /// Field-evaluation work budget (grid points × atoms). Coarsening keeps the
-    /// build bounded; beyond it the call fails non-fatally (nil).
-    private static let workBudget = 300_000_000
-    private static let minGridCells = 2
+    /// Distance between grid points in Å. The grid of a large structure is coarser.
+    private static let finestSpacing = 0.2
+    /// Limits for memory and time.
+    private static let maxPoints = 16_000_000.0
+    private static let maxUpdates = 1_000_000_000.0
 
-    /// Build the probe-inflated union surface mesh in world coordinates. Per-element
-    /// van der Waals overrides (from `scene.elementOverrides`) are applied when
-    /// present; an empty `overrides` dictionary preserves the default CPK radii.
-    static func mesh(atoms: [Atom], probeRadius: Float,
-                     overrides: [Int: ElementOverride] = [:]) -> Mesh? {
-        guard !atoms.isEmpty, atoms.count <= maxAtoms else { return nil }
-        let probe = max(0, probeRadius)
-        let radii = atoms.map { AtomSchemeMetrics.elementVdwRadius(z: $0.atomicNumber, overrides: overrides) + probe }
-        guard radii.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
+    /// The triangles of the surface, none without atoms. Throws `surfaceTooLarge` when
+    /// they would be too many, or when a grid of reasonable size would miss the atoms.
+    static func mesh(atoms: [Atom], probeRadius: Float, color: SIMD3<Float>,
+                     overrides: [Int: ElementOverride] = [:]) throws -> IsoMesh {
+        guard let field = try field(atoms: atoms, probeRadius: probeRadius, overrides: overrides) else { return .empty }
+        let mesh = IsoMesh(field: field, isoLevel: 0, color: color)
+        guard !mesh.overflow else { throw RenderError.surfaceTooLarge }
+        return mesh
+    }
 
-        // Bounding box of the inflated spheres, padded by one cell on each side.
-        var lo = SIMD3<Float>(repeating: Float.infinity)
-        var hi = SIMD3<Float>(repeating: -Float.infinity)
-        for i in atoms.indices {
-            let c = atoms[i].coord
-            guard c.x.isFinite, c.y.isFinite, c.z.isFinite else { return nil }
-            let r = radii[i]
-            lo = min(lo, c - SIMD3(repeating: r))
-            hi = max(hi, c + SIMD3(repeating: r))
+    /// How far each grid point lies inside the surface, in Å; negative outside.
+    static func field(atoms: [Atom], probeRadius: Float, overrides: [Int: ElementOverride] = [:]) throws -> ScalarField? {
+        let balls = atoms.compactMap { atom -> SIMD4<Float>? in
+            let radius = AtomSchemeMetrics.elementVdwRadius(z: atom.atomicNumber, overrides: overrides) + max(0, probeRadius)
+            guard atom.coord.isFinite, radius.isFinite, radius > 0 else { return nil }
+            return SIMD4(atom.coord, radius)
         }
-        guard lo.x < hi.x, lo.y < hi.y, lo.z < hi.z else { return nil }
-
-        let extent = hi - lo
-        let longest = max(extent.x, extent.y, extent.z)
-        guard longest.isFinite, longest > 0 else { return nil }
-
-        // Choose a spacing that keeps the longest axis near 64 cells (within the
-        // 64³→128³ bounded range) while honouring the work budget; coarsen if
-        // needed, and fail non-fatally if even a coarse grid is too expensive.
-        var spacing = longest / 64.0
-        var nx = 0, ny = 0, nz = 0
-        var gridPoints = 0
-        for _ in 0..<5 {
-            let cellsX = max(minGridCells, Int((extent.x / spacing).rounded()))
-            let cellsY = max(minGridCells, Int((extent.y / spacing).rounded()))
-            let cellsZ = max(minGridCells, Int((extent.z / spacing).rounded()))
-            nx = cellsX + 1; ny = cellsY + 1; nz = cellsZ + 1
-            gridPoints = nx * ny * nz
-            if gridPoints * atoms.count <= workBudget { break }
-            spacing *= 1.5
+        guard let first = balls.first else { return nil }
+        var low = first.xyz, high = first.xyz, smallest = first.w
+        for ball in balls {
+            low = simd_min(low, ball.xyz - ball.w)
+            high = simd_max(high, ball.xyz + ball.w)
+            smallest = min(smallest, ball.w)
         }
-        guard gridPoints * atoms.count <= workBudget else { return nil }
-        guard nx >= 2, ny >= 2, nz >= 2 else { return nil }
+        guard let grid = Grid(low: low, high: high, balls: balls), 2 * grid.spacing <= smallest else {
+            throw RenderError.surfaceTooLarge
+        }
+        return grid.field(around: balls)
+    }
 
-        let origin = lo - SIMD3(repeating: spacing)
-        let dx = spacing, dy = spacing, dz = spacing
-        let index: (Int, Int, Int) -> Int = { ix, iy, iz in ix + nx * (iy + ny * iz) }
+    /// The grid points and how far the field reaches beyond the surface.
+    private struct Grid {
+        let origin: SIMD3<Float>
+        let counts: SIMD3<Int>
+        let spacing: Float
+        /// Marching cubes looks at the points next to the surface only, so points further
+        /// outside need no exact value.
+        var margin: Float { 2 * spacing }
 
-        // Scalar field: distance to the nearest inflated-sphere surface.
-        // f < 0 inside the union, f > 0 outside; the f = 0 isosurface is the
-        // solvent-accessible boundary.
-        var field = [Float](repeating: 0, count: gridPoints)
-        for iz in 0..<nz {
-            let wz = origin.z + Float(iz) * dz
-            for iy in 0..<ny {
-                let wy = origin.y + Float(iy) * dy
-                for ix in 0..<nx {
-                    let p = SIMD3<Float>(origin.x + Float(ix) * dx, wy, wz)
-                    var best = Float.infinity
-                    for k in atoms.indices {
-                        let d = length(p - atoms[k].coord) - radii[k]
-                        if d < best { best = d }
-                    }
-                    field[index(ix, iy, iz)] = best
+        init?(low: SIMD3<Float>, high: SIMD3<Float>, balls: [SIMD4<Float>]) {
+            let extent = SIMD3<Double>(high) - SIMD3<Double>(low)
+            guard extent.x.isFinite, extent.y.isFinite, extent.z.isFinite else { return nil }
+            var step = Grid.finestSpacing(balls)
+            func points() -> SIMD3<Double> { (extent / step).rounded(.up) + 5 }
+            while points().x * points().y * points().z > maxPoints { step *= 1.1 }
+            spacing = Float(step)
+            counts = SIMD3(Int(points().x), Int(points().y), Int(points().z))
+            origin = low - 2 * Float(step)
+        }
+
+        /// Fine enough for a smooth surface, unless that takes too many updates.
+        private static func finestSpacing(_ balls: [SIMD4<Float>]) -> Double {
+            let volume = balls.reduce(0.0) { sum, ball in
+                let reach = Double(ball.w) + 2 * MolecularSurface.finestSpacing
+                return sum + 4 / 3 * Double.pi * reach * reach * reach
+            }
+            return max(MolecularSurface.finestSpacing, cbrt(volume / maxUpdates))
+        }
+
+        /// Every ball updates only the points near it. Planes are independent of each
+        /// other, so they are filled in parallel.
+        func field(around balls: [SIMD4<Float>]) -> ScalarField {
+            let planeSize = counts.x * counts.y
+            var values = [Float](repeating: -margin, count: planeSize * counts.z)
+            values.withUnsafeMutableBufferPointer { values in
+                let start = values.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: counts.z) { plane in
+                    for ball in balls { add(ball, to: start + plane * planeSize, plane: plane) }
+                }
+            }
+            let steps = SIMD3<Float>(SIMD3<Double>(Double(counts.x - 1), Double(counts.y - 1), Double(counts.z - 1)))
+            let span = steps * spacing
+            return ScalarField(nx: counts.x, ny: counts.y, nz: counts.z, origin: origin,
+                               vec: [SIMD3(span.x, 0, 0), SIMD3(0, span.y, 0), SIMD3(0, 0, span.z)],
+                               values: values, minValue: -margin, maxValue: balls.map(\.w).max() ?? 0)
+        }
+
+        private func add(_ ball: SIMD4<Float>, to values: UnsafeMutablePointer<Float>, plane: Int) {
+            let reach = ball.w + margin
+            let dz = origin.z + Float(plane) * spacing - ball.z
+            let room = reach * reach - dz * dz
+            guard room > 0 else { return }
+            for row in points(around: ball.y - origin.y, within: room.squareRoot(), count: counts.y) {
+                let dy = origin.y + Float(row) * spacing - ball.y
+                let rest = room - dy * dy
+                guard rest > 0 else { continue }
+                let line = values + row * counts.x
+                let across = dy * dy + dz * dz
+                for column in points(around: ball.x - origin.x, within: rest.squareRoot(), count: counts.x) {
+                    let dx = origin.x + Float(column) * spacing - ball.x
+                    line[column] = max(line[column], ball.w - (dx * dx + across).squareRoot())
                 }
             }
         }
 
-        // Per-vertex field gradient (world space) for outward-facing normals.
-        var grad = [SIMD3<Float>](repeating: .zero, count: gridPoints)
-        for iz in 0..<nz {
-            let izLo = max(0, iz - 1), izHi = min(nz - 1, iz + 1)
-            for iy in 0..<ny {
-                let iyLo = max(0, iy - 1), iyHi = min(ny - 1, iy + 1)
-                for ix in 0..<nx {
-                    let ixLo = max(0, ix - 1), ixHi = min(nx - 1, ix + 1)
-                    let gx = (field[index(ixHi, iy, iz)] - field[index(ixLo, iy, iz)]) / (Float(ixHi - ixLo) * dx)
-                    let gy = (field[index(ix, iyHi, iz)] - field[index(ix, iyLo, iz)]) / (Float(iyHi - iyLo) * dy)
-                    let gz = (field[index(ix, iy, izHi)] - field[index(ix, iy, izLo)]) / (Float(izHi - izLo) * dz)
-                    grad[index(ix, iy, iz)] = SIMD3<Float>(gx, gy, gz)
-                }
-            }
-        }
-
-        return march(field: field, grad: grad, nx: nx, ny: ny, nz: nz,
-                      origin: origin, dx: dx, dy: dy, dz: dz, index: index)
-    }
-
-    /// Single sphere inflated by the probe (for debugging/tests).
-    static func inflatedSphereMesh(center: SIMD3<Float>, radius: Float, lat: Int, lon: Int) -> Mesh? {
-        guard lat >= 4, lon >= 6, radius > 0 else { return nil }
-        let unit = Geometry.unitSphere(latSegments: lat, lonSegments: lon)
-        let positions = unit.positions.map { $0 * radius + center }
-        return Mesh(positions: positions, normals: unit.normals, indices: unit.indices)
-    }
-}
-
-// MARK: - Marching cubes
-
-/// Standard cube-corner layout (matches MarchingCubesTables.swift).
-private let mcCornerOffset: [(Int, Int, Int)] = [
-    (0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0),
-    (0, 0, 1), (0, 1, 1), (1, 1, 1), (1, 0, 1),
-]
-/// Edge endpoint indices into `mcCornerOffset` (12 edges).
-private let mcEdgeEnds: [(Int, Int)] = [
-    (0, 1), (1, 2), (2, 3), (3, 0),
-    (4, 5), (5, 6), (6, 7), (7, 4),
-    (0, 4), (1, 5), (2, 6), (3, 7),
-]
-
-/// Run marching cubes over the scalar field and emit a closed, outward-normaled
-/// triangle mesh. Returns nil if the output would exceed `maxVertices`.
-private func march(field: [Float], grad: [SIMD3<Float>], nx: Int, ny: Int, nz: Int,
-                   origin: SIMD3<Float>, dx: Float, dy: Float, dz: Float,
-                   index: (Int, Int, Int) -> Int) -> Mesh? {
-    var positions: [SIMD3<Float>] = []
-    var normals: [SIMD3<Float>] = []
-    var indices: [UInt16] = []
-    positions.reserveCapacity(65536)
-    normals.reserveCapacity(65536)
-
-    var vertCache = [SIMD3<Float>?](repeating: nil, count: 12)
-    var gradCache = [SIMD3<Float>?](repeating: nil, count: 12)
-
-    let world: (Int, Int, Int) -> SIMD3<Float> = { ix, iy, iz in
-        origin + SIMD3(Float(ix) * dx, Float(iy) * dy, Float(iz) * dz)
-    }
-
-    for iz in 0..<(nz - 1) {
-        for iy in 0..<(ny - 1) {
-            for ix in 0..<(nx - 1) {
-                var cube = [Float](repeating: 0, count: 8)
-                for c in 0..<8 {
-                    let (cx, cy, cz) = mcCornerOffset[c]
-                    cube[c] = field[index(ix + cx, iy + cy, iz + cz)]
-                }
-                // Corner is "inside" the union when the field is negative.
-                var cubeindex = 0
-                for c in 0..<8 where cube[c] < 0 { cubeindex |= (1 << c) }
-
-                let edges = marchingCubeEdgeTable[cubeindex]
-                if edges == 0 { continue }
-
-                for e in 0..<12 where edges & (1 << e) != 0 {
-                    if vertCache[e] == nil {
-                        let (a, b) = mcEdgeEnds[e]
-                        let (ax, ay, az) = mcCornerOffset[a]
-                        let (bx, by, bz) = mcCornerOffset[b]
-                        let va = cube[a], vb = cube[b]
-                        let denom = vb - va
-                        let t = abs(denom) > 1e-9 ? (0 - va) / denom : 0.5
-                        let gx = Float(ax) + t * Float(bx - ax)
-                        let gy = Float(ay) + t * Float(by - ay)
-                        let gz = Float(az) + t * Float(bz - az)
-                        vertCache[e] = world(ix, iy, iz) + SIMD3(gx * dx, gy * dy, gz * dz)
-                        let ga = grad[index(ix + ax, iy + ay, iz + az)]
-                        let gb = grad[index(ix + bx, iy + by, iz + bz)]
-                        gradCache[e] = ga + (gb - ga) * t
-                    }
-                }
-
-                let tri = marchingCubeTriTable[cubeindex]
-                var ti = 0
-                while ti < 15 && tri[ti] >= 0 {
-                    let e0 = Int(tri[ti]), e1 = Int(tri[ti + 1]), e2 = Int(tri[ti + 2])
-                    guard let p0 = vertCache[e0], let p1 = vertCache[e1], let p2 = vertCache[e2],
-                          let g0 = gradCache[e0], let g1 = gradCache[e1], let g2 = gradCache[e2] else { return nil }
-                    if positions.count + 3 > MolecularSurface.vertexIndexCap { return nil }
-                    let base = UInt16(positions.count)
-                    positions.append(p0); positions.append(p1); positions.append(p2)
-                    normals.append(normalizeOrUp(g0))
-                    normals.append(normalizeOrUp(g1))
-                    normals.append(normalizeOrUp(g2))
-                    indices.append(base); indices.append(base + 1); indices.append(base + 2)
-                    ti += 3
-                }
-
-                for e in 0..<12 { vertCache[e] = nil; gradCache[e] = nil }
-            }
+        private func points(around center: Float, within reach: Float, count: Int) -> Range<Int> {
+            let first = Int(((center - reach) / spacing).rounded(.up))
+            let last = Int(((center + reach) / spacing).rounded(.down))
+            return max(0, first)..<max(max(0, first), min(count, last + 1))
         }
     }
-
-    guard !positions.isEmpty else { return nil }
-    return Mesh(positions: positions, normals: normals, indices: indices)
-}
-
-/// Outward-facing normal from the field gradient (the field rises outward).
-/// Falls back to +Z when the gradient is degenerate.
-private func normalizeOrUp(_ g: SIMD3<Float>) -> SIMD3<Float> {
-    let len = length(g)
-    return len > 1e-6 ? g / len : SIMD3<Float>(0, 0, 1)
 }

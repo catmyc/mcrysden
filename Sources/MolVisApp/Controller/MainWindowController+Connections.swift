@@ -4,6 +4,10 @@ import AppKit
 /// controller weakly: it owns these views, so a strong reference would keep a closed window alive.
 extension MainWindowController {
     func connectViews() {
+        // A frame is drawn while the views update, so the message waits until that is over.
+        renderer?.onProblem = { [weak self] problem in
+            DispatchQueue.main.async { self?.shell.model.show(.refusal(problem)) }
+        }
         connectViewSettings()
         connectReciprocalSpace()
         connectAnalysis()

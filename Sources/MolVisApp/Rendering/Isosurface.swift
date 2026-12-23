@@ -1,24 +1,6 @@
 import Foundation
 import simd
 
-// Volumetric scalar field + marching-cubes isosurface. This is the keystone for
-// the Tier A feature set: every one of DATAGRID_3D (XSF), Gaussian `.cube`,
-// the Fermi surface (iso at the Fermi level from a BXSF), and color-planes (a
-// field slice) feeds a grid into `ScalarField` and surfaces out of `MarchingCubes`.
-// The mesh is drawn through the EXISTING lit poly pipeline, so no new Metal
-// shader is required — the vertices match `Renderer.drawPolyhedral`'s layout
-// (world position + normal + color).
-
-/// A rectilinear 3D scalar grid in world (Cartesian, Å) space.
-/// Codable so it flows through `Scene` (which is serialized in the state file);
-/// all its members are plain value types.
-///
-/// The grid is defined by an `origin` corner and three span vectors
-/// `vec[0..2]` that run along the i, j, k axes over `n` sample points, so the
-/// world position of integer sample (i,j,k) is
-///     origin + vec[0]*i/(nx-1) + vec[1]*j/(ny-1) + vec[2]*k/(nz-1).
-/// This is exactly the XCrySDen `DATAGRID_3D` convention (`struct DATAGRID`
-/// in `struct.h`: `orig`, `vec[3][3]`, `n[3]`).
 /// A rectilinear 2D scalar grid (a `DATAGRID_2D` block read from an XSF file).
 /// This is the color-plane source: `values` is row-major `values[row][col]`,
 /// `row` == the slow axis (C index j), `col` == the fast axis (C index i). The
@@ -35,6 +17,16 @@ struct Grid2D: Codable, Equatable {
     let ident: String                // human-readable label from the block header
 }
 
+/// A rectilinear 3D scalar grid in world (Cartesian, Å) space.
+/// Codable so it flows through `Scene` (which is serialized in the state file);
+/// all its members are plain value types.
+///
+/// The grid is defined by an `origin` corner and three span vectors
+/// `vec[0..2]` that run along the i, j, k axes over `n` sample points, so the
+/// world position of integer sample (i,j,k) is
+///     origin + vec[0]*i/(nx-1) + vec[1]*j/(ny-1) + vec[2]*k/(nz-1).
+/// This is exactly the XCrySDen `DATAGRID_3D` convention (`struct DATAGRID`
+/// in `struct.h`: `orig`, `vec[3][3]`, `n[3]`).
 struct ScalarField: Codable, Equatable {
     let nx: Int, ny: Int, nz: Int
     let origin: SIMD3<Float>
@@ -62,215 +54,6 @@ struct ScalarField: Codable, Equatable {
         let fz = nz > 1 ? Float(iz) / Float(nz - 1) : 0
         return origin + vec[0] * fx + vec[1] * fy + vec[2] * fz
     }
-
-    /// Finite-difference field gradient at a fractional grid position, transformed
-    /// into world space. If B has the three grid spans as columns, derivatives in
-    /// fractional coordinates obey grad_f = B^T grad_world, hence
-    /// grad_world = B^-T grad_f.
-    func worldGradient(_ fx: Float, _ fy: Float, _ fz: Float) -> SIMD3<Float> {
-        guard nx > 0, ny > 0, nz > 0, vec.count >= 3,
-              fx.isFinite, fy.isFinite, fz.isFinite else { return .zero }
-        let ix = max(0, min(nx - 1, Int((fx * Float(nx - 1)).rounded())))
-        let iy = max(0, min(ny - 1, Int((fy * Float(ny - 1)).rounded())))
-        let iz = max(0, min(nz - 1, Int((fz * Float(nz - 1)).rounded())))
-        func derivative(_ axis: Int) -> Float {
-            let count = [nx, ny, nz][axis]
-            guard count > 1 else { return 0 }
-            let at = [ix, iy, iz][axis]
-            let lo = max(0, at - 1), hi = min(count - 1, at + 1)
-            var p0 = [ix, iy, iz], p1 = p0
-            p0[axis] = lo; p1[axis] = hi
-            let dv = value(p1[0], p1[1], p1[2]) - value(p0[0], p0[1], p0[2])
-            return dv * Float(count - 1) / Float(hi - lo)
-        }
-        let gradF = SIMD3<Float>(derivative(0), derivative(1), derivative(2))
-        let a = vec[0], b = vec[1], c = vec[2]
-        let det = simd_dot(a, simd_cross(b, c))
-        guard abs(det) > 1e-12 else { return .zero }
-        return (gradF.x * simd_cross(b, c)
-              + gradF.y * simd_cross(c, a)
-              + gradF.z * simd_cross(a, b)) / det
-    }
-}
-
-/// A triangle mesh produced by marching cubes, in the packed vertex layout the
-/// existing lit poly pipeline consumes (position + normal + color).
-struct IsoMesh {
-    /// 9 floats per vertex: px,py,pz, nx,ny,nz, r,g,b.
-    var vertices: [Float]
-    var triangleCount: Int { vertices.count / 27 }
-
-    /// Set when marching cubes hit the practical output cap (`maxTriangles`): the
-    /// mesh is a partial shell, not a complete surface. Renderer consults this to
-    /// avoid drawing a silently-truncated surface.
-    private(set) var overflow = false
-
-    /// one-sided surface: `sign > 0` renders faces where field > isoLevel.
-    init(field: ScalarField, isoLevel: Float, sign: Float = 1, color: SIMD3<Float> = SIMD3<Float>(0.3, 0.6, 1.0)) {
-        let maxTriangles = 5_000_000
-        var out: [Float] = []
-        // A degenerate geometry (fewer than 3 span vectors) would trap on the
-        // `vec[0..2]` indexing in worldPosition/worldGradient and in IsoMesh's edge
-        // interpolation. Reject it as an empty, non-overflowing mesh — the same safe
-        // outcome as a shape mismatch — so a malformed field never traps inside
-        // marching cubes.
-        guard field.nx > 1, field.ny > 1, field.nz > 1, field.vec.count >= 3,
-              isoLevel.isFinite, sign.isFinite, sign != 0,
-              color.x.isFinite, color.y.isFinite, color.z.isFinite,
-              field.origin.x.isFinite, field.origin.y.isFinite, field.origin.z.isFinite,
-              field.vec.prefix(3).allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
-              field.values.allSatisfy(\.isFinite) else { vertices = out; return }
-
-        // Overflow-checked product: a malicious grid whose (nx-1)(ny-1)(nz-1)*27
-        // overflows Int must never pass a naive magnitude bound check. Allocate a
-        // modest reserve and grow lazily instead of reserving hundreds of MB eagerly.
-        let nx = field.nx, ny = field.ny, nz = field.nz
-        let fx = Int64(nx - 1), fy = Int64(ny - 1), fz = Int64(nz - 1)
-        guard fx > 0, fy > 0, fz > 0 else { vertices = out; return }
-        let cubes64 = fx.multipliedReportingOverflow(by: fy)
-        guard !cubes64.overflow else { overflow = true; vertices = out; return }
-        let cubes64b = cubes64.partialValue.multipliedReportingOverflow(by: fz)
-        guard !cubes64b.overflow else { overflow = true; vertices = out; return }
-        let floats64 = cubes64b.partialValue.multipliedReportingOverflow(by: Int64(27))
-        guard !floats64.overflow else { overflow = true; vertices = out; return }
-
-        // Shape validation, overflow-safe: marching cubes indexes `values` by
-        // ix + nx*(iy + ny*iz), i.e. over nx*ny*nz samples, so it would over-run
-        // (or under-read) a buffer whose count doesn't equal nx*ny*nz and trap.
-        // Reject a malformed field as an empty, non-overflowing mesh rather than
-        // crash. The product is computed in Int64 with overflow reporting so an
-        // astronomical dimension can never wrap to a value that matches the count
-        // and slip past. Placed after the cubes/floats-overflow guard above (so a
-        // grid whose cubes product genuinely overflows still trips that path and
-        // reports overflow=true) but BEFORE reserveCapacity: a non-overflowing field
-        // with a tiny values array would otherwise reserve up to maxTriangles*27
-        // floats (~540 MB) here before being rejected.
-        let cells64 = Int64(nx).multipliedReportingOverflow(by: Int64(ny))
-        guard !cells64.overflow else { vertices = out; return }
-        let cells64b = cells64.partialValue.multipliedReportingOverflow(by: Int64(nz))
-        guard !cells64b.overflow else { vertices = out; return }
-        guard cells64b.partialValue == Int64(field.values.count) else { vertices = out; return }
-
-        if floats64.partialValue <= Int64(Int.max) {
-            out.reserveCapacity(min(Int(floats64.partialValue), maxTriangles * 27))
-        }
-
-        // 12 edges of the cube: each connects two of the 8 corner indices.
-        // Corner layout matches MarchCubes.c: 0=(0,0,0) bottom layer, then around.
-        let cornerPos: [(Int, Int, Int)] = [
-            (0,0,0),(0,1,0),(1,1,0),(1,0,0),  // bottom (z=0)
-            (0,0,1),(0,1,1),(1,1,1),(1,0,1),  // top    (z=1)
-        ]
-        // Edge endpoints (index into cornerPos).
-        let edgeEnds: [(Int, Int)] = [
-            (0,1),(1,2),(2,3),(3,0),  // bottom ring
-            (4,5),(5,6),(6,7),(7,4),  // top ring
-            (0,4),(1,5),(2,6),(3,7),  // verticals
-        ]
-        // For each edge, how to interpolate a world position + fractional grid
-        // coords from the two endpoint corners. `ox,oy,oz` is the current cube's
-        // origin in grid indices (the ix,iy,iz loop vars) so the corner is looked
-        // up at its ABSOLUTE position and the vertex is placed in world space where
-        // that cube actually sits — without this, every cube's surface collapses
-        // into the first grid cell near the origin.
-        func edgePoint(_ e: Int, _ iso: Float, _ ox: Int, _ oy: Int, _ oz: Int) -> (SIMD3<Float>, SIMD3<Float>) {
-            let (a, b) = edgeEnds[e]
-            let (ax, ay, az) = cornerPos[a]
-            let (bx, by, bz) = cornerPos[b]
-            let va = field.value(ox + ax, oy + ay, oz + az)
-            let vb = field.value(ox + bx, oy + by, oz + bz)
-            let denom = vb - va
-            let t = (abs(denom) > 1e-9) ? (iso - va) / denom : 0.5
-            let lx = Float(ax) + t * Float(bx - ax)
-            let ly = Float(ay) + t * Float(by - ay)
-            let lz = Float(az) + t * Float(bz - az)
-            // fractional coord of the (possibly interpolated) grid index over the grid
-            let frac = SIMD3<Float>((Float(ox) + lx) / Float(nx - 1),
-                                    (Float(oy) + ly) / Float(ny - 1),
-                                    (Float(oz) + lz) / Float(nz - 1))
-            let world = field.origin
-                + field.vec[0] * frac.x
-                + field.vec[1] * frac.y
-                + field.vec[2] * frac.z
-            return (world, frac)
-        }
-
-        var cube = [Float](repeating: 0, count: 8)
-        var vert = [SIMD3<Float>?](repeating: nil, count: 12)
-        var frac = [SIMD3<Float>?](repeating: nil, count: 12)
-
-        for iz in 0..<(nz - 1) {
-            for iy in 0..<(ny - 1) {
-                for ix in 0..<(nx - 1) {
-                    // Load the 8 corner values of this cube.
-                    cube[0] = field.value(ix,   iy,   iz)
-                    cube[1] = field.value(ix,   iy+1, iz)
-                    cube[2] = field.value(ix+1, iy+1, iz)
-                    cube[3] = field.value(ix+1, iy,   iz)
-                    cube[4] = field.value(ix,   iy,   iz+1)
-                    cube[5] = field.value(ix,   iy+1, iz+1)
-                    cube[6] = field.value(ix+1, iy+1, iz+1)
-                    cube[7] = field.value(ix+1, iy,   iz+1)
-
-                    // Build the 8-bit case index.
-                    var cubeindex = 0
-                    if sign * cube[0] < isoLevel { cubeindex |= 1 }
-                    if sign * cube[1] < isoLevel { cubeindex |= 2 }
-                    if sign * cube[2] < isoLevel { cubeindex |= 4 }
-                    if sign * cube[3] < isoLevel { cubeindex |= 8 }
-                    if sign * cube[4] < isoLevel { cubeindex |= 16 }
-                    if sign * cube[5] < isoLevel { cubeindex |= 32 }
-                    if sign * cube[6] < isoLevel { cubeindex |= 64 }
-                    if sign * cube[7] < isoLevel { cubeindex |= 128 }
-
-                    let edges = marchingCubeEdgeTable[cubeindex]
-                    if edges == 0 { continue }
-
-                    // Interpolate (and cache) the vertices on the cut edges.
-                    for e in 0..<12 {
-                        if edges & (1 << UInt16(e)) != 0 {
-                            if vert[e] == nil {
-                                let (w, f) = edgePoint(e, sign * isoLevel, ix, iy, iz)
-                                vert[e] = w; frac[e] = f
-                            }
-                        }
-                    }
-
-                    // Emit triangles from the case table.
-                    let tri = marchingCubeTriTable[cubeindex]
-                    var ti = 0
-                    while ti < 15 && tri[ti] >= 0 {
-                        if out.count / 27 >= maxTriangles {
-                            overflow = true; vertices = out; return
-                        }
-                        let i0 = Int(tri[ti]), i1 = Int(tri[ti+1]), i2 = Int(tri[ti+2])
-                        let p0 = vert[i0]!, p1 = vert[i1]!, p2 = vert[i2]!
-                        let f0 = frac[i0]!, f1 = frac[i1]!, f2 = frac[i2]!
-                        let n0 = normalFromGradient(field, f0, sign: sign)
-                        let n1 = normalFromGradient(field, f1, sign: sign)
-                        let n2 = normalFromGradient(field, f2, sign: sign)
-                        for (p, n) in [(p0,n0),(p1,n1),(p2,n2)] {
-                            out.append(p.x); out.append(p.y); out.append(p.z)
-                            out.append(n.x); out.append(n.y); out.append(n.z)
-                            out.append(color.x); out.append(color.y); out.append(color.z)
-                        }
-                        ti += 3
-                    }
-                    // clear edge cache for next cube
-                    for e in 0..<12 { vert[e] = nil; frac[e] = nil }
-                }
-            }
-        }
-        vertices = out
-    }
-}
-
-/// Outward normal from the world-space field gradient at fractional coords `f`.
-private func normalFromGradient(_ field: ScalarField, _ f: SIMD3<Float>, sign: Float) -> SIMD3<Float> {
-    let g = field.worldGradient(f.x, f.y, f.z)
-    let len = simd_length(g)
-    // Positive lobes face lower values; negative lobes face higher values.
-    return len > 1e-9 ? -sign * g / len : SIMD3<Float>(0, 0, 1)
 }
 
 // MARK: - Fermi-surface parsing (BXSF)
