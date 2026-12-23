@@ -25,7 +25,7 @@ import simd
 /// grid lives in a plane of world (Cartesian, Å) space spanned by `vec[0..1]`
 /// from `origin`; the sample at (col,row) sits at
 ///     origin + vec[0]*col/(cols-1) + vec[1]*row/(rows-1).
-struct Grid2D: Codable {
+struct Grid2D: Codable, Equatable {
     let cols: Int, rows: Int
     let origin: SIMD3<Float>
     let vec: [SIMD3<Float>]          // [col-axis, row-axis] (2 span vectors)
@@ -35,7 +35,7 @@ struct Grid2D: Codable {
     let ident: String                // human-readable label from the block header
 }
 
-struct ScalarField: Codable {
+struct ScalarField: Codable, Equatable {
     let nx: Int, ny: Int, nz: Int
     let origin: SIMD3<Float>
     let vec: [SIMD3<Float>]          // [i-axis, j-axis, k-axis]
@@ -279,7 +279,7 @@ private func normalFromGradient(_ field: ScalarField, _ f: SIMD3<Float>, sign: F
 /// grid per band. Each band surfaces as an independent IsoMesh at `fermiEnergy`
 /// (exactly the XCrySDen convention). BXSF's per-band grid shares the DATAGRID
 /// layout — full-span `vec`, x-fastest values — so each band is a `ScalarField`.
-struct FermiSurface: Codable {
+struct FermiSurface: Codable, Equatable {
     var fermiEnergy: Float
     var bands: [ScalarField]       // index == band number (parallel to orig file)
     /// Original BXSF `BAND:` indices, parallel to `bands`, when the file
