@@ -4,6 +4,8 @@ import simd
 
 /// A file must give the structure that it stands for: composition, cell and the
 /// distances to the nearest neighbours, as known from the chemistry.
+///
+/// The three readers here make the atoms of the cell from those of the asymmetric unit.
 final class StructureFormatTests: XCTestCase {
     /// `neighbours` maps an element to the number of its nearest neighbours and their mean distance in Å.
     private struct Known {
@@ -161,6 +163,166 @@ final class StructureFormatTests: XCTestCase {
                 guard case .parse(_, let foundLine, let found)? = error as? ParseError else { return XCTFail("\(error)") }
                 XCTAssertEqual(foundLine, line, found)
                 XCTAssertTrue(found.contains(reason), "'\(found)' does not say '\(reason)'")
+            }
+        }
+    }
+
+    // MARK: CRYSTAL
+
+    /// The flags and the group decide on the cell, keywords after the atoms cut or repeat it.
+    func testCRYSTALInput() throws {
+        let known: [(String, Known)] = [
+            ("mgo", Known(formula: "Mg4O4", lengths: [4.21, 4.21, 4.21], neighbours: ["Mg": (6, 2.105), "O": (6, 2.105)])),
+            ("ZnS", Known(formula: "S4Zn4", lengths: [5.42, 5.42, 5.42], neighbours: ["Zn": (4, 2.347), "S": (4, 2.347)])),
+            ("rutile", Known(formula: "O4Ti2", lengths: [4.59, 4.59, 2.96], neighbours: ["Ti": (6, 1.955), "O": (3, 1.955)])),
+            ("corundum", Known(formula: "Al12O18", lengths: [4.76, 4.76, 12.993], neighbours: ["Al": (6, 1.914)])),
+            // A rhombohedral cell of 6.36 Å and 46.833 degrees, read as a hexagonal one before.
+            ("calcite", Known(formula: "C6Ca6O18", lengths: [5.055, 5.055, 16.952],
+                              neighbours: ["C": (3, 1.23), "Ca": (6, 2.41)])),
+            ("chabazite", Known(formula: "O72Si36", lengths: [13.831, 13.831, 14.990], neighbours: ["Si": (4, 1.65)])),
+            // A group named by a symbol with other axes than the standard ones.
+            ("argonite", Known(formula: "C4Ca4O12", lengths: [4.962, 7.971, 5.739], neighbours: ["C": (3, 1.28)])),
+            ("urea", Known(formula: "C2H8N4O2", lengths: [5.565, 5.565, 4.684], neighbours: ["H": (1, 1.01)])),
+            // Ten layers with one atom each in the smallest cell of the stepped surface.
+            ("Pt322", Known(formula: "Pt10", lengths: [2.772, 11.429, 0], neighbours: [:])),
+            // Three periods. Positions are fractions along the chain and Å across it.
+            ("polymer", Known(formula: "C12H6", lengths: [7.321, 0, 0], neighbours: ["H": (1, 1.10)])),
+        ]
+        for (name, expected) in known {
+            let loaded = try Parser.load(fixture("crystal_\(name).r1"))
+            try check(loaded, expected, name)
+            XCTAssertEqual(loaded.symmetryInputCompleteness, .complete, name)
+            XCTAssertEqual(loaded.notices, [], name)
+        }
+        let cluster = try Parser.load(fixture("crystal_cluster.r1"))
+        XCTAssertEqual(formula(cluster), "O8Zr1")
+        XCTAssertFalse(cluster.isCrystal)
+
+        // The second origin is the default, as in CRYSTAL; 1 asks for the first one.
+        for (origin, position) in [(0, "0.125 0.125 0.125"), (1, "0. 0. 0.")] {
+            let diamond = try load("diamond\nCRYSTAL\n0 0 \(origin)\n227\n3.567\n1\n6 \(position)\nSUPERCEL\n-1 1 1\n1 -1 1\n1 1 -1\nEND\n",
+                                   as: "r1")
+            try check(diamond, Known(formula: "C8", lengths: [3.567, 3.567, 3.567], neighbours: ["C": (4, 1.545)]), "origin \(origin)")
+        }
+        // A layer group, with positions across the layer in Å.
+        let graphene = try load("graphene\nSLAB\n80\n2.46\n1\n6 0.33333 0.66667 0.\nATOMDISP\n1\n1 0. 0. 0.1\nEND\n", as: "r1")
+        try check(graphene, Known(formula: "C2", lengths: [2.46, 2.46, 0], neighbours: ["C": (3, 1.42)]), "graphene")
+        XCTAssertEqual(graphene.notices, ["The file also asks for ATOMDISP, which is not supported and not applied."])
+    }
+
+    // MARK: CIF
+
+    private func cif(_ cell: String, _ symmetry: String, _ atoms: [String]) -> String {
+        let names = ["length_a", "length_b", "length_c", "angle_alpha", "angle_beta", "angle_gamma"]
+        let lines = zip(names, cell.split(separator: " ")).map { "_cell_\($0) \($1)\n" }.joined()
+        return "data_test\n\(lines)\(symmetry)\nloop_\n_atom_site_label\n_atom_site_fract_x\n_atom_site_fract_y\n_atom_site_fract_z\n"
+            + atoms.joined(separator: "\n") + "\n"
+    }
+
+    /// Without a list of operations the name of the space group must do, if it leaves no choice.
+    func testCIFSymmetry() throws {
+        let hexagonal = "4.988 4.988 17.061 90 90 120", rhombohedral = "6.36 6.36 6.36 46.833 46.833 46.833"
+        let cubic = "3.567 3.567 3.567 90 90 90", carbon = ["C1 0.125 0.125 0.125"]
+        let diamond = Known(formula: "C8", lengths: [3.567, 3.567, 3.567], neighbours: ["C": (4, 1.545)])
+        let complete: [(String, String, Known)] = [
+            ("rock salt", cif("5.64 5.64 5.64 90 90 90", "_symmetry_space_group_name_H-M 'F m -3 m'", ["Na 0 0 0", "Cl 0.5 0.5 0.5"]),
+             Known(formula: "Cl4Na4", lengths: [5.64, 5.64, 5.64], neighbours: ["Na": (6, 2.82), "Cl": (6, 2.82)])),
+            // The threefold axes are at 1/3 and 2/3, whatever the number of decimals.
+            ("MgB2", cif("3.086 3.086 3.524 90 90 120", "_space_group_name_H-M_alt 'P 6/m m m'", ["Mg 0 0 0", "B 0.333 0.667 0.5"]),
+             Known(formula: "B2Mg1", lengths: [3.086, 3.086, 3.524], neighbours: ["B": (3, 1.782), "Mg": (12, 2.506)])),
+            ("MgB2 operations", cif("3.086 3.086 3.524 90 90 120", "loop_\n_symmetry_equiv_pos_as_xyz\n'x,y,z'\n'-y,x-y,z'\n'-x+y,-x,z'\n'-x,-y,-z'\n'y,-x+y,-z'\n'x-y,x,-z'",
+                                    ["Mg 0 0 0", "B 0.3333 0.6667 0.5"]),
+             Known(formula: "B2Mg1", lengths: [3.086, 3.086, 3.524], neighbours: ["B": (3, 1.782)])),
+            // The cell tells hexagonal axes from rhombohedral ones.
+            ("calcite, hexagonal", cif(hexagonal, "_symmetry_Int_Tables_number 167", ["Ca 0 0 0", "C 0 0 0.25", "O 0.2578 0 0.25"]),
+             Known(formula: "C6Ca6O18", lengths: [4.988, 4.988, 17.061], neighbours: ["C": (3, 1.286), "Ca": (6, 2.357)])),
+            ("calcite, rhombohedral", cif(rhombohedral, "_symmetry_Int_Tables_number 167", ["Ca 0 0 0", "C .25 .25 .25", "O .007 .493 .25"]),
+             Known(formula: "C2Ca2O6", lengths: [6.36, 6.36, 6.36], neighbours: ["C": (3, 1.23), "Ca": (6, 2.41)])),
+            ("diamond, Hall symbol", cif(cubic, "_symmetry_space_group_name_Hall '-F 4vw 2vw 3'", carbon), diamond),
+            ("diamond, origin 2", cif(cubic, "_symmetry_space_group_name_H-M 'F d -3 m :2'", carbon), diamond),
+            ("diamond, origin 1", cif(cubic, "_symmetry_space_group_name_H-M 'F d -3 m S'", ["C 0 0 0"]), diamond),
+            ("olivine", cif("4.756 10.207 5.980 90 90 90", "_symmetry_space_group_name_H-M 'P b n m'", ["Si 0.4262 0.0940 0.25"]),
+             Known(formula: "Si4", lengths: [4.756, 10.207, 5.980], neighbours: [:])),
+            ("P 21/n", cif("7 8 9 90 90 90", "_symmetry_space_group_name_H-M 'P 21/n'", ["Cu 0 0 0", "O 0.1 0.2 0.3"]),
+             Known(formula: "Cu2O4", lengths: [7, 8, 9], neighbours: [:])),
+        ]
+        for (name, text, expected) in complete {
+            let loaded = try load(text, as: "cif")
+            try check(loaded, expected, name)
+            XCTAssertEqual(loaded.symmetryInputCompleteness, .complete, name)
+            XCTAssertEqual(loaded.notices, [], name)
+        }
+        // The glide plane n of the monoclinic group is across b, not across a or c.
+        let copper = try load(complete[9].1, as: "cif").atoms.filter { $0.atomicNumber == 29 }
+        XCTAssertEqual(simd_distance(copper[0].coord, copper[1].coord), simd_length(SIMD3<Float>(3.5, 4, 4.5)), accuracy: 0.001)
+
+        let incomplete: [(String, String)] = [
+            (cif(cubic, "_symmetry_space_group_name_H-M 'F d -3 m'", carbon), "has several origins"),
+            (cif("4 5 6 90 90 90", "_symmetry_Int_Tables_number 62", carbon), "has several settings"),
+            (cif("5 5 6 90 90 90", "_symmetry_space_group_name_H-M 'P m -3 m'", carbon), "the cell does not have the symmetry"),
+            (cif(cubic, "_symmetry_space_group_name_H-M 'P m -3 m'\n_symmetry_Int_Tables_number 225", carbon), "whose number is not 225"),
+            (cif(cubic, "_symmetry_space_group_name_H-M 'Q 7'", carbon), "is unknown"),
+            (cif(cubic, "_symmetry_equiv_pos_as_xyz x,y,foo", carbon), "'x,y,foo' is not a symmetry operation"),
+        ]
+        for (text, reason) in incomplete {
+            let scene = Scene(loaded: try load(text, as: "cif"))
+            XCTAssertEqual(scene.atoms.count, 1, reason)
+            XCTAssertEqual(scene.crystalSymmetry?.unavailableReason, .incompleteInput(.asymmetricUnit), reason)
+            XCTAssertTrue(scene.messages.first?.contains(reason) == true, "\(scene.messages) does not say '\(reason)'")
+        }
+    }
+
+    func testCIFSyntax() throws {
+        let text = """
+        \u{FEFF}# comment
+        data_global
+        _publ_section_title
+        ;
+         text over some lines, with loop_ and _cell_length_a 3
+        ;
+        data_second
+        _CELL_length_a 10.0(2)
+        _cell_length_b 11.0 # comment
+        _cell_length_c 12.0
+        loop_
+        _space_group_symop.id
+        _space_group_symop.operation_xyz
+        1 'x, y, z' 2 "1/2 - X, -y, +z"
+        loop_
+        _atom_site_aniso_label
+        _atom_site_aniso_U_11
+        C1 0.1
+        loop_
+        _atom_site_label
+        _atom_site_type_symbol
+        _atom_site_fract_x
+        _atom_site_fract_y
+        _atom_site_fract_z
+        _atom_site_calc_flag
+        'the atom's name' Fe3+ 0.1(1) .2 -3.0E-1 d
+        D1 D 0.15 0.2 0.3 d
+        Cg1 C 0.5 0.5 0.5 dum
+        H1 H ? ? . calc
+
+        """
+        for ending in ["\n", "\r\n"] {
+            let loaded = try load(text.replacingOccurrences(of: "\n", with: ending), as: "cif")
+            XCTAssertEqual(formula(loaded), "Fe2H2")
+            XCTAssertEqual(loaded.title, "second")
+            let iron = loaded.atoms.filter { $0.atomicNumber == 26 }.map(\.coord)
+            XCTAssertEqual(simd_distance(iron[0], SIMD3(1, 2.2, 8.4)), 0, accuracy: 1e-4)
+            XCTAssertEqual(simd_distance(iron[1], SIMD3(4, 8.8, 8.4)), 0, accuracy: 1e-4)
+        }
+        let bad: [(String, Int, String)] = [
+            (text.replacingOccurrences(of: ".2 -3.0E-1", with: ".2 low"), 26, "a coordinate that is no number"),
+            (text.replacingOccurrences(of: "11.0", with: "?"), 0, "does not give its lengths"),
+            ("data_empty\n_cell_length_a 3\n", 0, "no positions of atoms"),
+        ]
+        for (contents, line, reason) in bad {
+            XCTAssertThrowsError(try load(contents, as: "cif")) { error in
+                let found = (error as? ParseError)?.reason ?? "\(error)"
+                XCTAssertTrue(found.contains(reason), found)
+                if line > 0 { XCTAssertTrue(found.hasPrefix("line \(line):"), found) }
             }
         }
     }

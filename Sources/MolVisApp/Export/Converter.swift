@@ -1,8 +1,7 @@
 import Foundation
 
-/// Errors from headless batch conversion. `errorDescription` is user-facing
-/// (CLI), so it names the offending path/format rather than exposing internals.
-enum ConverterError: Error, LocalizedError {
+/// Errors from headless conversion, in words for the user.
+enum ConverterError: Error, LocalizedError, CustomStringConvertible {
     case unsupportedOutputExtension(String)
     case outputAliasesInput
     case noAtoms
@@ -10,10 +9,13 @@ enum ConverterError: Error, LocalizedError {
     case writeFailed(String)
     case tooManyFiles(Int)
 
-    var errorDescription: String? {
+    var errorDescription: String? { description }
+
+    var description: String {
         switch self {
-        case .unsupportedOutputExtension(let ext): return "unsupported output extension: \(ext)"
-        case .outputAliasesInput: return "output path aliases the input file"
+        case .unsupportedOutputExtension(let ext):
+            return "cannot write files ending in '.\(ext)'; use .xsf, .cif, .poscar, .xyz, .pwi, .struct or .d12"
+        case .outputAliasesInput: return "the output is the input file itself"
         case .noAtoms: return "input file contains no atoms"
         case .loadFailed(let path): return "failed to load \(path)"
         case .writeFailed(let path): return "failed to write \(path)"
@@ -63,6 +65,7 @@ enum Converter {
         let loaded = try Parser.load(url, as: forcedFormat, frameIndex: frameIndex)
         let scene = Scene(loaded: loaded)
         guard !scene.atoms.isEmpty else { throw ConverterError.noAtoms }
+        for message in scene.messages { Console.error("\(url.lastPathComponent): \(message)") }
 
         guard let format = outputFormat(forExtension: outputURL.pathExtension) else {
             throw ConverterError.unsupportedOutputExtension(outputURL.pathExtension)
@@ -82,7 +85,7 @@ enum Converter {
             try text.write(to: tmp, atomically: true, encoding: .utf8)
             let fm = FileManager.default
             if fm.fileExists(atPath: outputURL.path) {
-                try fm.replaceItemAt(outputURL, withItemAt: tmp)
+                _ = try fm.replaceItemAt(outputURL, withItemAt: tmp)
             } else {
                 try fm.moveItem(at: tmp, to: outputURL)
             }
@@ -134,7 +137,7 @@ enum Converter {
                 count += 1
             } catch is ParseError {
                 continue   // skip unparseable files (e.g. garbage input)
-            } catch let e as StructureWriteError {
+            } catch is StructureWriteError {
                 continue   // skip files inexpressible in the target format (e.g. molecule -> CIF)
             } catch let e as ConverterError {
                 switch e {

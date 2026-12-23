@@ -65,6 +65,7 @@ extension Scene {
         self.atoms = loaded.atoms
         self.bonds = loaded.bonds
         self.bondProblem = loaded.bondProblem
+        self.notices = loaded.notices
         self.cell = loaded.cell
         self.title = loaded.title
         self.displayMode = displayMode

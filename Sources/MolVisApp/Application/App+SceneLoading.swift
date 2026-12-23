@@ -206,6 +206,7 @@ extension App {
             try applyElectronicStructureFlags(scene: &document.scene, flags: options.electronicFlags,
                                               kPathSampling: document.kPathSampling)
         }
+        for message in document.scene.messages { Console.error("\(url.lastPathComponent): \(message)") }
         return document
     }
 

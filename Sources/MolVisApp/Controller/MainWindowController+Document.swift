@@ -108,6 +108,7 @@ extension MainWindowController {
         coordinationGeometryDidChange()
         refreshAtomTable()
         // The readout stays hidden until the user selects an atom.
+        showSceneMessages()
         setNeedsRender()
         documentDidChange()
     }

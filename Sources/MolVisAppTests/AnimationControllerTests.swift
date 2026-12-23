@@ -271,19 +271,25 @@ final class AnimationControllerTests: XCTestCase {
         XCTAssertEqual(after, original, "export must not overwrite the loaded source")
     }
 
-    /// Opens a CRYSTAL fixture that lists only the asymmetric unit. The parser completes files with
-    /// a numeric space group from 1 to 230; space group 0 and unknown symbols stay incomplete.
+    /// Opens a file with only the asymmetric unit: its space group has two origins, and it does not
+    /// say which one it uses.
     private func openAsymmetricUnitFile(in controller: MainWindowController) throws {
-        let folder = URL(fileURLWithPath: #file).deletingLastPathComponent().appendingPathComponent("Fixtures")
-        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
-        for name in names.sorted() where name.hasPrefix("crystal_") && name.hasSuffix(".r1") {
-            let url = folder.appendingPathComponent(name)
-            let loaded = try Parser.load(url)
-            guard loaded.symmetryInputCompleteness != .complete else { continue }
-            controller.loadFile(Scene(loaded: loaded), from: url, format: nil, frameIndex: 0)
-            return
-        }
-        XCTFail("no fixture with only the asymmetric unit found")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("asymmetric-\(UUID().uuidString).cif")
+        try """
+        data_diamond
+        _cell_length_a 3.567
+        _cell_length_b 3.567
+        _cell_length_c 3.567
+        _symmetry_space_group_name_H-M 'F d -3 m'
+        loop_
+        _atom_site_label
+        _atom_site_fract_x
+        _atom_site_fract_y
+        _atom_site_fract_z
+        C1 0.125 0.125 0.125
+        """.write(to: url, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: url) }
+        controller.loadFile(Scene(loaded: try Parser.load(url)), from: url, format: nil, frameIndex: 0)
     }
 
     // MARK: - Per-frame metadata gates + orbital/iso selection must track the

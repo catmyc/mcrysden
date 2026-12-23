@@ -103,6 +103,8 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
                 bzEditCache = BZEditCache()
             }
             invalidateRouteLabelMeasurementCache()
+            // A supercell or another bond factor may bring too many bonds.
+            if scene.bondProblem != oldValue.bondProblem { showSceneMessages() }
         }
     }
 

@@ -47,14 +47,12 @@ typedef struct {
     int        periodic_dim; // 0..3
     char       title[256];
     MolEnvGrid *grid;        // first DATAGRID block, or NULL
-    int        symmetry_completeness; // 0 = complete, 1 = asymmetric unit, 2 = unknown
 } MolEnvScene;
 
 MolEnvScene* parse_xsf   (const char *path);
 MolEnvScene* parse_xyz   (const char *path);
 MolEnvScene* parse_pdb   (const char *path);
 MolEnvScene* parse_pwi   (const char *path);
-MolEnvScene* parse_cif   (const char *path);
 MolEnvScene* parse_poscar(const char *path);
 
 /// Where one frame of an animated file starts, with all that the lines before it

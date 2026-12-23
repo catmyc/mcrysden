@@ -197,8 +197,9 @@ enum SurfaceCellBuilder {
         do { (t1Frac, t2Frac) = try kernelBasis(h: h0, k: k0, l: l0) }
         catch let error as SurfaceCellBuilderError { return .failure(error) }
         catch { return .failure(.degenerateSurfaceVector) }
-        let surfA = Double(t1Frac.0) * cellA + Double(t1Frac.1) * cellB + Double(t1Frac.2) * cellC
-        let surfB = Double(t2Frac.0) * cellA + Double(t2Frac.1) * cellB + Double(t2Frac.2) * cellC
+        let (surfA, surfB) = shortestBasis(
+            Double(t1Frac.0) * cellA + Double(t1Frac.1) * cellB + Double(t1Frac.2) * cellC,
+            Double(t2Frac.0) * cellA + Double(t2Frac.1) * cellB + Double(t2Frac.2) * cellC)
         let surfALen = simd_length(surfA)
         let surfBLen = simd_length(surfB)
         guard surfALen > 1e-12, surfBLen > 1e-12 else {
@@ -458,6 +459,21 @@ extension Scene {
             return .failure(error)
         }
     }
+}
+
+/// The two shortest vectors of the plane lattice that two others span (Gauss), with an angle of
+/// 90 degrees or more between them: indices like (3 2 2) would otherwise give a long, thin cell.
+private func shortestBasis(_ first: SIMD3<Double>, _ second: SIMD3<Double>) -> (SIMD3<Double>, SIMD3<Double>) {
+    var (a, b) = (first, second)
+    // Turning the pair by (b, -a) keeps the side on which the surface normal lies.
+    // Each pass shortens a vector; the limit only guards against rounding.
+    for _ in 0..<200 {
+        if simd_length_squared(b) < simd_length_squared(a) { (a, b) = (b, -a) }
+        let steps = simd_dot(a, b) / simd_length_squared(a)
+        guard abs(steps) > 0.5 + 1e-9, steps.isFinite else { break }
+        b -= steps.rounded() * a
+    }
+    return simd_dot(a, b) > 1e-9 * simd_length_squared(a) ? (b, -a) : (a, b)
 }
 
 // MARK: - Integer-lattice algebra helpers

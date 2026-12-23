@@ -8,7 +8,6 @@ extension Parser {
     static func copyOut(_ s: MolEnvScene) -> LoadedScene {
         var s = s
         var out = LoadedScene()
-        out.symmetryInputCompleteness = SymmetryInputCompleteness.fromC(s.symmetry_completeness)
         out.isCrystal = s.is_crystal != 0
         out.periodicDim = Int(s.periodic_dim)
         out.title = withUnsafePointer(to: &s.title) { ptr in

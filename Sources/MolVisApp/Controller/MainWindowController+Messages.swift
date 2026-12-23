@@ -19,6 +19,17 @@ extension MainWindowController {
         alert.beginSheetModal(for: window)
     }
 
+    /// Says what is missing in the view: atoms that the file leaves out, or the bonds.
+    func showSceneMessages() {
+        show(scene.notices.joined(separator: " "), on: .file)
+        show(scene.bondProblem ?? "", on: .bonds)
+    }
+
+    private func show(_ text: String, on subject: Notice.Subject) {
+        guard !text.isEmpty else { return shell.model.dismissNotice(on: subject) }
+        shell.model.show(Notice(subject: subject, symbol: "exclamationmark.triangle.fill", text: text))
+    }
+
     /// Copies the values of all selected atoms, also of those the panel leaves out.
     func copySelection() {
         let readout = SelectionReadout(scene, analysis: state.coordinationEnabled ? coordinationAnalysis : nil,

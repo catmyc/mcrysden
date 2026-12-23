@@ -128,7 +128,8 @@ internal func readText(_ url: URL, of frame: MolEnvFrame) throws -> String {
 /// A stray byte in a comment must not keep the numbers from being read, so invalid
 /// UTF-8 is replaced. The parsers split lines at "\n": other line ends become that.
 private func decodeText(_ data: Data) -> String {
-    let text = String(decoding: data, as: UTF8.self)
+    let byteOrderMark = Data([0xEF, 0xBB, 0xBF])
+    let text = String(decoding: data.starts(with: byteOrderMark) ? data.dropFirst(3) : data, as: UTF8.self)
     let carriageReturn: Int32 = 13
     let hasReturns = data.withUnsafeBytes { bytes in
         bytes.count > 0 && memchr(bytes.baseAddress, carriageReturn, bytes.count) != nil
@@ -137,37 +138,20 @@ private func decodeText(_ data: Data) -> String {
     return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
 }
 
-/// Whether the loaded atom list is sufficient for a truthful space-group
-/// analysis. The C parser records per-file completeness (complete, asymmetric
-/// unit, or unknown) in `MolEnvScene.symmetry_completeness`; CIF files may
-/// report any of the three. CRYSCAL files commonly contain only an asymmetric
-/// unit; numeric and unambiguous symbolic cubic CRYSTAL groups are expanded
-/// during loading, while the remaining CRYSCAL scopes stay incomplete.
+/// Whether the atom list holds the whole cell, which the search for the space group needs. CIF and
+/// CRYSTAL files may list only the asymmetric unit.
 enum SymmetryInputCompleteness: Equatable {
     case complete
+    /// The other atoms could not be made; `LoadedScene.notices` says why.
     case asymmetricUnit
+    /// The file does not say.
     case unknown
 
     var symmetryUnavailableReason: String {
         switch self {
-        case .complete:
-            return ""
-        case .asymmetricUnit:
-            return "symmetry unavailable: the file contains an asymmetric unit; operation expansion is deferred"
-        case .unknown:
-            return "symmetry unavailable: the file's symmetry-input completeness is unknown"
-        }
-    }
-
-    /// Map the C `symmetry_completeness` field (0 = complete, 1 = asymmetric
-    /// unit, 2 = unknown) to the Swift enum, defaulting unexpected values to
-    /// `.unknown` so completeness is never falsely claimed.
-    static func fromC(_ raw: Int32) -> SymmetryInputCompleteness {
-        switch raw {
-        case 0: return .complete
-        case 1: return .asymmetricUnit
-        case 2: return .unknown
-        default: return .unknown
+        case .complete: return ""
+        case .asymmetricUnit: return "the file lists only the atoms of the asymmetric unit"
+        case .unknown: return "the file does not say whether it lists all atoms of the cell"
         }
     }
 }
@@ -256,7 +240,7 @@ enum Parser {
         case .pwi:
             return try readWithC(url, parse_pwi)
         case .cif:
-            return try readWithC(url, parse_cif)
+            return try loadCIF(url)
         case .poscar:
             return try readWithC(url, parse_poscar)
         case .bands:
@@ -268,7 +252,7 @@ enum Parser {
         case .struct_:
             return try loadWIEN2kStruct(url)
         case .crystal:
-            return try loadCRYSCALr1(url)
+            return try loadCRYSTAL(url)
         case .fhi:
             return try loadFHIaims(url)
         case .gzmat:
@@ -372,6 +356,11 @@ enum Parser {
         }
         return .parse(path: url.path, line: line, reason: reason.trimmingCharacters(in: .whitespaces))
     }
+}
+
+extension Parser {
+    /// One bohr in Å.
+    static let b2a: Float = 0.52917721067
 }
 
 // Element-symbol helper used by the cube + WIEN2k readers. Delegates to the

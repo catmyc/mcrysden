@@ -458,6 +458,11 @@ struct Scene: Codable {
     /// Why the structure is shown without bonds, as a sentence for the user; nil
     /// when the bond search was complete.
     var bondProblem: String?
+    /// What the user should know about parts of the file that are missing or not shown,
+    /// as sentences.
+    var notices: [String] = []
+    /// Everything that is missing in the view, as sentences for the user.
+    var messages: [String] { bondProblem.map { notices + [$0] } ?? notices }
     var currentFrame: Int = 0      // AXSF animation frame index (GUI only)
     var camera: Camera = Camera()
 
@@ -594,6 +599,7 @@ struct Scene: Codable {
         bondRadius = try c.decodeIfPresent(Float.self, forKey: .bondRadius) ?? 0.10
         bondFactor = try c.decodeIfPresent(Float.self, forKey: .bondFactor) ?? Scene.defaultBondFactor
         bondProblem = try c.decodeIfPresent(String.self, forKey: .bondProblem)
+        notices = try c.decodeIfPresent([String].self, forKey: .notices) ?? []
         currentFrame = try c.decodeIfPresent(Int.self, forKey: .currentFrame) ?? 0
         camera = try c.decodeIfPresent(Camera.self, forKey: .camera) ?? Camera()
         showIsoSurface = try c.decodeIfPresent(Bool.self, forKey: .showIsoSurface) ?? true

@@ -1,6 +1,7 @@
 #include "molenv_spglib.h"
 
 #include "niggli.h"
+#include "spg_database.h"
 #include "spglib.h"
 
 #include <math.h>
@@ -13,11 +14,6 @@
 #define MOLENV_SPGLIB_MAX_ATOMS 4096
 #define MOLENV_SPGLIB_MAX_STANDARD_ATOMS 400000
 #define MOLENV_SPGLIB_MAX_OPERATIONS 4096
-#define MOLENV_SPGLIB_FIRST_CUBIC_SPACEGROUP 195
-#define MOLENV_SPGLIB_LAST_CUBIC_SPACEGROUP 230
-#define MOLENV_SPGLIB_LAST_SPACEGROUP 230
-#define MOLENV_SPGLIB_LAST_HALL_NUMBER 530
-#define MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY 64
 /* Spglib's symprec is a Cartesian distance in Angstroms. Keep synchronous
    analysis inside a practical range and never retry with a changed value. */
 #define MOLENV_SPGLIB_MIN_SYMPREC 1e-8
@@ -534,286 +530,29 @@ MolEnvSpglibStatus molenv_spglib_analyze(const double lattice_rows[9],
     return MOLENV_SPGLIB_OK;
 }
 
-/* CRYSCAL commonly writes short Hermann–Mauguin symbols with spaces and
-   omits punctuation such as the minus sign in `F M 3 M` for Fm-3m. Only the
-   punctuation that is conventional in these symbols is ignored; every other
-   non-ASCII character is rejected. The database comparison below decides
-   whether the resulting alias is unique, rather than inferring a group from
-   its letter/digit pattern. */
-static int normalize_international_symbol(const char *source,
-                                          char destination[MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY]) {
-    size_t output_length = 0;
-    size_t i;
-    int has_symbol_character = 0;
-
-    if (source == NULL) return 0;
-    for (i = 0; source[i] != '\0'; i++) {
-        unsigned char character = (unsigned char)source[i];
-        if (character == ' ' || character == '\t' || character == '\r' ||
-            character == '\n' || character == '\f' || character == '\v' ||
-            character == '-' || character == '_' || character == '/') {
-            continue;
-        }
-        if (character >= 'a' && character <= 'z') {
-            character = (unsigned char)(character - ('a' - 'A'));
-        } else if (!((character >= 'A' && character <= 'Z') ||
-                     (character >= '0' && character <= '9'))) {
-            return 0;
-        }
-        if (output_length + 1 >= MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY) {
-            return 0;
-        }
-        destination[output_length++] = (char)character;
-        has_symbol_character = 1;
-    }
-    if (!has_symbol_character) return 0;
-    destination[output_length] = '\0';
+int32_t molenv_spglib_setting(int32_t hall_number, MolEnvSpglibSetting *out) {
+    /* A number outside the table gives a type whose number is 0. */
+    SpacegroupType type = spgdb_get_spacegroup_type((int)hall_number);
+    memset(out, 0, sizeof *out);
+    if (type.number < 1) return 0;
+    out->number = (int32_t)type.number;
+    (void)snprintf(out->symbols, sizeof out->symbols, "%s", type.international);
+    (void)snprintf(out->full_symbol, sizeof out->full_symbol, "%s", type.international_full);
+    (void)snprintf(out->hall_symbol, sizeof out->hall_symbol, "%s", type.hall_symbol);
+    (void)snprintf(out->choice, sizeof out->choice, "%s", type.choice);
     return 1;
 }
 
-static int normalized_symbol_matches(const char *normalized_input,
-                                     const char *candidate) {
-    char normalized_candidate[MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY];
-    return normalize_international_symbol(candidate, normalized_candidate) &&
-           strcmp(normalized_input, normalized_candidate) == 0;
-}
-
-MolEnvSpglibStatus molenv_spglib_operations_with_symbol(
-    int32_t spacegroup_number, const char *symbol, int32_t rotations[],
-    double translations[], int32_t max_operations, int32_t *out_operations);
-
-MolEnvSpglibStatus molenv_spglib_spacegroup_number(const char *symbol,
-                                                   int32_t *out_spacegroup_number) {
-    char normalized_symbol[MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY];
-    int matched_spacegroup = 0;
-    int ambiguous = 0;
-    int hall;
-
-    molenv_spglib_error[0] = '\0';
-    if (out_spacegroup_number == NULL) {
-        set_error("missing space-group output number");
-        return MOLENV_SPGLIB_INVALID_ARGUMENT;
+int32_t molenv_spglib_setting_operations(int32_t hall_number, int32_t rotations[],
+                                         double translations[]) {
+    int rotation[192][3][3];
+    double translation[192][3];
+    int count = spg_get_symmetry_from_database(rotation, translation, (int)hall_number);
+    for (int i = 0; i < count; i++) {
+        for (int j = 0; j < 9; j++) rotations[i * 9 + j] = rotation[i][j / 3][j % 3];
+        for (int j = 0; j < 3; j++) translations[i * 3 + j] = translation[i][j];
     }
-    *out_spacegroup_number = 0;
-    /* Unknown or malformed symbols intentionally resolve to zero without an
-       error: the CRYSCAL caller must leave such input symmetry-incomplete. */
-    if (!normalize_international_symbol(symbol, normalized_symbol)) {
-        return MOLENV_SPGLIB_OK;
-    }
-
-    /* Search every Hall setting and every international-symbol spelling in the
-       vendored database across all 230 space groups. Multiple settings for
-       one group are harmless; an alias that reaches different international
-       numbers is not accepted. */
-    for (hall = 1; hall <= MOLENV_SPGLIB_LAST_HALL_NUMBER; hall++) {
-        SpglibSpacegroupType type = spg_get_spacegroup_type(hall);
-        const char *candidates[3] = {
-            type.international_short,
-            type.international,
-            type.international_full
-        };
-        int candidate_index;
-        if (type.number <= 0) continue;
-        for (candidate_index = 0; candidate_index < 3; candidate_index++) {
-            if (!normalized_symbol_matches(normalized_symbol, candidates[candidate_index])) {
-                continue;
-            }
-            if (matched_spacegroup == 0) {
-                matched_spacegroup = type.number;
-            } else if (matched_spacegroup != type.number) {
-                ambiguous = 1;
-            }
-        }
-    }
-    if (!ambiguous && matched_spacegroup >= 1 &&
-        matched_spacegroup <= MOLENV_SPGLIB_LAST_SPACEGROUP) {
-        *out_spacegroup_number = (int32_t)matched_spacegroup;
-    }
-    return MOLENV_SPGLIB_OK;
-}
-
-/* Infer the lattice system from a space group number using the standard
-   International Tables ranges. */
-static int lattice_system_rhombohedral(int spacegroup_number) {
-    switch (spacegroup_number) {
-        case 146: case 148: case 155: case 160:
-        case 161: case 166: case 167:
-            return 1;
-        default:
-            return 0;
-    }
-}
-
-static int lattice_system_monoclinic(int spacegroup_number) {
-    return spacegroup_number >= 3 && spacegroup_number <= 15;
-}
-
-/* Select a Hall setting compatible with parser lattice conventions.
-   Rhombohedral R groups use the hexagonal H choice, monoclinic groups
-   (3–15) use the unique-b choice, and others use the canonical lowest Hall
-   number. When `symbol` is non-NULL, the selected Hall setting's own
-   normalized symbol must match it; otherwise the choice fails safely. */
-int32_t molenv_spglib_select_hall_number(int32_t spacegroup_number,
-                                         const char *symbol) {
-    char normalized_symbol[MOLENV_SPGLIB_NORMALIZED_SYMBOL_CAPACITY];
-    int want_h = 0;
-    int want_unique_b = 0;
-    int first_hall = 0;
-    int best_hall = 0;
-    int hall;
-
-    molenv_spglib_error[0] = '\0';
-    if (spacegroup_number < 1 || spacegroup_number > MOLENV_SPGLIB_LAST_SPACEGROUP) {
-        set_error("space-group number out of range");
-        return 0;
-    }
-
-    want_h = lattice_system_rhombohedral(spacegroup_number);
-    want_unique_b = lattice_system_monoclinic(spacegroup_number);
-
-    /* If a symbol was supplied, the selected Hall setting must match it. */
-    int have_symbol = 0;
-    if (symbol != NULL) {
-        have_symbol = normalize_international_symbol(symbol, normalized_symbol);
-    }
-
-    for (hall = 1; hall <= MOLENV_SPGLIB_LAST_HALL_NUMBER; hall++) {
-        SpglibSpacegroupType type = spg_get_spacegroup_type(hall);
-        if (type.number != spacegroup_number) continue;
-
-        if (first_hall == 0) first_hall = hall;
-
-        /* Enforce symbol compatibility when a symbol was given. */
-        if (have_symbol) {
-            const char *candidates[3] = {
-                type.international_short,
-                type.international,
-                type.international_full
-            };
-            int matches = 0;
-            for (int c = 0; c < 3; c++) {
-                if (normalized_symbol_matches(normalized_symbol, candidates[c])) {
-                    matches = 1;
-                    break;
-                }
-            }
-            if (!matches) continue;
-        }
-
-        /* Rhombohedral R groups: require the hexagonal H choice. */
-        if (want_h) {
-            if (type.choice[0] == 'H') {
-                best_hall = hall;
-                break;
-            }
-            continue;
-        }
-
-        /* Monoclinic: every choice beginning with 'b' uses the parser's
-           unique-b convention. Suffixes select cell/origin variants while
-           preserving that unique axis; prefer the first compatible one. */
-        if (want_unique_b) {
-            if (type.choice[0] == 'b') {
-                best_hall = hall;
-                break;
-            }
-            continue;
-        }
-
-        /* Others: canonical lowest Hall number wins. */
-        best_hall = hall;
-        break;
-    }
-
-    if (best_hall == 0) {
-        if (want_h) {
-            set_error("space group has no hexagonal Hall setting compatible with CRYSCAL");
-        } else if (want_unique_b) {
-            set_error("space group has no unique-b Hall setting compatible with CRYSCAL");
-        } else if (first_hall == 0) {
-            set_error("space group is absent from the spglib database");
-        } else {
-            set_error("space group has no Hall setting compatible with CRYSCAL");
-        }
-        return 0;
-    }
-    return (int32_t)best_hall;
-}
-
-MolEnvSpglibStatus molenv_spglib_operations(int32_t spacegroup_number,
-                                            int32_t rotations[],
-                                            double translations[],
-                                            int32_t max_operations,
-                                            int32_t *out_operations) {
-    return molenv_spglib_operations_with_symbol(spacegroup_number, NULL, rotations,
-                                                translations, max_operations,
-                                                out_operations);
-}
-
-/* Core operation lookup with optional symbol-selected Hall setting.
-   When `symbol` is non-NULL, the Hall setting must match the symbol
-   (via molenv_spglib_select_hall_number); otherwise the plain
-   convention-based Hall selection is used. */
-MolEnvSpglibStatus molenv_spglib_operations_with_symbol(int32_t spacegroup_number,
-                                                       const char *symbol,
-                                                       int32_t rotations[],
-                                                       double translations[],
-                                                       int32_t max_operations,
-                                                       int32_t *out_operations) {
-    int hall_number;
-    int database_rotations[192][3][3];
-    double database_translations[192][3];
-    int operation_count;
-    int i;
-    int j;
-
-    molenv_spglib_error[0] = '\0';
-    if (out_operations == NULL) {
-        set_error("missing operation output count");
-        return MOLENV_SPGLIB_INVALID_ARGUMENT;
-    }
-    *out_operations = 0;
-    if (spacegroup_number < 1 || spacegroup_number > MOLENV_SPGLIB_LAST_SPACEGROUP) {
-        set_error("operation lookup requires space-group number 1 through 230");
-        return MOLENV_SPGLIB_INVALID_ARGUMENT;
-    }
-    if (max_operations <= 0 || max_operations > 192 || rotations == NULL ||
-        translations == NULL) {
-        set_error("invalid operation output buffers");
-        return MOLENV_SPGLIB_INVALID_ARGUMENT;
-    }
-
-    hall_number = (int)molenv_spglib_select_hall_number(spacegroup_number, symbol);
-    if (hall_number == 0) {
-        /* Error message already set by molenv_spglib_select_hall_number. */
-        return MOLENV_SPGLIB_SEARCH_FAILED;
-    }
-
-    operation_count = spg_get_symmetry_from_database(database_rotations,
-                                                       database_translations,
-                                                       hall_number);
-    if (operation_count <= 0 || operation_count > 192) {
-        set_error("spglib returned an invalid operation count");
-        return MOLENV_SPGLIB_SEARCH_FAILED;
-    }
-    if (operation_count > max_operations) {
-        set_error("operation output capacity is too small");
-        return MOLENV_SPGLIB_INVALID_ARGUMENT;
-    }
-    for (i = 0; i < operation_count; i++) {
-        for (j = 0; j < 9; j++) {
-            rotations[i * 9 + j] = (int32_t)database_rotations[i][j / 3][j % 3];
-        }
-        for (j = 0; j < 3; j++) {
-            if (!isfinite(database_translations[i][j])) {
-                set_error("spglib returned a non-finite operation translation");
-                return MOLENV_SPGLIB_SEARCH_FAILED;
-            }
-            translations[i * 3 + j] = database_translations[i][j];
-        }
-    }
-    *out_operations = (int32_t)operation_count;
-    return MOLENV_SPGLIB_OK;
+    return (int32_t)count;
 }
 
 MolEnvSpglibStatus molenv_spglib_niggli_reduce(double lattice_rows[9],
