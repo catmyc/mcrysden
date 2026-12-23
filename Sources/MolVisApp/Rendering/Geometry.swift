@@ -1,6 +1,5 @@
 import simd
 
-struct Vertex { var position: SIMD3<Float>; var normal: SIMD3<Float> }
 struct Mesh { let positions: [SIMD3<Float>]; let normals: [SIMD3<Float>]; let indices: [UInt16] }
 
 enum Geometry {
@@ -113,8 +112,7 @@ enum Geometry {
         return Mesh(positions: positions, normals: normals, indices: indices)
     }
 
-    /// Two vertices spanning +Y — basis for bond cylinders and line segments.
-    static func unitLine() -> [SIMD3<Float>] { [SIMD3(0,0,0), SIMD3(0,1,0)] }
+
 
     // MARK: - Polyhedral cells (Voronoi-like half-space intersection)
 
