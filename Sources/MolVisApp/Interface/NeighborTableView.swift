@@ -23,7 +23,7 @@ final class NeighborTableView: DataTableView {
     private var sources: [Int] = []
     private var filter = NeighborFilter("")
 
-    var recordCount: Int { neighbors.count }
+    override var recordCount: Int { neighbors.count }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -40,7 +40,7 @@ final class NeighborTableView: DataTableView {
         sources = zip(analysis.offsets, analysis.offsets.dropFirst()).enumerated().flatMap { atom, range in
             repeatElement(atom, count: max(0, range.1 - range.0))
         }
-        updateRows()
+        reloadRecords()
     }
 
     override var columns: [DataColumn] {
@@ -101,9 +101,10 @@ final class NeighborTableView: DataTableView {
         """
     }
 
-    override func matchingRecords() -> [Int] {
+    override func makeFilter() -> ((Int) -> Bool)? {
         filter = NeighborFilter(searchField.stringValue)
-        return neighbors.indices.filter { record in
+        guard !filter.isEmpty else { return nil }
+        return { [filter, atoms, neighbors, sources] record in
             guard let target = atoms.element(at: neighbors[record].atomIndex) else { return false }
             return filter.matches(source: sources[record], target: target, distance: neighbors[record].distance)
         }
@@ -144,6 +145,8 @@ struct NeighborFilter {
         }
         return true
     }
+
+    var isEmpty: Bool { unreadableTerm == nil && sourceIndex == nil && names.isEmpty && distanceTests.isEmpty }
 
     func matches(source: Int, target: Atom, distance: Float) -> Bool {
         guard unreadableTerm == nil, sourceIndex == nil || sourceIndex == source else { return false }

@@ -56,7 +56,7 @@ final class AtomTableView: DataTableView {
         self.selectedAtoms = validSelection(selectedAtoms)
         lastRejectionReason = nil
         updateColumnVisibility()
-        updateRows()
+        reloadRecords()
     }
 
     func updateCoordinationNumbers(_ numbers: [Int]?) {
@@ -64,7 +64,7 @@ final class AtomTableView: DataTableView {
         guard usable != coordinationNumbers else { return }
         coordinationNumbers = usable
         updateColumnVisibility()
-        updateRows()
+        reloadRecords()
     }
 
     /// Select atoms without calling `onSelectionChange`.
@@ -97,6 +97,8 @@ final class AtomTableView: DataTableView {
     }
 
     // MARK: Columns
+
+    override var recordCount: Int { atoms.count }
 
     override var columns: [DataColumn] {
         let cartesian = zip(Self.cartesianColumns, ["x", "y", "z"]).map { id, axis in
@@ -158,10 +160,10 @@ final class AtomTableView: DataTableView {
         """
     }
 
-    override func matchingRecords() -> [Int] {
+    override func makeFilter() -> ((Int) -> Bool)? {
         filter = AtomFilter(searchField.stringValue)
-        guard !filter.isEmpty else { return Array(atoms.indices) }
-        return atoms.indices.filter { index in
+        guard !filter.isEmpty else { return nil }
+        return { [filter, atoms, fractional, coordinationNumbers] index in
             filter.matches(AtomFilter.Subject(atom: atoms[index], fractional: fractional.element(at: index),
                                               coordination: coordinationNumbers?[index]))
         }

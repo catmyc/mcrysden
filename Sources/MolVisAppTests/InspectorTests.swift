@@ -69,6 +69,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(InspectorTab.reciprocal.sections(for: crystal), [.brillouinZone, .kPath])
         XCTAssertEqual(InspectorTab.reciprocal.sections(for: molecule), [])
         XCTAssertEqual(InspectorTab.volume.sections(for: volume), [.isosurface, .region, .molecularSurface])
+        XCTAssertEqual(volume.isoLevel, volume.isoRange.upperBound / 10, accuracy: 1e-4, "an orbital opens on a visible surface")
         XCTAssertEqual(InspectorTab.analysis.sections(for: bands), [.electronic])
         XCTAssertEqual(InspectorTab.display.sections(for: bands), [])
         XCTAssertEqual(InspectorTab.analysis.sections(for: animation).first, .animation)

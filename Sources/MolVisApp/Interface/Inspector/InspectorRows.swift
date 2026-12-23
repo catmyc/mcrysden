@@ -179,7 +179,7 @@ struct TripleNumberRow: View {
     var body: some View {
         let bindings = values()
         VStack(alignment: .leading, spacing: 4) {
-            if !label.isEmpty { Text(label) }
+            Text(label)
             HStack(spacing: 8) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     HStack(spacing: 3) {

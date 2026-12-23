@@ -15,13 +15,16 @@ struct DataColumn {
 /// and polyhedron tables each fill it with their own records.
 ///
 /// Cells are text that is made when a row is drawn, so the number of records
-/// matters only for filtering and sorting. `rows` holds the result of both.
+/// matters only for sorting and filtering. `rows` holds the result of both.
 class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     let searchField = NSSearchField()
     let tableView = NSTableView()
     let statusField = NSTextField(wrappingLabelWithString: "")
     /// The record behind each displayed row.
     private(set) var rows: [Int] = []
+    /// All records in the chosen order. It is kept, because sorting takes longer
+    /// than filtering and typing in the search field does not change it.
+    private var sortedRecords: [Int] = []
     /// True while the table itself changes the selection, which is not reported.
     private var isUpdating = false
 
@@ -41,8 +44,9 @@ class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// Shown in the empty search field, and in full when the pointer rests on it.
     var searchHint: String { "" }
     var searchHelp: String { "" }
-    /// The records that match the search text, in their own order.
-    func matchingRecords() -> [Int] { [] }
+    var recordCount: Int { 0 }
+    /// Reads the search text. The result tells which records match; nil means all.
+    func makeFilter() -> ((Int) -> Bool)? { nil }
     func text(of record: Int, in column: NSUserInterfaceItemIdentifier) -> String? { nil }
     /// The number to sort by, or nil for a record without one, which goes last.
     func sortValue(of record: Int, in column: NSUserInterfaceItemIdentifier) -> Double? { nil }
@@ -56,9 +60,14 @@ class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     // MARK: Rows
 
-    /// Filter and sort again.
-    func updateRows() {
-        rows = sorted(matchingRecords())
+    /// The records changed: sort and filter them again.
+    func reloadRecords() {
+        sortedRecords = sortRecords()
+        filterRows()
+    }
+
+    private func filterRows() {
+        rows = makeFilter().map { matches in sortedRecords.filter(matches) } ?? sortedRecords
         isUpdating = true
         tableView.reloadData()
         isUpdating = false
@@ -75,13 +84,15 @@ class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         isUpdating = false
     }
 
-    private func sorted(_ records: [Int]) -> [Int] {
-        guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else { return records }
+    private func sortRecords() -> [Int] {
+        guard let descriptor = tableView.sortDescriptors.first, let key = descriptor.key else {
+            return Array(0..<recordCount)
+        }
         let column = NSUserInterfaceItemIdentifier(key)
         let ascending = descriptor.ascending
         let last: Double = ascending ? .infinity : -.infinity
         // Each value is read once, because a sort compares it many times.
-        var keyed = records.map { (record: $0, value: sortValue(of: $0, in: column) ?? last) }
+        var keyed = (0..<recordCount).map { (record: $0, value: sortValue(of: $0, in: column) ?? last) }
         keyed.sort { a, b in
             if a.value == b.value { return a.record < b.record }
             return ascending ? a.value < b.value : a.value > b.value
@@ -103,7 +114,7 @@ class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-        updateRows()
+        reloadRecords()
     }
 
     func tableView(_ tableView: NSTableView, shouldEdit tableColumn: NSTableColumn?, row: Int) -> Bool {
@@ -121,7 +132,7 @@ class DataTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         if !isUpdating { selectionDidChange() }
     }
 
-    @objc func searchChanged(_ sender: NSSearchField) { updateRows() }
+    @objc func searchChanged(_ sender: NSSearchField) { filterRows() }
 
     private func setUp() {
         searchField.target = self

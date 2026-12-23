@@ -17,8 +17,10 @@ final class PolyhedronTableView: DataTableView {
     func update(atoms: [Atom], metrics: [PolyhedronMetrics]?) {
         self.atoms = atoms
         self.metrics = metrics.flatMap { $0.count == atoms.count ? $0 : nil } ?? []
-        updateRows()
+        reloadRecords()
     }
+
+    override var recordCount: Int { metrics.count }
 
     override var columns: [DataColumn] {
         [
@@ -62,9 +64,10 @@ final class PolyhedronTableView: DataTableView {
 
     override var searchHint: String { "Element or label" }
 
-    override func matchingRecords() -> [Int] {
+    override func makeFilter() -> ((Int) -> Bool)? {
         let terms = searchField.stringValue.lowercased().split(whereSeparator: { $0.isWhitespace }).map { String($0) }
-        return metrics.indices.filter { atom in terms.allSatisfy { atoms[atom].symbolContains($0) } }
+        guard !terms.isEmpty else { return nil }
+        return { [atoms] atom in terms.allSatisfy { atoms[atom].symbolContains($0) } }
     }
 
     override var statusText: String {
