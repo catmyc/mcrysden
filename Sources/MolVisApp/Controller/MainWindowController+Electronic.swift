@@ -6,45 +6,43 @@ import UniformTypeIdentifiers
 
 /// Band, DOS and band-surface graph wiring and export.
 extension MainWindowController {
-    /// Push the sidebar's electronic-structure interaction state into the grapher
-    /// views and recompute the cursor/gap readouts. Called from syncFromState so any
-    /// sidebar change (energy window, Fermi shift) redraws the graphs immediately.
-    func updateElectronicStructureGraphs() {
-        let window: ClosedRange<Float>?
+    /// Pushes the energy window and the Fermi shift into the graphs. Runs on every sync, so it leaves
+    /// a graph alone that already shows them.
+    func applyGraphSettings() {
+        var range: ClosedRange<Float>?
         if state.energyWindowEnabled {
-            window = min(state.energyWindowMin, state.energyWindowMax)...max(state.energyWindowMin, state.energyWindowMax)
-        } else {
-            window = nil
+            let low = min(state.energyWindowMin, state.energyWindowMax)
+            range = low...max(state.energyWindowMin, state.energyWindowMax)
         }
-        bandGrapher.energyWindow = window
-        bandGrapher.fermiShift = state.fermiShift
-        dosGrapher.energyWindow = window
-        dosGrapher.fermiShift = state.fermiShift
+        if bandGrapher.energyWindow != range { bandGrapher.energyWindow = range }
+        if bandGrapher.fermiShift != state.fermiShift { bandGrapher.fermiShift = state.fermiShift }
+        if dosGrapher.energyWindow != range { dosGrapher.energyWindow = range }
+        if dosGrapher.fermiShift != state.fermiShift { dosGrapher.fermiShift = state.fermiShift }
+    }
 
-        // Band gap summary (only meaningful when band data is shown).
-        if let bs = scene.bandStructure, !bs.isMesh,
-           let gap = BandAnalysis.bandGap(bs) {
-            let kind = gap.isMetallic ? "metallic" : (gap.isDirect ? "direct" : "indirect")
-            state.bandGapSummary = String(format: "Eg = %.3f eV (%@)", gap.gap, kind as NSString)
-        } else if scene.bandStructure != nil {
-            state.bandGapSummary = "Eg: no gap data"
-        } else {
-            state.bandGapSummary = ""
-        }
+    /// Works out the band gap and the report. Call when the scene brings other band or DOS data.
+    func updateElectronicStructureGraphs() {
+        applyGraphSettings()
+        state.show(bandGapText(), in: \.bandGapSummary)
 
-        // Electronic-analysis report: when BOTH datasets are present use the combined
-        // linked report; otherwise prefer the actually-displayed DOS (viewport
-        // precedence — see updateContentVisibility), otherwise bands. No expected
-        // electron count is inferred because Scene/DOS metadata lacks it.
-        if let dos = scene.densityOfStates, let bs = scene.bandStructure {
-            state.electronicAnalysisReport = ElectronicAnalysisPresentation.linkedReport(band: bs, dos: dos)
+        // With both data sets the report links them. No electron count is expected, because
+        // neither file says how many there should be.
+        var report: ElectronicAnalysisReport?
+        if let dos = scene.densityOfStates, let bands = scene.bandStructure {
+            report = ElectronicAnalysisPresentation.linkedReport(band: bands, dos: dos)
         } else if let dos = scene.densityOfStates {
-            state.electronicAnalysisReport = ElectronicAnalysisPresentation.dosReport(dos)
-        } else if let bs = scene.bandStructure {
-            state.electronicAnalysisReport = ElectronicAnalysisPresentation.bandReport(bs)
-        } else {
-            state.electronicAnalysisReport = nil
+            report = ElectronicAnalysisPresentation.dosReport(dos)
+        } else if let bands = scene.bandStructure {
+            report = ElectronicAnalysisPresentation.bandReport(bands)
         }
+        state.show(report, in: \.electronicAnalysisReport)
+    }
+
+    private func bandGapText() -> String {
+        guard let bands = scene.bandStructure else { return "" }
+        guard !bands.isMesh, let gap = BandAnalysis.bandGap(bands) else { return "Eg: no gap data" }
+        let kind = gap.isMetallic ? "metallic" : (gap.isDirect ? "direct" : "indirect")
+        return String(format: "Eg = %.3f eV (%@)", gap.gap, kind as NSString)
     }
 
     /// Recompute the band-picker candidates for the displayed mesh and install
@@ -119,7 +117,7 @@ extension MainWindowController {
             state.setBandSurfaceEffectiveSelection(Set(rebuilt.sheets.map { $0.spin * 10_000 + $0.band }))
             updateContentVisibility()
         } catch {
-            print("[mcrysden] warning: band-surface rebuild failed: \(error)")
+            reportProblem(error, title: "The band surface could not be drawn")
         }
     }
 

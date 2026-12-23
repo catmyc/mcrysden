@@ -185,18 +185,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     var coordinationGeneration = 0
 
-    /// Powder XRD debounce + background compute. PowderXRD.analyze is
-    /// O(hklLimit³ · atoms · symmetryOps) and can block the main thread for
-    /// seconds on large cells, so it is debounced (~0.2 s) and computed on a
-    /// global queue; a generation token discards stale completions.
-    var xrdWorkItem: DispatchWorkItem?
-
-    var xrdDebounceCancellation: (() -> Void)?
-
-    var xrdGeneration = 0
-
-    var xrdCancellationToken: CoordinationCancellationToken?
-
     /// Derived first-shell polyhedron metrics (aligned to `scene.atoms`), computed
     /// on a background work item after the coordination result is installed.
     var polyhedronMetrics: [PolyhedronMetrics]? = nil
@@ -374,7 +362,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     deinit {
         cancelCoordinationRequest()
         cancelPolyhedronRequest()
-        cancelXRDRequest()
         // Cancellation-only teardown: do not mutate published UI state or the
         // installed result from deinit (no alive view/window to render into).
         cancelComparisonRequestOnly()
@@ -711,18 +698,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     /// edits leave the counter untouched, so editing a selected node keeps its
     /// highlight. Initialized in init/syncFromState from the current state.
     var lastRouteGeneration = -1
-
-    /// Last-computed region integration inputs, used to guard against redundant
-    /// recomputation when the sidebar fires onChange for unrelated reasons.
-    var lastRegionShape: RegionShape = .box
-
-    var lastRegionCenter: SIMD3<Float> = .zero
-
-    var lastRegionHalfExtents: SIMD3<Float> = SIMD3<Float>(2, 2, 2)
-
-    var lastRegionRadius: Float = 2
-
-    var hasComputedRegion = false
 
     /// Rebuild the band surface from the mesh + the sidebar's explicit band
     /// selection (an empty selection builds a sheets-less surface). Skips the

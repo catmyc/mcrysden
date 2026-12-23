@@ -93,7 +93,6 @@ extension MainWindowController {
         guard (notification.object as? NSWindow) == window else { return }
         stopFileWatching()
         live.cancelAll()
-        cancelXRDRequest()
         cancelCoordinationRequest()
         cancelPolyhedronRequest()
         invalidateComparisonRequest(render: false)

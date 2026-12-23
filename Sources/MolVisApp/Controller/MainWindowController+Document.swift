@@ -113,6 +113,7 @@ extension MainWindowController {
         state.electronicStructureEnabled = hasBands || scene.densityOfStates != nil || scene.bandSurface != nil
         updateElectronicStructureGraphs()
         updatePowderXRD()
+        refreshRegionIntegrals()
         // A 2D scalar grid: the color-plane is now drawn as a textured quad in the
         // Metal scene by the renderer (gated on scene.showColorPlane). No separate
         // canvas swap needed.

@@ -237,13 +237,13 @@ extension MainWindowController {
         // source atom ordering shifted. The edit path renders later, so
         // suppress the invalidation render to avoid a double draw.
         invalidateComparisonRequest(render: false)
-        // Structure summary reflects the new geometry.
-        state.structureSummary = StructureSummary(scene, symmetry: scene.crystalSymmetry)
-        // The k-path sidebar mirror must agree with the scene's route (which
-        // may have been regenerated). Replace atomically without triggering
-        // onChange -> syncFromState, which would push stale state back.
-        state.replaceKPath(points: scene.kPathPoints, breaks: scene.kPathBreaks,
-                           provenance: scene.kPathProvenance, signature: scene.kPathSignature)
+        // The summary, the symmetry and the route, which may have been regenerated. Held, so that a
+        // sync cannot push the old route back into the scene.
+        holdingSync { showSymmetryInSidebar(scene) }
+        refreshBasisTransformAvailability()
+        // Hydrogen bonds refer to atoms by number, and an edit can renumber them.
+        hbondGeometryDidChange()
+        updatePowderXRD()
         // Cancel in-flight coordination/distribution work and restart for the
         // new atom ordering.
         coordinationGeometryDidChange()

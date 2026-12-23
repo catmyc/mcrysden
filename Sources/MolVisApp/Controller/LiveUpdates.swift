@@ -2,8 +2,10 @@ import Foundation
 import simd
 
 /// State of the work that keeps the window up to date: the frames of the open animation, playback,
-/// and background searches whose results belong to the shown scene.
+/// and background work whose results belong to the shown scene.
 final class LiveUpdates {
+    // MARK: - Animation
+
     /// The frames of the open animation, once they have been indexed.
     var frames: FrameStore?
     /// Set while the animation plays.
@@ -30,11 +32,31 @@ final class LiveUpdates {
         let alignedCenter: SIMD3<Float>?
     }
 
+    // MARK: - Analysis of the shown scene
+
+    // Each pair is a job and what its latest result was worked out from.
+    let xrd = LatestJob()
+    var xrdInputs: PowderXRDInputs?
+    let region = LatestJob()
+    var regionInputs: RegionInputs?
+    /// The field whose integral over all of space is on screen.
+    var wholeField: FieldSamples?
+
     /// Stops playback and drops all work in progress. Nothing is delivered afterwards.
     func cancelAll() {
         playback?.timer.invalidate()
         playback = nil
         frames?.cancelPrefetch()
-        for job in [symmetry, indexing, thumbnails, metrics, trails] { job.cancel() }
+        for job in [symmetry, indexing, thumbnails, metrics, trails, xrd, region] { job.cancel() }
+    }
+}
+
+/// A scalar field that can be compared. Copies of a field share their samples, so this is quick.
+struct FieldSamples: Equatable {
+    let field: ScalarField
+
+    static func == (a: FieldSamples, b: FieldSamples) -> Bool {
+        a.field.nx == b.field.nx && a.field.ny == b.field.ny && a.field.nz == b.field.nz
+            && a.field.origin == b.field.origin && a.field.vec == b.field.vec && a.field.values == b.field.values
     }
 }

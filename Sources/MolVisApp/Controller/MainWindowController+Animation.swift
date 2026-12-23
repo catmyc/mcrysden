@@ -99,21 +99,11 @@ extension MainWindowController {
             // The frame came with its hydrogen bonds.
             lastHbondFingerprint = Self.hbondFingerprint(for: next)
             updatePowderXRD()
+            refreshRegionIntegrals()
             refreshAtomTable()
         }
         setNeedsRender()
         documentDidChange()
-    }
-
-    /// Runs `body` without pushing the sidebar into the scene for each value that `body` shows there.
-    private func holdingSync(_ body: () -> Void) {
-        let wasSyncing = isSyncingState
-        let wasReloading = isReloadingFrame
-        isSyncingState = true
-        isReloadingFrame = true
-        body()
-        isSyncingState = wasSyncing
-        isReloadingFrame = wasReloading
     }
 
     /// Restores the view from before the k-path editor was opened. Its camera belongs to the
@@ -159,21 +149,6 @@ extension MainWindowController {
         state.show(next.superCell.n2, in: \.n2)
         state.show(next.superCell.n3, in: \.n3)
         showSymmetryInSidebar(next)
-    }
-
-    private func showSymmetryInSidebar(_ next: Scene) {
-        if state.crystalSymmetry != nil || next.crystalSymmetry != nil {
-            state.crystalSymmetry = next.crystalSymmetry
-        }
-        state.show(StructureSummary(next, symmetry: next.crystalSymmetry), in: \.structureSummary)
-        let routeChanged = state.kPathPoints != next.kPathPoints || state.kPathBreaks != next.kPathBreaks
-            || state.kPathProvenance != next.kPathProvenance || state.kPathSignature != next.kPathSignature
-        if routeChanged {
-            state.replaceKPath(points: next.kPathPoints, breaks: next.kPathBreaks,
-                               provenance: next.kPathProvenance, signature: next.kPathSignature)
-            clearRouteSelectionAfterReplacement()
-        }
-        if routeChanged || scene.cell != next.cell { state.refreshKPathMetrics(for: next.cell) }
     }
 
     // MARK: - Symmetry

@@ -1,59 +1,63 @@
-import AppKit
-import MetalKit
+import Foundation
 import simd
-import SwiftUI
-import UniformTypeIdentifiers
 
-/// Scalar-field region integration.
+/// Everything the integral over a region depends on.
+struct RegionInputs: Equatable {
+    var field: FieldSamples
+    var region: IntegrationRegion
+}
+
+/// Integration of the scalar field over a region or over all of it.
 extension MainWindowController {
-    /// Compute the region integral for the current sidebar region inputs and
-    /// write the summary (or an error) back into the sidebar state. Guards
-    /// against recomputing when the inputs are unchanged from the last call.
+    /// Integrates the field over the region chosen in the sidebar. Large fields take a while, so the
+    /// sum runs in the background and the newest region wins.
     func recomputeRegionIntegration() {
-        let stateRef = state
-        // Guard: skip when no field is present.
         guard let field = scene.scalarField else {
-            state.regionResultSummary = ""
-            state.regionComputeError = nil
+            forgetRegionIntegrals()
             return
         }
-        let shape = state.regionShape
-        let center = state.regionCenter
-        let halfExtents = state.regionHalfExtents
-        let radius = state.regionRadius
-        // Guard: only recompute when the region inputs actually changed. The
-        // first call always computes so the sidebar shows an initial readout.
-        if hasComputedRegion && shape == lastRegionShape && center == lastRegionCenter
-            && halfExtents == lastRegionHalfExtents && radius == lastRegionRadius {
-            return
-        }
-        hasComputedRegion = true
-        lastRegionShape = shape
-        lastRegionCenter = center
-        lastRegionHalfExtents = halfExtents
-        lastRegionRadius = radius
-        let region = IntegrationRegion(shape: shape, center: center,
-                                        halfExtents: halfExtents, radius: radius)
-        if let result = RegionIntegration.integrate(field: field, region: region) {
-            state.regionResultSummary = result.summary
-            state.regionComputeError = nil
-        } else {
-            state.regionResultSummary = ""
-            state.regionComputeError = "No samples in region"
-        }
+        let region = IntegrationRegion(shape: state.regionShape, center: state.regionCenter,
+                                       halfExtents: state.regionHalfExtents, radius: state.regionRadius)
+        let inputs = RegionInputs(field: FieldSamples(field: field), region: region)
+        guard inputs != live.regionInputs else { return }
+        live.regionInputs = inputs
+        live.region.start(work: { isCancelled in
+            RegionIntegration.integrate(field: field, region: region, isCancelled: isCancelled)
+        }, deliver: { [weak self] result in
+            guard let self else { return }
+            self.state.show(result?.summary ?? "", in: \.regionResultSummary)
+            self.state.show(result == nil ? "The region holds no part of the field" : nil, in: \.regionComputeError)
+        })
     }
 
-    /// Compute the whole-field integral (RegionIntegration.integrateAll) and
-    /// write the summary into the sidebar state. No-op when no field is present.
+    /// Integrates the whole field, on request.
     func computeWholeFieldIntegration() {
         guard let field = scene.scalarField else {
-            state.regionWholeFieldSummary = ""
+            forgetRegionIntegrals()
             return
         }
-        if let result = RegionIntegration.integrateAll(field: field) {
-            state.regionWholeFieldSummary = "Whole field: " + result.summary
-        } else {
-            state.regionWholeFieldSummary = "Whole field: no samples"
+        let result = RegionIntegration.integrateAll(field: field)
+        state.regionWholeFieldSummary = "Whole field: " + (result?.summary ?? "no samples")
+        live.wholeField = FieldSamples(field: field)
+    }
+
+    /// Call after the scene changed. The integrals on screen must belong to the field on screen, so
+    /// the one over the region is worked out again and the one over the whole field is removed.
+    func refreshRegionIntegrals() {
+        let field = scene.scalarField.map(FieldSamples.init)
+        if live.wholeField != field {
+            live.wholeField = nil
+            state.show("", in: \.regionWholeFieldSummary)
         }
+        if live.regionInputs != nil, live.regionInputs?.field != field { recomputeRegionIntegration() }
+    }
+
+    private func forgetRegionIntegrals() {
+        live.region.cancel()
+        live.regionInputs = nil
+        live.wholeField = nil
+        state.show("", in: \.regionResultSummary)
+        state.show(nil, in: \.regionComputeError)
+        state.show("", in: \.regionWholeFieldSummary)
     }
 }

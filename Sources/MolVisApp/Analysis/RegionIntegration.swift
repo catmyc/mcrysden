@@ -109,243 +109,157 @@ struct RegionIntegrationResult: Equatable {
 
 // MARK: - Integration engine
 
-/// Integrates a `ScalarField` over an `IntegrationRegion` by uniform lattice
-/// sampling with trilinear interpolation.
+/// Integrates a `ScalarField` over a region or over all of it. Only the space that the field covers
+/// counts: nothing is known about the values outside.
 enum RegionIntegration {
+    /// Upper limit for the number of points at which a region is sampled.
+    static let maxSamples = 4_000_000
 
-    // SAMPLING RULE
-    // -------------
-    // A uniform 3D lattice is generated over the region's world-space bounding
-    // box. Per-axis lattice counts are proportional to the bbox extents (so the
-    // sampling is isotropic in world space) and the total point count is bounded
-    // by `maxSamples` (clamped to 1...16,000,000). At least 2 samples per axis
-    // are used whenever the extent allows. Each lattice point is skipped if it
-    // falls outside the region (`contains == false`) or outside the field's
-    // world bounding box; surviving points are evaluated by trilinear
-    // interpolation of the grid values (fractional coords clamped to [0, 1]).
-    // The mean is the average over sampled points; the integral is
-    // `mean * region.volume` (points outside the region contribute nothing
-    // because they are skipped). minValue/maxValue are the extrema over sampled
-    // points.
+    /// Integrates over the part of `region` that the field covers. `volume` and `mean` refer to that
+    /// part. Returns nil for a malformed field or region, when nothing is covered, and when cancelled.
+    ///
+    /// The region is sampled on a regular lattice, with trilinear interpolation of the grid values.
+    static func integrate(field: ScalarField, region: IntegrationRegion,
+                          isCancelled: () -> Bool = { false }) -> RegionIntegrationResult? {
+        guard isUsable(field), region.isValid, let toFraction = inverseAxes(of: field) else { return nil }
+        let covered = coveredBox(of: region, field: field)
+        let size = covered.high - covered.low
+        guard size.min() > 0, size.isFinite else { return nil }
 
-    /// Integrate `field` over `region`. Returns nil for a malformed field,
-    /// invalid region, or when no lattice point lands inside the region.
-    static func integrate(field: ScalarField,
-                          region: IntegrationRegion,
-                          maxSamples: Int = 4_000_000) -> RegionIntegrationResult? {
-        let maxS = max(1, min(16_000_000, maxSamples))
-
-        // --- Field validation -------------------------------------------------
-        guard field.nx >= 2, field.ny >= 2, field.nz >= 2,
-              field.vec.count >= 3,
-              field.origin.x.isFinite, field.origin.y.isFinite, field.origin.z.isFinite,
-              field.vec[0].x.isFinite, field.vec[0].y.isFinite, field.vec[0].z.isFinite,
-              field.vec[1].x.isFinite, field.vec[1].y.isFinite, field.vec[1].z.isFinite,
-              field.vec[2].x.isFinite, field.vec[2].y.isFinite, field.vec[2].z.isFinite,
-              field.values.allSatisfy(\.isFinite) else { return nil }
-
-        // Overflow-checked shape consistency: a declared nx*ny*nz that overflows
-        // Int64, or that disagrees with the buffer count, is malformed.
-        let count64 = Int64(field.nx)
-            .multipliedReportingOverflow(by: Int64(field.ny))
-        guard !count64.overflow else { return nil }
-        let count64b = count64.partialValue
-            .multipliedReportingOverflow(by: Int64(field.nz))
-        guard !count64b.overflow else { return nil }
-        guard count64b.partialValue == Int64(field.values.count) else { return nil }
-
-        // --- Region validation ------------------------------------------------
-        guard region.isValid else { return nil }
-
-        // --- Field world bounding box ----------------------------------------
-        let fBBox = worldBoundingBox(field: field)
-        guard fBBox.min.x.isFinite else { return nil }
-
-        // --- Lattice sizing ---------------------------------------------------
-        let rBox = region.boundingBox
-        let ex = rBox.max.x - rBox.min.x
-        let ey = rBox.max.y - rBox.min.y
-        let ez = rBox.max.z - rBox.min.z
-        guard ex > 0, ey > 0, ez > 0 else { return nil }
-
-        // Per-axis counts are proportional to the bbox extents (isotropic in world
-        // space) and bounded by maxS. The sizing is computed in Double to avoid
-        // Float underflow/overflow (e.g. tiny extents make ex*ey*ez underflow Float
-        // to 0, then `Float(maxS)/0` = +inf and `Int((inf*extent).rounded())`
-        // TRAPS). Each count is capped at `maxPerAxis` before any product so
-        // intermediate products never overflow Int64 and extreme aspect ratios
-        // (e.g. 1e-30 x 1 x 1) cannot explode the lattice. A single-shot
-        // proportional rescale with a guaranteed cube-root fallback replaces the
-        // naive one-at-a-time decrement loop, which would take O(product)
-        // iterations for skewed regions. Never loops; never traps.
-        let maxPerAxis = Int64(100_000)
-        let maxS64 = Int64(maxS)
-        let volD = Double(ex) * Double(ey) * Double(ez)
-        guard volD.isFinite, volD > 0 else { return nil }
-
-        let kD = pow(Double(maxS) / volD, 1.0 / 3.0)
-        guard kD.isFinite, kD > 0 else { return nil }
-
-        func latticeCount(_ extent: Float) -> Int64 {
-            let capped = min(kD * Double(extent), Double(maxPerAxis))
-            return max(2, Int64(capped.rounded()))
-        }
-
-        var nx = latticeCount(ex)
-        var ny = latticeCount(ey)
-        var nz = latticeCount(ez)
-
-        // Single-shot rescale if the product is over budget. The product is
-        // computed in Int64 (the per-axis cap keeps it well under Int64.max).
-        if nx * ny * nz > maxS64 {
-            let scale = pow(Double(maxS) / Double(nx * ny * nz), 1.0 / 3.0)
-            func rescale(_ n: Int64) -> Int64 {
-                let capped = min(Double(n) * scale, Double(maxPerAxis))
-                return max(2, Int64(capped.rounded()))
-            }
-            nx = rescale(nx)
-            ny = rescale(ny)
-            nz = rescale(nz)
-            // Guaranteed within budget: equal cube-root split.
-            if nx * ny * nz > maxS64 {
-                var c = max(2, Int64(pow(Double(maxS), 1.0 / 3.0)))
-                while c > 2 && c * c * c > maxS64 { c -= 1 }
-                nx = c; ny = c; nz = c
-            }
-        }
-
-        // Bounded by maxPerAxis (100_000), well within Int range.
-        let inx = Int(nx)
-        let iny = Int(ny)
-        let inz = Int(nz)
-
-        // --- Grid transform (world -> fractional) -----------------------------
-        let a = field.vec[0], b = field.vec[1], c = field.vec[2]
-        let det = simd_dot(a, simd_cross(b, c))
-        guard abs(det) > 1e-12 else { return nil }
-
-        let eps: Float = 1e-3
-        let fMin = fBBox.min, fMax = fBBox.max
-
-        var sum: Double = 0
-        var minV: Float = .infinity
-        var maxV: Float = -.infinity
-        var count = 0
-
-        for iiz in 0..<inz {
-            let fz = inz > 1 ? Float(iiz) / Float(inz - 1) : 0
-            let pz = rBox.min.z + fz * ez
-            for iiy in 0..<iny {
-                let fy = iny > 1 ? Float(iiy) / Float(iny - 1) : 0
-                let py = rBox.min.y + fy * ey
-                for iix in 0..<inx {
-                    let fx = inx > 1 ? Float(iix) / Float(inx - 1) : 0
-                    let px = rBox.min.x + fx * ex
-                    let p = SIMD3<Float>(px, py, pz)
-
-                    // Skip if outside the field's world bbox.
-                    if p.x < fMin.x - eps || p.x > fMax.x + eps ||
-                       p.y < fMin.y - eps || p.y > fMax.y + eps ||
-                       p.z < fMin.z - eps || p.z > fMax.z + eps { continue }
-
-                    // Skip if outside the region.
-                    guard region.contains(p) else { continue }
-
-                    let val = trilinear(field: field, world: p, a: a, b: b, c: c, det: det)
-                    sum += Double(val)
-                    if val < minV { minV = val }
-                    if val > maxV { maxV = val }
-                    count += 1
+        // Two samples for each grid step resolve the interpolated field, and 16 a small region.
+        let counts = sampleCounts(size: size, spacing: shortestStep(of: field) / 2)
+        let step = SIMD3<Double>(size.x / Double(counts.x), size.y / Double(counts.y), size.z / Double(counts.z))
+        var sum = 0.0
+        var inside = 0
+        var outside = 0
+        var low = Float.infinity
+        var high = -Float.infinity
+        for z in 0..<counts.z {
+            if isCancelled() { return nil }
+            for y in 0..<counts.y {
+                for x in 0..<counts.x {
+                    // The middle of each small box, so that no sample lies on the surface of the region.
+                    let place = SIMD3<Double>(Double(x) + 0.5, Double(y) + 0.5, Double(z) + 0.5)
+                    let point = covered.low + place * step
+                    guard region.contains(point.float) else { continue }
+                    guard let value = interpolate(field, at: toFraction * (point - field.origin.double)) else {
+                        outside += 1
+                        continue
+                    }
+                    sum += Double(value)
+                    low = min(low, value)
+                    high = max(high, value)
+                    inside += 1
                 }
             }
         }
-
-        guard count > 0 else { return nil }
-
-        let mean = Float(sum / Double(count))
-        return RegionIntegrationResult(
-            integral: mean * region.volume,
-            mean: mean,
-            volume: region.volume,
-            sampleCount: count,
-            minValue: minV,
-            maxValue: maxV
-        )
+        guard inside > 0 else { return nil }
+        let mean = sum / Double(inside)
+        // The exact volume if everything is covered, otherwise that of the samples.
+        let isComplete = covered.isComplete && outside == 0
+        let volume = isComplete ? Double(region.volume) : Double(inside) * step.x * step.y * step.z
+        return RegionIntegrationResult(integral: Float(mean * volume), mean: Float(mean), volume: Float(volume),
+                                       sampleCount: inside, minValue: low, maxValue: high)
     }
 
-    /// Integrate over the field's entire world bounding box.
-    static func integrateAll(field: ScalarField,
-                             maxSamples: Int = 4_000_000) -> RegionIntegrationResult? {
-        let bbox = worldBoundingBox(field: field)
-        let c = 0.5 * (bbox.min + bbox.max)
-        let h = 0.5 * (bbox.max - bbox.min)
-        let region = IntegrationRegion(shape: .box,
-                                       center: SIMD3<Float>(c.x, c.y, c.z),
-                                       halfExtents: SIMD3<Float>(h.x, h.y, h.z),
-                                       radius: 2)
-        return integrate(field: field, region: region, maxSamples: maxSamples)
+    /// Integrates over the whole field with the trapezoidal rule. Grids of crystals repeat the first
+    /// plane at the end, so this counts every point of a unit cell once.
+    static func integrateAll(field: ScalarField) -> RegionIntegrationResult? {
+        guard isUsable(field), inverseAxes(of: field) != nil else { return nil }
+        func weight(_ index: Int, _ count: Int) -> Double { index == 0 || index == count - 1 ? 0.5 : 1 }
+        var sum = 0.0
+        for z in 0..<field.nz {
+            for y in 0..<field.ny {
+                var row = 0.0
+                for x in 0..<field.nx { row += weight(x, field.nx) * Double(field.value(x, y, z)) }
+                sum += row * weight(y, field.ny) * weight(z, field.nz)
+            }
+        }
+        let volume = abs(axes(of: field).determinant)
+        let mean = sum / Double((field.nx - 1) * (field.ny - 1) * (field.nz - 1))
+        return RegionIntegrationResult(integral: Float(mean * volume), mean: Float(mean), volume: Float(volume),
+                                       sampleCount: field.values.count, minValue: field.values.min() ?? 0,
+                                       maxValue: field.values.max() ?? 0)
     }
 
     // MARK: - Private helpers
 
-    /// World-space axis-aligned bounding box of the field (8 grid corners).
-    private static func worldBoundingBox(field: ScalarField) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
-        var mn = SIMD3<Float>(repeating: .infinity)
-        var mx = SIMD3<Float>(repeating: -.infinity)
-        for iz in 0...1 {
-            for iy in 0...1 {
-                for ix in 0...1 {
-                    let wp = field.worldPosition(ix * (field.nx - 1),
-                                                 iy * (field.ny - 1),
-                                                 iz * (field.nz - 1))
-                    mn = min(mn, wp)
-                    mx = max(mx, wp)
-                }
-            }
-        }
-        return (mn, mx)
+    private static func isUsable(_ field: ScalarField) -> Bool {
+        guard field.nx >= 2, field.ny >= 2, field.nz >= 2, field.vec.count >= 3, field.origin.isFinite,
+              field.vec.allSatisfy({ $0.isFinite }) else { return false }
+        let plane = field.nx.multipliedReportingOverflow(by: field.ny)
+        let total = plane.partialValue.multipliedReportingOverflow(by: field.nz)
+        return !plane.overflow && !total.overflow && total.partialValue == field.values.count
+            && field.values.allSatisfy(\.isFinite)
     }
 
-    /// Evaluate the field at a world position by inverting the grid transform to
-    /// fractional coords and trilinear-interpolating the 8 surrounding nodes.
-    private static func trilinear(field: ScalarField,
-                                  world: SIMD3<Float>,
-                                  a: SIMD3<Float>,
-                                  b: SIMD3<Float>,
-                                  c: SIMD3<Float>,
-                                  det: Float) -> Float {
-        let d = world - field.origin
-        let fx = simd_dot(simd_cross(b, c), d) / det
-        let fy = simd_dot(simd_cross(c, a), d) / det
-        let fz = simd_dot(simd_cross(a, b), d) / det
+    private static func axes(of field: ScalarField) -> simd_double3x3 {
+        simd_double3x3(field.vec[0].double, field.vec[1].double, field.vec[2].double)
+    }
 
-        let gx = max(0, min(1, fx)) * Float(field.nx - 1)
-        let gy = max(0, min(1, fy)) * Float(field.ny - 1)
-        let gz = max(0, min(1, fz)) * Float(field.nz - 1)
+    /// Turns a position relative to the origin into fractions of the three axes.
+    private static func inverseAxes(of field: ScalarField) -> simd_double3x3? {
+        let axes = self.axes(of: field)
+        return abs(axes.determinant) > 1e-12 ? axes.inverse : nil
+    }
 
-        let ix = min(field.nx - 2, max(0, Int(gx)))
-        let iy = min(field.ny - 2, max(0, Int(gy)))
-        let iz = min(field.nz - 2, max(0, Int(gz)))
+    private static func shortestStep(of field: ScalarField) -> Double {
+        let counts = [field.nx, field.ny, field.nz]
+        let steps = (0..<3).map { axis in length(field.vec[axis].double) / Double(counts[axis] - 1) }
+        return steps.min() ?? 1
+    }
 
-        let tx = gx - Float(ix)
-        let ty = gy - Float(iy)
-        let tz = gz - Float(iz)
+    /// The box around the region, cut to the box around the field.
+    private static func coveredBox(of region: IntegrationRegion, field: ScalarField)
+        -> (low: SIMD3<Double>, high: SIMD3<Double>, isComplete: Bool) {
+        let origin = field.origin.double
+        var fieldLow = origin
+        var fieldHigh = origin
+        for axis in 0..<3 {
+            let vector = field.vec[axis].double
+            fieldLow += simd_min(vector, .zero)
+            fieldHigh += simd_max(vector, .zero)
+        }
+        let box = region.boundingBox
+        let low = simd_max(box.min.double, fieldLow)
+        let high = simd_min(box.max.double, fieldHigh)
+        return (low, high, low == box.min.double && high == box.max.double)
+    }
 
-        let c000 = field.value(ix,     iy,     iz)
-        let c100 = field.value(ix + 1, iy,     iz)
-        let c010 = field.value(ix,     iy + 1, iz)
-        let c110 = field.value(ix + 1, iy + 1, iz)
-        let c001 = field.value(ix,     iy,     iz + 1)
-        let c101 = field.value(ix + 1, iy,     iz + 1)
-        let c011 = field.value(ix,     iy + 1, iz + 1)
-        let c111 = field.value(ix + 1, iy + 1, iz + 1)
+    /// Number of samples along x, y and z, at most `maxSamples` in all.
+    private static func sampleCounts(size: SIMD3<Double>, spacing: Double) -> SIMD3<Int> {
+        var spacing = spacing
+        let volume = size.x * size.y * size.z
+        if volume.isFinite { spacing = max(spacing, cbrt(volume / Double(maxSamples / 2))) }
+        var counts = SIMD3<Int>(1, 1, 1)
+        for axis in 0..<3 {
+            let wanted = size[axis] / spacing
+            counts[axis] = wanted.isFinite ? Int(min(500, max(16, wanted.rounded(.up)))) : 16
+        }
+        // A flat region reaches the limit along two axes only.
+        while counts.x * counts.y * counts.z > maxSamples {
+            for axis in 0..<3 { counts[axis] = max(16, counts[axis] * 9 / 10) }
+        }
+        return counts
+    }
 
-        let c00 = c000 * (1 - tx) + c100 * tx
-        let c10 = c010 * (1 - tx) + c110 * tx
-        let c01 = c001 * (1 - tx) + c101 * tx
-        let c11 = c011 * (1 - tx) + c111 * tx
-        let c0 = c00 * (1 - ty) + c10 * ty
-        let c1 = c01 * (1 - ty) + c11 * ty
-        return c0 * (1 - tz) + c1 * tz
+    /// Value at a position given in fractions of the axes, or nil outside the grid.
+    private static func interpolate(_ field: ScalarField, at fraction: SIMD3<Double>) -> Float? {
+        let edge = 1e-6
+        guard fraction.min() >= -edge, fraction.max() <= 1 + edge else { return nil }
+        let steps = SIMD3<Double>(Double(field.nx - 1), Double(field.ny - 1), Double(field.nz - 1))
+        let place = simd_clamp(fraction, SIMD3<Double>(repeating: 0), SIMD3<Double>(repeating: 1)) * steps
+        let ix = min(field.nx - 2, Int(place.x))
+        let iy = min(field.ny - 2, Int(place.y))
+        let iz = min(field.nz - 2, Int(place.z))
+        let tx = Float(place.x - Double(ix))
+        let ty = Float(place.y - Double(iy))
+        let tz = Float(place.z - Double(iz))
+        func alongX(_ y: Int, _ z: Int) -> Float {
+            field.value(ix, y, z) * (1 - tx) + field.value(ix + 1, y, z) * tx
+        }
+        let front = alongX(iy, iz) * (1 - ty) + alongX(iy + 1, iz) * ty
+        let back = alongX(iy, iz + 1) * (1 - ty) + alongX(iy + 1, iz + 1) * ty
+        return front * (1 - tz) + back * tz
     }
 }
