@@ -52,6 +52,72 @@ final class RenderAppearanceTests: XCTestCase {
         XCTAssertEqual(try render(scene).color(at: .zero), red)
     }
 
+    /// All lights that are switched on count, each with its own color, direction and brightness.
+    func testEveryLightShines() throws {
+        var scene = balls([.zero])
+        scene.lighting.ambient = 0
+        scene.lighting.diffuse = 1
+        scene.lights = [SceneLightSource(azimuth: 0, elevation: 0, colorHex: "#FF0000"),
+                        SceneLightSource(azimuth: 180, elevation: 0, intensity: 0.5, colorHex: "#0000FF")]
+        // The normal at this place leans to the side by a cosine of 0.8.
+        let right = SIMD3<Float>(1.6, 0, 0), left = -right
+        XCTAssertEqual(try render(scene).color(at: right), SIMD3(0.8, 0, 0))
+        XCTAssertEqual(try render(scene).color(at: left), SIMD3(0, 0, 0.4))
+        // The lights belong to the viewer and not to the structure.
+        var turned = camera
+        turned.rotation = simd_quatf(angle: 1, axis: SIMD3(0, 1, 0))
+        XCTAssertEqual(try render(scene, from: turned).pixels, try render(scene).pixels)
+        scene.lights[0].enabled = false
+        XCTAssertEqual(try render(scene).color(at: right), .zero)
+
+        // A white light of normal brightness looks like a scene without a list of lights.
+        scene.lighting = Lighting(specular: 0.5, azimuth: 30, elevation: 20)
+        scene.lights = [SceneLightSource(azimuth: 30, elevation: 20)]
+        let listed = try render(scene)
+        scene.lights = []
+        XCTAssertEqual(try render(scene).pixels, listed.pixels)
+        XCTAssertEqual(listed.color(at: left).x, 0.3, "ambient light only")
+    }
+
+    func testShadowsHideTheLight() throws {
+        // The light comes from the right front, where the second ball is in its way.
+        var scene = balls([.zero, SIMD3(4, 0, 4)])
+        scene.lighting = Lighting(ambient: 0.2, diffuse: 0.8, azimuth: 0, elevation: 45)
+        let shaded = SIMD3<Float>(2, 0, 2) / Float(2).squareRoot()
+        XCTAssertEqual(try render(scene).color(at: shaded), .one)
+        scene.shadowStrength = 1
+        XCTAssertEqual(try render(scene).color(at: shaded), SIMD3(repeating: 0.2))
+        XCTAssertEqual(try render(scene).color(at: SIMD3(4, 0, 4) + shaded), .one, "nothing is in front of this one")
+        scene.shadowStrength = 0.5
+        XCTAssertEqual(try render(scene).color(at: shaded), SIMD3(repeating: 0.6))
+        // A structure that is seen through lets the light pass.
+        scene.opacity = 0.99
+        XCTAssertGreaterThan(try render(scene).color(at: shaded).x, 0.9)
+    }
+
+    func testNeighborsTakeLightFromAllSides() throws {
+        let ring = [SIMD3<Float>(4, 0, 0), SIMD3(-4, 0, 0), SIMD3(0, 4, 0), SIMD3(0, -4, 0)]
+        var scene = balls([.zero] + ring)
+        XCTAssertEqual(try render(scene).color(at: .zero), .one)
+        scene.aoStrength = 1
+        let closed = try render(scene).color(at: .zero).x
+        XCTAssertEqual(closed, 0.8, accuracy: 0.11)
+        // The outside of the ring is open, its inside is not.
+        let picture = try render(scene)
+        XCTAssertGreaterThan(picture.color(at: SIMD3(5.6, 0, 0)).x, picture.color(at: SIMD3(2.4, 0, 0)).x)
+        scene.atoms.removeSubrange(1...)
+        XCTAssertEqual(try render(scene).color(at: .zero), .one, "nothing is near a single ball")
+    }
+
+    func testDepthCueingFadesTheBack() throws {
+        var scene = balls([SIMD3(-4, 0, 10), SIMD3(4, 0, -10)])
+        scene.background = "#000000"
+        scene.depthCueingStrength = 1
+        let picture = try render(scene)
+        XCTAssertGreaterThan(picture.color(at: SIMD3(-4, 0, 0)).x, 0.8)
+        XCTAssertLessThan(picture.color(at: SIMD3(4, 0, 0)).x, 0.3)
+    }
+
     // MARK: Helpers
 
     /// Looks along the z axis at the origin.
@@ -74,7 +140,18 @@ final class RenderAppearanceTests: XCTestCase {
         return scene
     }
 
-    private func render(_ scene: MolVisApp.Scene) throws -> Picture {
+    /// White balls with a radius of 2 Å in an even light.
+    private func balls(_ centers: [SIMD3<Float>]) -> MolVisApp.Scene {
+        var scene = twoAtoms()
+        scene.atoms = centers.map { Atom(coord: $0, atomicNumber: 6, label: "C") }
+        scene.bonds = []
+        scene.displayMode = .spaceFill
+        scene.elementOverrides = [6: ElementOverride(colorHex: "#FFFFFF", vdwRadius: 2)]
+        return scene
+    }
+
+    private func render(_ scene: MolVisApp.Scene, from view: Camera? = nil) throws -> Picture {
+        let camera = view ?? self.camera
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal not available") }
         let renderer = try Renderer(device: device)
         renderer.scene = scene

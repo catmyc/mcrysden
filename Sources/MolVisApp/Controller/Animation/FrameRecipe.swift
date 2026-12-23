@@ -66,7 +66,9 @@ extension Scene {
     /// Takes over how `previous` looks, for a frame that replaces it. The geometry stays that of the
     /// new frame. Selection and measurement are not carried over: they belong to one frame.
     mutating func continueView(of previous: Scene, orbital: Int) {
+        let firstLevel = isoLevel
         adoptAppearance(from: previous)
+        if previous.scalarField == nil { isoLevel = firstLevel }
         measurementMode = previous.measurementMode
         // A generated route belongs to the new frame's own symmetry, an edited one to the user.
         transferKPathAcrossGeometryChange(from: previous)

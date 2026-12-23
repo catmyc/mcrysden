@@ -49,7 +49,8 @@ extension Renderer {
         [SIMD2(-1, 1), SIMD2(1, 1), SIMD2(1, 1), SIMD2(-1, -1), SIMD2(-1, -1), SIMD2(1, -1)]
     ]
 
-    func drawOrientationGizmo(_ pass: ViewPass) {
+    /// The last part of a view: it brings its own projection and lights without shadows.
+    func drawOrientationGizmo(_ pass: ViewPass, lights: [DirectedLight]) {
         let encoder = pass.encoder
         let size = max(72, min(pass.viewport.width, pass.viewport.height) * 0.16)
         let margin = 14.0
@@ -62,10 +63,14 @@ extension Renderer {
         let worldToView = float4x4(pass.camera.rotation).transpose
         let half: Float = 1.05
         let proj = float4x4(orthographicLeft: -half, right: half, bottom: -half, top: half, near: -10, far: 10)
-        var arrows = Renderer.makeFrame(view: matrix_identity_float4x4, proj: proj, lighting: scene.lighting,
+        let arrows = Renderer.makeFrame(view: matrix_identity_float4x4, proj: proj, lighting: scene.lighting,
                                         eye: SIMD3(0, 0, 100))
-        applyBrightestLight(to: &arrows)
         pass.bind(arrows)
+        // The arrows are placed in the viewer's space, so the lights go there as well.
+        pass.bind(LightSet(lights: lights.map { light in
+            let direction = (pass.frame.view * SIMD4<Float>(light.direction, 0)).xyz
+            return DirectedLight(direction: direction, color: light.color)
+        }))
         encoder.setRenderPipelineState(pass.pipelines.solid)
         let shaftScale = SIMD3<Float>(0.05, Renderer.gizmoShaft, 0.05)
         drawAxes(gizmoMeshes.shaft, scale: shaftScale, center: Renderer.gizmoShaft / 2, worldToView, encoder)
@@ -85,8 +90,6 @@ extension Renderer {
             let color = (Renderer.axisColors[axis] + tint) / 2
             drawLines(strokes, color: color, width: 1, labelPass)
         }
-        encoder.setViewport(pass.viewport)
-        pass.bind(pass.frame)
     }
 
     /// Draws one copy of `mesh` along each axis, `center` away from the origin.

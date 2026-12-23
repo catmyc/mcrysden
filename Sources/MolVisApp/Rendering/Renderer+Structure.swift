@@ -15,6 +15,8 @@ struct StructureBuffers {
     let homes: [Int]
     let largestRadius: Float
     let longestBond: Float
+    /// Encloses all drawn atoms, nil without any.
+    let bounds: SceneBounds?
 
     /// Where a scene atom is drawn, or nil when it is hidden.
     func position(of atom: Int) -> SIMD3<Float>? {
@@ -73,7 +75,7 @@ extension Renderer {
         encoder.setVertexBuffer(atoms, offset: 0, index: 1)
         encoder.setVertexBytes(&style, length: MemoryLayout<StructureStyle>.stride, index: 3)
         encoder.setVertexBuffer(colors, offset: 0, index: 4)
-        encoder.setVertexBuffer(nil, offset: 0, index: 5)
+        encoder.bindNoOcclusion()
         encoder.setVertexBuffer(bonds, offset: 0, index: 6)
         let pixels = radius * pass.pixelsPerUnit(depth: pass.depth(of: sceneBounds.center) - sceneBounds.radius)
         let factor = scene.tessellationFactor
@@ -109,7 +111,11 @@ extension Renderer {
         encoder.setVertexBuffer(structure.atoms, offset: 0, index: 1)
         encoder.setVertexBytes(&style, length: MemoryLayout<StructureStyle>.stride, index: 3)
         encoder.setVertexBuffer(try atomColorBuffer(), offset: 0, index: 4)
-        encoder.setVertexBuffer(try occlusionBuffer(lightDirection: pass.frame.lightDir), offset: 0, index: 5)
+        if style.usesOcclusion > 0 {
+            encoder.setVertexBuffer(try occlusionBuffer(), offset: 0, index: 5)
+        } else {
+            encoder.bindNoOcclusion()
+        }
         encoder.setVertexBuffer(structure.bonds, offset: 0, index: 6)
     }
 
@@ -127,7 +133,7 @@ extension Renderer {
         return StructureStyle(radiusScale: scale, minimumRadius: hasSticks ? scene.bondRadius : 0,
                               bondRadius: scene.bondRadius, usesBondColor: scene.unicolorBonds ? 1 : 0,
                               bondColor: SIMD4(bondColor, 1),
-                              usesOcclusion: scene.aoStrength > 0 || scene.shadowStrength > 0 ? 1 : 0)
+                              usesOcclusion: scene.aoStrength > 0 ? 1 : 0)
     }
 
     // MARK: Level of detail
@@ -190,9 +196,34 @@ extension Renderer {
         }
         var homes = [Int](repeating: -1, count: scene.atoms.count)
         for (index, item) in displayed.enumerated().reversed() { homes[item.atom] = Int(places[index]) }
+        let largest = atoms.map(\.w).max() ?? 0
         return StructureBuffers(atoms: try makeBuffer(atoms), bonds: try makeBuffer(bonds), bondCount: bonds.count,
                                 clusters: clusters, shown: shown, homes: homes,
-                                largestRadius: atoms.map(\.w).max() ?? 0, longestBond: longest)
+                                largestRadius: largest, longestBond: longest,
+                                bounds: Self.bounds(of: atoms, margin: max(largest, scene.bondRadius)))
+    }
+
+    private static func bounds(of atoms: [SIMD4<Float>], margin: Float) -> SceneBounds? {
+        guard let first = atoms.first else { return nil }
+        let low = atoms.reduce(first.xyz) { simd_min($0, $1.xyz) }
+        let high = atoms.reduce(first.xyz) { simd_max($0, $1.xyz) }
+        let center = (low + high) / 2
+        let radius = atoms.reduce(0) { max($0, simd_distance($1.xyz, center)) }
+        return SceneBounds(center: center, radius: radius + margin)
+    }
+
+    /// Light from all sides that the neighbors of each drawn atom keep away from it. Small
+    /// balls and thin wires count with the size of the atom they stand for.
+    private func occlusionBuffer() throws -> MTLBuffer? {
+        if let buffer = buffers.occlusion { return buffer }
+        let styles = ElementStyles(overrides: scene.elementOverrides)
+        let isFilled = scene.displayMode == .spaceFill
+        let balls = try structureBuffers().shown.map { item -> SIMD4<Float> in
+            let number = scene.atoms[item.atom].atomicNumber
+            return SIMD4(item.position, isFilled ? styles.vdwRadius(number) : styles.covalentRadius(number))
+        }
+        buffers.occlusion = try makeBuffer(AmbientOcclusion.factors(of: balls))
+        return buffers.occlusion
     }
 
     /// Sorts the bonds by the cluster of their first atom and notes the ranges.
@@ -217,5 +248,14 @@ extension Renderer {
         case .wireFrame: return 0   // as thick as the bonds
         default: return styles.covalentRadius(atomicNumber)
         }
+    }
+}
+
+private extension MTLRenderCommandEncoder {
+    /// For drawings without occlusion. The shaders do not read it then, but Metal wants every
+    /// argument bound.
+    func bindNoOcclusion() {
+        var none = SIMD4<Float>.zero
+        setVertexBytes(&none, length: MemoryLayout<SIMD4<Float>>.stride, index: 5)
     }
 }

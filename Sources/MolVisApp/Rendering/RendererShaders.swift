@@ -8,7 +8,12 @@ extension Renderer {
     // MARK: Shared with Swift
 
     // Must match the Swift struct byte for byte.
-    struct FrameData { float4x4 view; float4x4 proj; float3 lightDir; float ambient; float diffuse; float specular; float shininess; float3 eyePos; float lineWidth; float opacity; float depthCueingStrength; float fogNear; float fogFar; float aoStrength; float shadowStrength; float3 backgroundColor; };
+    struct FrameData { float4x4 view; float4x4 proj; float ambient; float diffuse; float specular; float shininess; float3 eyePos; float lineWidth; float opacity; float depthCueingStrength; float fogNear; float fogFar; float aoStrength; float shadowStrength; float3 backgroundColor; };
+
+    // The first light is the brightest one and casts the shadows. `shadowMatrix` turns a
+    // point into its place on the shadow map; there is none if `shadowPixel` is 0.
+    struct Light { float4 direction; float4 color; };
+    struct Lights { float4x4 shadowMatrix; float count; float shadowPixel; float2 unused; Light list[6]; };
 
     struct StructureStyle { float radiusScale; float minimumRadius; float bondRadius; float usesBondColor; float4 bondColor; float usesOcclusion; };
     struct LineStyle { float4 color; float2 viewport; float width; float minimumDisc; };
@@ -24,21 +29,50 @@ extension Renderer {
         return normalize(f.eyePos - point);
     }
 
-    // Blinn-Phong shading of every solid. A specular weight of 0 is fully matte.
-    static float3 shade(float3 albedo, float3 normal, float3 worldPos, constant FrameData &f) {
+    // The share of the first light that reaches a point. The average over 5 x 5 pixels of
+    // the shadow map gives soft borders.
+    static float reachingLight(float3 worldPos, float3 normal, constant FrameData &f, constant Lights &lights,
+                               depth2d<float> shadowMap) {
+        if (lights.shadowPixel <= 0.0) return 1.0;
+        constexpr sampler nearby(filter::linear, address::clamp_to_edge, compare_func::less_equal);
+        // Seen from slightly above, a surface does not shadow itself.
+        float3 above = worldPos + 3.0 * lights.shadowPixel * normal;
+        float3 place = (lights.shadowMatrix * float4(above, 1.0)).xyz;
+        float pixel = 1.0 / float(shadowMap.get_width());
+        float reached = 0.0;
+        for (int y = -2; y <= 2; y++) {
+            for (int x = -2; x <= 2; x++) {
+                reached += shadowMap.sample_compare(nearby, place.xy + float2(x, y) * pixel, place.z);
+            }
+        }
+        return mix(1.0, reached / 25.0, f.shadowStrength);
+    }
+
+    // Blinn-Phong shading of every solid. A specular weight of 0 is fully matte. Of the
+    // light from all sides, neighbors take the share `covered`.
+    static float3 shade(float3 albedo, float3 normal, float3 worldPos, float covered, constant FrameData &f,
+                        constant Lights &lights, depth2d<float> shadowMap) {
         float3 N = normalize(normal);
-        float3 L = normalize(f.lightDir);
-        float3 H = normalize(L + towardViewer(worldPos, f));
-        float diffuse = max(dot(N, L), 0.0);
-        float highlight = (f.shininess > 0.0) ? pow(max(dot(N, H), 0.0), f.shininess) : 0.0;
-        float3 color = albedo * (f.ambient + f.diffuse * diffuse) + f.specular * highlight;
-        return clamp(color, 0.0, 1.0);
+        float3 V = towardViewer(worldPos, f);
+        float3 matte = float3(f.ambient);
+        float3 shine = float3(0.0);
+        for (int i = 0; i < int(lights.count); i++) {
+            float3 L = lights.list[i].direction.xyz;
+            float3 light = lights.list[i].color.rgb;
+            float facing = max(dot(N, L), 0.0);
+            if (i == 0 && facing > 0.0) light *= reachingLight(worldPos, N, f, lights, shadowMap);
+            matte += light * f.diffuse * facing;
+            if (f.shininess > 0.0) shine += light * pow(max(dot(N, normalize(L + V)), 0.0), f.shininess);
+        }
+        // Some light finds its way into the deepest gap, so nothing turns black.
+        float hidden = 0.85 * (1.0 - exp(-1.5 * max(covered, 0.0)));
+        return clamp(albedo * matte * (1.0 - f.aoStrength * hidden) + f.specular * shine, 0.0, 1.0);
     }
 
     // Depth cueing: distant points fade towards the background.
     static float3 applyFog(float3 color, float3 worldPos, constant FrameData &f) {
         if (f.depthCueingStrength <= 0.0) return color;
-        float depth = length(f.eyePos - worldPos);
+        float depth = -(f.view * float4(worldPos, 1.0)).z;
         float fog = clamp((depth - f.fogNear) / (f.fogFar - f.fogNear), 0.0, 1.0);
         return mix(color, f.backgroundColor, fog * f.depthCueingStrength);
     }
@@ -52,7 +86,7 @@ extension Renderer {
         float3 worldPos;
         float3 normal;
         float3 color [[flat]];
-        float2 occlusion;
+        float4 occlusion [[flat]];   // see AmbientOcclusion.swift
     };
 
     // An atom shows only the half of its sphere that faces the viewer, so the mesh
@@ -66,7 +100,7 @@ extension Renderer {
                            constant FrameData &f [[buffer(2)]],
                            constant StructureStyle &style [[buffer(3)]],
                            const device float4 *colors [[buffer(4)]],
-                           const device float2 *occlusion [[buffer(5)]]) {
+                           const device float4 *occlusion [[buffer(5)]]) {
         float4 atom = atoms[iid];
         float4 m = mesh[vid];
         float radius = max(atom.w * style.radiusScale, style.minimumRadius);
@@ -82,7 +116,7 @@ extension Renderer {
         o.worldPos = atom.xyz + radius * m.w * normal;
         o.normal = normal;
         o.color = colors[iid].rgb;
-        o.occlusion = style.usesOcclusion > 0.0 ? occlusion[iid] : float2(1.0);
+        o.occlusion = style.usesOcclusion > 0.0 ? occlusion[iid] : float4(0.0);
         o.position = f.proj * f.view * float4(o.worldPos, 1.0);
         return o;
     }
@@ -95,7 +129,7 @@ extension Renderer {
         float3 otherColor [[flat]];
         float split [[flat]];   // where the second color starts, as a share of the length
         float along;
-        float2 occlusion;
+        float4 occlusion;
     };
 
     // The colors of both ends of a bond and where they meet. The fourth component of
@@ -121,7 +155,7 @@ extension Renderer {
                            constant FrameData &f [[buffer(2)]],
                            constant StructureStyle &style [[buffer(3)]],
                            const device float4 *colors [[buffer(4)]],
-                           const device float2 *occlusion [[buffer(5)]],
+                           const device float4 *occlusion [[buffer(5)]],
                            const device uint2 *bonds [[buffer(6)]]) {
         uint2 ends = bonds[iid];
         float4 m = mesh[vid];
@@ -140,26 +174,25 @@ extension Renderer {
         o.otherColor = c.second;
         o.split = c.split;
         o.along = m.z;
-        o.occlusion = style.usesOcclusion > 0.0 ? mix(occlusion[ends.x], occlusion[ends.y], m.z) : float2(1.0);
+        o.occlusion = style.usesOcclusion > 0.0 ? mix(occlusion[ends.x], occlusion[ends.y], m.z) : float4(0.0);
         o.position = f.proj * f.view * float4(o.worldPos, 1.0);
         return o;
     }
 
-    static float4 finishSolid(float3 albedo, float3 normal, float3 worldPos, float2 occlusion,
-                              constant FrameData &f) {
-        float3 color = applyFog(shade(albedo, normal, worldPos, f), worldPos, f);
-        color *= mix(1.0, occlusion.x, f.aoStrength) * mix(1.0, occlusion.y, f.shadowStrength);
-        return float4(color, f.opacity);
+    fragment float4 solid_f(SolidOut in [[stage_in]], constant FrameData &f [[buffer(2)]],
+                            constant Lights &lights [[buffer(3)]], depth2d<float> shadowMap [[texture(1)]]) {
+        float covered = in.occlusion.w + dot(in.occlusion.xyz, normalize(in.normal));
+        float3 color = shade(in.color, in.normal, in.worldPos, covered, f, lights, shadowMap);
+        return float4(applyFog(color, in.worldPos, f), f.opacity);
     }
 
-    fragment float4 solid_f(SolidOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
-        return finishSolid(in.color, in.normal, in.worldPos, in.occlusion, f);
-    }
-
-    fragment float4 bond_f(BondOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
+    fragment float4 bond_f(BondOut in [[stage_in]], constant FrameData &f [[buffer(2)]],
+                           constant Lights &lights [[buffer(3)]], depth2d<float> shadowMap [[texture(1)]]) {
         // One pixel of transition keeps the border between the colors smooth.
         float share = clamp((in.along - in.split) / max(fwidth(in.along), 1e-6) + 0.5, 0.0, 1.0);
-        return finishSolid(mix(in.color, in.otherColor, share), in.normal, in.worldPos, in.occlusion, f);
+        float covered = in.occlusion.w + dot(in.occlusion.xyz, normalize(in.normal));
+        float3 color = shade(mix(in.color, in.otherColor, share), in.normal, in.worldPos, covered, f, lights, shadowMap);
+        return float4(applyFog(color, in.worldPos, f), f.opacity);
     }
 
     // MARK: Meshes
@@ -177,7 +210,7 @@ extension Renderer {
         o.worldPos = (model * float4(float3(mesh[vid].position), 1.0)).xyz;
         o.normal = normalize(cross(y, z) * n.x + cross(z, x) * n.y + cross(x, y) * n.z);
         o.color = instances[iid].color.rgb;
-        o.occlusion = float2(1.0);
+        o.occlusion = float4(0.0);
         o.position = f.proj * f.view * float4(o.worldPos, 1.0);
         return o;
     }
@@ -218,9 +251,10 @@ extension Renderer {
     }
 
     // Cut surfaces show their inner side as well, so both sides are lit alike.
-    fragment float4 surface_f(SurfaceOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
+    fragment float4 surface_f(SurfaceOut in [[stage_in]], constant FrameData &f [[buffer(2)]],
+                              constant Lights &lights [[buffer(3)]], depth2d<float> shadowMap [[texture(1)]]) {
         float3 normal = dot(in.normal, towardViewer(in.worldPos, f)) < 0.0 ? -in.normal : in.normal;
-        float3 color = shade(in.color, normal, in.worldPos, f);
+        float3 color = shade(in.color, normal, in.worldPos, 0.0, f, lights, shadowMap);
         return float4(applyFog(color, in.worldPos, f), f.opacity);
     }
 

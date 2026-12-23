@@ -20,10 +20,19 @@ final class RenderPipelines {
     static let colorFormat = MTLPixelFormat.rgba8Unorm
     static let depthFormat = MTLPixelFormat.depth32Float
 
+    /// What a set of pipelines writes.
+    enum Purpose {
+        case picture
+        /// Only the depth buffer of the picture (see `Renderer.drawLayer`).
+        case depth
+        /// A shadow map, which has no color at all.
+        case shadow
+    }
+
     private struct Key: Hashable {
         let device: UInt64
         let sampleCount: Int
-        let depthOnly: Bool
+        let purpose: Purpose
     }
 
     private static let lock = NSLock()
@@ -31,14 +40,13 @@ final class RenderPipelines {
     private static var libraries: [UInt64: MTLLibrary] = [:]
     private static var mergeCache: [UInt64: MTLRenderPipelineState] = [:]
 
-    /// A depth-only set draws the same shapes without colour (see `Renderer.drawLayer`).
-    static func shared(device: MTLDevice, sampleCount: Int, depthOnly: Bool = false) throws -> RenderPipelines {
+    static func shared(device: MTLDevice, sampleCount: Int, purpose: Purpose = .picture) throws -> RenderPipelines {
         lock.lock()
         defer { lock.unlock() }
-        let key = Key(device: device.registryID, sampleCount: sampleCount, depthOnly: depthOnly)
+        let key = Key(device: device.registryID, sampleCount: sampleCount, purpose: purpose)
         if let pipelines = cache[key] { return pipelines }
         let factory = PipelineFactory(device: device, library: try library(for: device),
-                                      sampleCount: sampleCount, depthOnly: depthOnly)
+                                      sampleCount: sampleCount, purpose: purpose)
         let pipelines = try RenderPipelines(factory)
         cache[key] = pipelines
         return pipelines
@@ -51,7 +59,7 @@ final class RenderPipelines {
         defer { lock.unlock() }
         if let pipeline = mergeCache[device.registryID] { return pipeline }
         let factory = PipelineFactory(device: device, library: try library(for: device),
-                                      sampleCount: 1, depthOnly: false)
+                                      sampleCount: 1, purpose: .picture)
         let pipeline = try factory.make("screen_v", "merge_f", blend: false, hasDepth: false)
         mergeCache[device.registryID] = pipeline
         return pipeline
@@ -86,11 +94,11 @@ private struct PipelineFactory {
     let device: MTLDevice
     let library: MTLLibrary
     let sampleCount: Int
-    let depthOnly: Bool
+    let purpose: RenderPipelines.Purpose
 
-    /// Shapes whose outline is their mesh: a depth pass needs no fragment function.
+    /// Shapes whose outline is their mesh: without colors they need no fragment function.
     func makeSolid(_ vertex: String, _ fragment: String) throws -> MTLRenderPipelineState {
-        try make(vertex, depthOnly ? nil : fragment)
+        try make(vertex, purpose == .picture ? fragment : nil)
     }
 
     /// `premultiplied` is for pictures whose colors already contain their opacity.
@@ -103,9 +111,9 @@ private struct PipelineFactory {
         descriptor.rasterSampleCount = sampleCount
         descriptor.depthAttachmentPixelFormat = hasDepth ? RenderPipelines.depthFormat : .invalid
         let color = descriptor.colorAttachments[0]!
-        color.pixelFormat = RenderPipelines.colorFormat
-        if depthOnly { color.writeMask = [] }
-        if blend {
+        if purpose != .shadow { color.pixelFormat = RenderPipelines.colorFormat }
+        if purpose == .depth { color.writeMask = [] }
+        if blend, purpose == .picture {
             color.isBlendingEnabled = true
             color.sourceRGBBlendFactor = premultiplied ? .one : .sourceAlpha
             color.sourceAlphaBlendFactor = .one
@@ -119,7 +127,6 @@ private struct PipelineFactory {
         guard let function = library.makeFunction(name: name) else { throw RenderError.makeFunction }
         return function
     }
-
 }
 
 /// How fragments are compared with what is already drawn.

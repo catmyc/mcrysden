@@ -34,6 +34,17 @@ final class SnapshotTests: Snapshotter {
         crystal.showCellFrame = true
         try assertSnapshot(crystal, camera: view(center: SIMD3(2.71, 2.71, 2.71), distance: 8.5),
                            name: "crystal-boundary-atoms")
+
+        crystal.lights = [SceneLightSource(azimuth: 180, elevation: 20, colorHex: "#FF6040"),
+                          SceneLightSource(azimuth: 0, elevation: 20, colorHex: "#4080FF"),
+                          SceneLightSource(azimuth: 90, elevation: 60, intensity: 0.5)]
+        try assertSnapshot(crystal, camera: view(center: SIMD3(2.71, 2.71, 2.71), distance: 8.5), name: "crystal-lights")
+
+        var packed = try load("crystal_urea.r1")
+        packed.displayMode = .spaceFill
+        packed.aoStrength = 0.5
+        packed.shadowStrength = 0.5
+        try assertSnapshot(packed, camera: view(center: SIMD3(2.8, 2.8, 2.35), distance: 9), name: "crystal-shading")
     }
 
     /// A view that does not depend on the default framing.

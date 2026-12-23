@@ -58,6 +58,12 @@ extension Scene {
         return MeasurementResult(mode: mode, atomIndices: selected, value: value, summary: summary)
     }
 
+    /// Works the measurement out from the current positions of the selected atoms.
+    mutating func measureAgain() {
+        measurementResult = Self.computeMeasurement(mode: measurementMode, atoms: atoms, selected: selectedAtoms,
+                                                    cell: cell, periodicDim: periodicDim)
+    }
+
     /// - Parameter analyzeSymmetry: Pass false for a frame of an animation. The search for the space
     ///   group can take longer than everything else together, so the window does it only once the
     ///   user stays on a frame.
@@ -72,6 +78,7 @@ extension Scene {
         self.isCrystal = loaded.isCrystal
         self.periodicDim = loaded.periodicDim
         self.scalarField = loaded.scalarField
+        self.isoLevel = loaded.scalarField?.firstLevel ?? 0
         self.fermiSurface = loaded.fermiSurface
         self.bandStructure = loaded.bandStructure
         self.densityOfStates = loaded.densityOfStates

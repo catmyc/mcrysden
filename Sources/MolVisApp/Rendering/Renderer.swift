@@ -7,7 +7,6 @@ import simd
 struct FrameData {
     var view: float4x4
     var proj: float4x4
-    var lightDir: SIMD3<Float>   // world-space direction of the camera-relative light
     var ambient: Float           // material.ambient
     var diffuse: Float           // material.diffuse
     var specular: Float          // material.specular weight
@@ -19,8 +18,8 @@ struct FrameData {
     var depthCueingStrength: Float // 0 = off; >0 fades distant fragments toward bg
     var fogNear: Float           // view-space depth at which cueing begins
     var fogFar: Float            // view-space depth at which cueing is full
-    var aoStrength: Float        // 0 = off; >0 applies per-instance AO factor
-    var shadowStrength: Float    // 0 = off; >0 applies per-instance shadow factor
+    var aoStrength: Float        // 0 = off; how much neighbors darken an atom
+    var shadowStrength: Float    // 0 = off; 1 = no light of the first lamp in shadows
     var backgroundColor: SIMD3<Float> // bg color depth cueing fades toward
 }
 
@@ -102,6 +101,9 @@ final class Renderer: NSObject {
 
     private var depthAttachment = Attachment()
     private var multisampleAttachment = Attachment()
+    var shadowAttachment = Attachment()
+    /// Takes the place of the shadow map while there is none; it is never read.
+    private var emptyShadowMap = Attachment()
     var eyeAttachments = [Attachment(), Attachment()]
 
     init(device: MTLDevice) throws {
@@ -159,18 +161,25 @@ final class Renderer: NSObject {
         let samples = effectiveMSAACount
         let pipelines = try RenderPipelines.shared(device: device, sampleCount: samples)
         let descriptor = try makePassDescriptor(target: target, sampleCount: samples)
+        let aspect = target.height > 0 ? Float(target.width) / Float(target.height) : 1
+        let frame = try makeFrame(camera: camera, aspect: aspect)
+        let directions = lights(view: frame.view)
+        let lighting = LightSet(lights: directions, shadow: try makeShadowMap(commandBuffer, light: directions.first))
+        let empty = try emptyShadowMap.texture(device, format: RenderPipelines.depthFormat, width: 1, height: 1,
+                                               sampleCount: 1, isRead: true)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
             throw RenderError.makeEncoder
         }
         defer { encoder.endEncoding() }
-        let aspect = target.height > 0 ? Float(target.width) / Float(target.height) : 1
         let pass = ViewPass(encoder: encoder, pipelines: pipelines, sampleCount: samples,
-                            viewport: viewport, camera: camera,
-                            frame: makeFrame(camera: camera, aspect: aspect))
+                            viewport: viewport, camera: camera, frame: frame)
         encoder.setViewport(viewport)
         encoder.setDepthStencilState(depthStates.solid)
-        pass.bind(pass.frame)
+        encoder.setFragmentTexture(lighting.shadow?.texture ?? empty, index: 1)
+        pass.bind(frame)
+        pass.bind(lighting)
         try drawScene(pass)
+        if scene.showAxes { drawOrientationGizmo(pass, lights: lighting.lights) }
     }
 
     private func makePassDescriptor(target: MTLTexture, sampleCount: Int) throws -> MTLRenderPassDescriptor {
@@ -215,35 +224,16 @@ final class Renderer: NSObject {
 
     // MARK: Uniforms
 
-    /// Uniforms for the scene's lighting seen through the given matrices. Azimuth
-    /// and elevation are relative to the viewer, so the light is turned into world
-    /// space here and does not follow the structure when it is rotated.
+    /// Uniforms for the scene's material seen through the given matrices.
     static func makeFrame(view: float4x4, proj: float4x4, lighting: Lighting, eye: SIMD3<Float>,
                           backgroundColor: SIMD3<Float> = SIMD3<Float>(0, 0, 0)) -> FrameData {
-        let light = viewDirection(azimuth: lighting.azimuth, elevation: lighting.elevation)
-        return FrameData(view: view, proj: proj, lightDir: worldDirection(light, view: view),
-                         ambient: lighting.ambient, diffuse: lighting.diffuse,
-                         specular: lighting.specular, shininess: lighting.shininess,
-                         eyePos: eye,
-                         lineWidth: 1, opacity: 1,
-                         depthCueingStrength: 0, fogNear: 0, fogFar: 1,
-                         aoStrength: 0, shadowStrength: 0,
-                         backgroundColor: backgroundColor)
+        FrameData(view: view, proj: proj, ambient: lighting.ambient, diffuse: lighting.diffuse,
+                  specular: lighting.specular, shininess: lighting.shininess, eyePos: eye,
+                  lineWidth: 1, opacity: 1, depthCueingStrength: 0, fogNear: 0, fogFar: 1,
+                  aoStrength: 0, shadowStrength: 0, backgroundColor: backgroundColor)
     }
 
-    /// Direction towards a light, relative to the viewer. Angles are in degrees.
-    static func viewDirection(azimuth: Float, elevation: Float) -> SIMD3<Float> {
-        let around = azimuth * .pi / 180
-        let up = elevation * .pi / 180
-        return SIMD3(cos(up) * cos(around), cos(up) * sin(around), sin(up))
-    }
-
-    static func worldDirection(_ direction: SIMD3<Float>, view: float4x4) -> SIMD3<Float> {
-        let turned = view.transpose * SIMD4<Float>(direction, 0)
-        return normalize(turned.xyz)
-    }
-
-    private func makeFrame(camera: Camera, aspect: Float) -> FrameData {
+    private func makeFrame(camera: Camera, aspect: Float) throws -> FrameData {
         let view = camera.viewMatrix()
         let background = clearColor
         let backdrop = SIMD3<Float>(Float(background.red), Float(background.green), Float(background.blue))
@@ -254,21 +244,22 @@ final class Renderer: NSObject {
         frame.depthCueingStrength = scene.depthCueingStrength
         frame.aoStrength = scene.aoStrength
         frame.shadowStrength = scene.shadowStrength
-        applyBrightestLight(to: &frame)
-        let bounds = sceneBounds
-        let distance = simd_distance(camera.eyePosition(), bounds.center)
-        frame.fogNear = max(0.1, distance - bounds.radius * 1.5)
-        frame.fogFar = distance + bounds.radius * 2
+        // Depth cueing starts at the front of the scene and is complete at its back.
+        let bounds = try drawnBounds()
+        let middle = -(view * SIMD4<Float>(bounds.center, 1)).z
+        frame.fogNear = middle - bounds.radius
+        frame.fogFar = middle + max(bounds.radius, 0.01)
         return frame
     }
 
-    /// With several lights configured, the brightest one replaces the single light.
-    func applyBrightestLight(to frame: inout FrameData) {
-        let lights = scene.lights.filter(\.enabled)
-        guard let light = lights.max(by: { $0.intensity < $1.intensity }) else { return }
-        let direction = Renderer.viewDirection(azimuth: light.azimuth, elevation: light.elevation)
-        frame.lightDir = Renderer.worldDirection(direction, view: frame.view)
-        frame.diffuse = min(scene.lighting.diffuse * max(0, min(light.intensity, 4)), 1)
+    /// Encloses the drawn atoms, or everything if there are data grids as well.
+    private func drawnBounds() throws -> SceneBounds {
+        let hasGrid = scene.scalarField != nil || scene.fermiSurface != nil || scene.grid2D != nil
+        guard let atoms = try structureBuffers().bounds else { return sceneBounds }
+        guard hasGrid else { return atoms }
+        let all = sceneBounds
+        let reach = simd_distance(all.center, atoms.center) + atoms.radius
+        return SceneBounds(center: all.center, radius: max(all.radius, reach))
     }
 
     // MARK: Scene
@@ -285,7 +276,6 @@ final class Renderer: NSObject {
         // See-through layers blend with what is behind them, so they come last.
         if !isSolid { try drawSolids(pass) }
         if scene.showStructure { try drawMolecularSurface(pass) }
-        if scene.showAxes { drawOrientationGizmo(pass) }
         try drawMeasurements(pass)
     }
 
@@ -298,7 +288,7 @@ final class Renderer: NSObject {
         try drawFermiSurface(pass)
     }
 
-    private func drawStructure(_ pass: ViewPass) throws {
+    func drawStructure(_ pass: ViewPass) throws {
         if scene.displayMode.is2D {
             try drawFlatStructure(pass)
         } else if scene.displayMode == .polyhedral {
@@ -323,7 +313,7 @@ final class Renderer: NSObject {
     func drawLayer(_ pass: ViewPass, opacity: Float, _ draw: (ViewPass) throws -> Void) throws {
         guard opacity < 1 else { return try draw(pass) }
         var depthPass = pass
-        depthPass.pipelines = try RenderPipelines.shared(device: device, sampleCount: pass.sampleCount, depthOnly: true)
+        depthPass.pipelines = try RenderPipelines.shared(device: device, sampleCount: pass.sampleCount, purpose: .depth)
         try draw(depthPass)
         var frame = pass.frame
         frame.opacity = opacity
@@ -351,6 +341,12 @@ struct ViewPass {
         var frame = frame
         encoder.setVertexBytes(&frame, length: MemoryLayout<FrameData>.stride, index: 2)
         encoder.setFragmentBytes(&frame, length: MemoryLayout<FrameData>.stride, index: 2)
+    }
+
+    /// Makes `lights` the lights of all following draw calls.
+    func bind(_ lights: LightSet) {
+        let values = lights.packed
+        encoder.setFragmentBytes(values, length: values.count * MemoryLayout<SIMD4<Float>>.stride, index: 3)
     }
 
     /// Pixels covered by one Å at the given distance in front of the viewer.

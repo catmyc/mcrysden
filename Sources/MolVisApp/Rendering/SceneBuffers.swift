@@ -11,7 +11,8 @@ struct SceneBuffers {
     var baseColors: [SIMD3<Float>]?
     /// Colors of the drawn atoms, in the order of `structure`.
     var atomColors: MTLBuffer?
-    var occlusion: OcclusionFactors?
+    /// Light that neighbors keep away (`AmbientOcclusion`), in the order of `structure`.
+    var occlusion: MTLBuffer?
     var polyhedra: PolyhedraBuffer?
     var forceArrows: LineBuffer?
     var displacementArrows: LineBuffer?
@@ -106,7 +107,7 @@ extension Renderer {
             buffers.dropColors()
         }
         if old.selectedAtoms != new.selectedAtoms { buffers.atomColors = nil }
-        if occlusionInputs(of: old) != occlusionInputs(of: new) { buffers.occlusion = nil }
+
         if old.forceScale != new.forceScale { buffers.forceArrows = nil }
         if old.hbondPairs != new.hbondPairs { buffers.hydrogenBonds = nil }
         if measurementChanged(from: old) { buffers.measurement = nil }

@@ -54,6 +54,14 @@ struct ScalarField: Codable, Equatable {
         let fz = nz > 1 ? Float(iz) / Float(nz - 1) : 0
         return origin + vec[0] * fx + vec[1] * fy + vec[2] * fz
     }
+
+    /// The level to show first. The middle of the range suits a density. For an
+    /// orbital, whose values lie on both sides of zero, the middle is close to zero
+    /// and would show noise, so that a tenth of the largest value is used.
+    var firstLevel: Float {
+        guard minValue < 0, maxValue > 0 else { return (minValue + maxValue) / 2 }
+        return min(maxValue, max(-minValue, maxValue) / 10)
+    }
 }
 
 // MARK: - Fermi-surface parsing (BXSF)
@@ -93,7 +101,7 @@ struct FermiSurface: Codable, Equatable {
     }
 
     /// Parse a text-format `.bxsf` file (NOT gzipped — decompress first; use
-    /// `BXSFLoader.load(from:)` which shells out to `/usr/bin/gunzip` for `.gz`).
+    /// `BXSFLoader.load(from:)` for a file).
     /// The Fermi energy is read from the `Fermi Energy:` header line. The block
     /// after `BEGIN_BLOCK_BANDGRID_3D` follows XCrySDen's ReadBandGrid layout:
     ///    nband  nx ny nz  ox oy oz  v0  v1  v2  [BAND:<i> <nx*ny*nz floats>]*
@@ -245,29 +253,9 @@ struct FermiSurface: Codable, Equatable {
     }
 }
 
-/// Read a BXSF text file through the shared bounded reader. Kept as a named
-/// wrapper so the BXSF loader's original call site stays explicit; this avoids
-/// the previous duplicated implementation silently drifting from
-/// `readCappedText` (including its read-error handling).
-private func readCappedBXSFText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws -> String {
-    try readCappedText(url, cap: cap)
-}
-
-/// File-based BXSF loader that transparently decompresses `.gz` (shelling out to
-/// `/usr/bin/gunzip`, matching XCrySDen's gunzipXSF) before parsing.
+/// File-based BXSF loader.
 enum BXSFLoader {
     static func load(from url: URL) throws -> FermiSurface {
-        let needsGunzip = url.pathExtension.lowercased() == "gz"
-        let text: String
-        if needsGunzip {
-            let data = try gunzipData(url)
-            guard let decoded = String(data: data, encoding: .utf8) else {
-                throw ParseError.io(path: url.path, reason: "decompressed BXSF is not UTF-8")
-            }
-            text = decoded
-        } else {
-            text = try readCappedBXSFText(url)
-        }
-        return try FermiSurface.parse(text)
+        try FermiSurface.parse(readCappedText(url))
     }
 }
