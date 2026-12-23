@@ -129,34 +129,14 @@ extension MainWindowController {
         syncFromState()
     }
 
-    /// Right-drag slab distance adjust on plane A. Mirrors the new distance into
-    /// `state` (single source of truth) and re-runs the slab filter on the scene
-    /// so atoms are actually culled. Guarded against onChange recursion: we set
-    /// the state field under `isSyncingState` so the synchronous onChange ->
-    /// syncFromState does not re-enter, then apply the slab directly.
+    /// Moves plane A of the slab, for a right-drag in the viewport.
     func adjustSlabPlaneA(by delta: Float) {
-        guard scene.slab != nil else { return }
-        let reciprocalPresentationBefore = reciprocalPresentationSignature(for: scene)
-        let oldSlab = scene.slab
-        isSyncingState = true
-        state.slabA_dist += delta
-        isSyncingState = false
-        let slab = Slab(planeA: Plane(h: state.slabA_h, k: state.slabA_k, l: state.slabA_l, distance: state.slabA_dist),
-                        planeB: Plane(h: state.slabB_h, k: state.slabB_k, l: state.slabB_l, distance: state.slabB_dist))
-        scene = scene.applySlab(slab)
-        let slabChanged = scene.slab != oldSlab
-        let reciprocalPresentationAfter = reciprocalPresentationSignature(for: scene)
-        if slabChanged, reciprocalPresentationChanged(from: reciprocalPresentationBefore,
-                                                       to: reciprocalPresentationAfter) {
-            clearReciprocalHover()
-            canvas.invalidateReciprocalAccessibilityFocus()
-        }
-        // A direct slab drag changes the displayed atom set, invalidating
-        // any installed two-structure comparison. This path renders later, so
-        // suppress the invalidation render.
-        invalidateComparisonRequest(render: false)
-        coordinationGeometryDidChange()
-        refreshAtomTable()
+        guard scene.slab != nil, delta.isFinite, delta != 0 else { return }
+        let view = camera
+        state.slabA_dist += delta   // The sync cuts the atoms again.
+        // The sync centres the view on the atoms that are left. While dragging, that would move the
+        // picture under the pointer.
+        camera = view
         setNeedsRender()
     }
 }

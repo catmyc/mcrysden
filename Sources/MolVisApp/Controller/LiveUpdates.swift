@@ -45,12 +45,20 @@ final class LiveUpdates {
     /// The field whose integral over all of space is on screen.
     var wholeField: FieldSamples?
 
+    let comparison = LatestJob()
+    /// The atoms and matches that the comparison arrows were worked out from.
+    var arrowSource: (atoms: [Atom], matches: [AtomMatch])?
+    // Both start from a finished coordination analysis.
+    let distribution = LatestJob()
+    let polyhedra = LatestJob()
+
     /// Stops playback and drops all work in progress. Nothing is delivered afterwards.
     func cancelAll() {
         playback?.timer.invalidate()
         playback = nil
         frames?.cancelPrefetch()
-        for job in [symmetry, indexing, thumbnails, metrics, trails, xrd, region] { job.cancel() }
+        let jobs = [symmetry, indexing, thumbnails, metrics, trails, xrd, region, distribution, polyhedra, comparison]
+        for job in jobs { job.cancel() }
     }
 }
 

@@ -182,10 +182,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     var coordinationDebounceCancellation: (() -> Void)?
     var coordinationGeneration = 0
 
-    var polyhedronWorkItem: DispatchWorkItem?
-    var polyhedronCancellationToken: CoordinationCancellationToken?
-    var polyhedronGeneration = 0
-
     /// Test seam for deterministic async integration tests: replaces the analysis itself.
     internal var coordinationAnalyzerOverride: CoordinationAnalyzerOverride?
     /// Called on the main thread after a result is installed or found to be unavailable.
@@ -203,23 +199,12 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     var coordinationTableUpdateCount = 0
     var coordinationFullTableRefreshCount = 0
 
-    // MARK: - Other background analysis
-
-    // Every request raises its generation and cancels the token of the one before it, so that a
-    // late result cannot replace a newer one.
-    var distributionAnalysis: DistributionAnalysis?
-    var distributionWorkItem: DispatchWorkItem?
-    var distributionCancellationToken: CoordinationCancellationToken?
-    var distributionGeneration = 0
+    // MARK: - Comparison and background work
 
     var comparisonResult: StructureComparisonResult?
     var comparisonReferenceTitle: String?
-    var comparisonWorkItem: DispatchWorkItem?
-    var comparisonCancellationToken: CoordinationCancellationToken?
-    var comparisonGeneration = 0
 
-    /// Frames of the open animation, playback, hydrogen bonds, the powder pattern, integrals and
-    /// the symmetry of the shown scene.
+    /// Frames of the open animation, playback, and all other background work for the shown scene.
     let live = LiveUpdates()
 
     /// Raised by every load, so that a slow one cannot replace a newer one.

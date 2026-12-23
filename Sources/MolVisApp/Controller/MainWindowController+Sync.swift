@@ -136,7 +136,8 @@ extension MainWindowController {
             let before = next.superCell
             next = next.widenSuperCell(requested)
             changed = next.superCell != before
-            // A supercell with too many atoms is refused. Show the one that is still in place.
+            // Some supercells are refused. Say why, and show the one that is still in place.
+            if next.superCell != requested { explainRefusal(of: requested, in: next) }
             state.show(next.superCell.n1, in: \.n1)
             state.show(next.superCell.n2, in: \.n2)
             state.show(next.superCell.n3, in: \.n3)
@@ -148,6 +149,19 @@ extension MainWindowController {
             if next.slab != before { changed = true }
         }
         return changed
+    }
+
+    private func explainRefusal(of requested: SuperCell, in scene: Scene) {
+        let reason: String
+        if scene.periodicDim == 1, max(requested.n2, requested.n3) > 1 {
+            reason = "This structure repeats along a only."
+        } else if scene.periodicDim == 2, requested.n3 > 1 {
+            reason = "This structure repeats along a and b only."
+        } else {
+            let cells = "\(requested.n1) × \(requested.n2) × \(requested.n3) cells"
+            reason = "\(cells) would hold more than 500,000 atoms, the most that can be shown."
+        }
+        shell.model.show(.refusal(reason))
     }
 
     /// The slab described by the sidebar, or nil when the slab is off.

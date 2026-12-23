@@ -20,10 +20,10 @@ struct PowderXRDInputs: Equatable {
             && symmetryOperations == other.symmetryOperations && electronDensity == other.electronDensity
     }
 
-    func calculatePattern() -> XRDPattern {
+    func calculatePattern(isCancelled: () -> Bool) -> XRDPattern {
         PowderXRD.analyze(cell: cell, atoms: atoms, periodicDim: periodicDim, wavelength: wavelength,
                           maxTwoTheta: maxTwoTheta, fwhm: peakWidth, symmetryOps: symmetryOperations,
-                          electronDensity: electronDensity?.field)
+                          electronDensity: electronDensity?.field, isCancelled: isCancelled)
     }
 }
 
@@ -63,7 +63,7 @@ extension MainWindowController {
         live.xrdInputs = isOpen ? inputs : nil
         guard let inputs, isOpen else { return }
         state.show("Calculating…", in: \.xrdStatusText)
-        live.xrd.start(after: 0.2, work: { _ in inputs.calculatePattern() }, deliver: { [weak self] pattern in
+        live.xrd.start(after: 0.2, work: { inputs.calculatePattern(isCancelled: $0) }, deliver: { [weak self] pattern in
             self?.installPowderXRD(pattern)
         })
     }
@@ -102,16 +102,6 @@ extension MainWindowController {
 
     func exportPowderXRDCSV() {
         guard let pattern = state.xrdPattern else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "xrd-pattern.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do {
-                try pattern.peaksCSV().write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                self.presentExportError(error, title: "XRD CSV export failed")
-            }
-        }
+        saveText(pattern.peaksCSV(), named: "xrd-pattern.csv")
     }
 }

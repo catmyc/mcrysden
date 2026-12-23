@@ -135,7 +135,22 @@ final class HbondTests: XCTestCase {
         XCTAssertEqual(controller.scene.hbondPairs, HbondAnalysis.detect(scene: controller.scene))
         controller.scene.selectedAtoms = [0]
         XCTAssertTrue(controller.removeSelectedAtoms())
-        XCTAssertEqual(controller.scene.hbondPairs, HbondAnalysis.detect(scene: controller.scene), "after removing an atom")
+        func assertCurrent(_ change: String) {
+            XCTAssertEqual(controller.scene.hbondPairs, HbondAnalysis.detect(scene: controller.scene), change)
+        }
+        assertCurrent("after removing an atom")
+        controller.state.atomScale = 0.9
+        controller.undoCoordinateEdit()
+        XCTAssertEqual(controller.scene.atoms.count, 90)
+        XCTAssertEqual(controller.scene.atomScale, 0.9, "undoing an edit keeps the look chosen since then")
+        assertCurrent("after undoing that")
+        controller.state.slabB_dist = 1
+        controller.state.slabEnabled = true
+        let distance = controller.camera.distance
+        controller.adjustSlabPlaneA(by: 0.3)
+        XCTAssertLessThan(controller.scene.atoms.count, 80)
+        XCTAssertEqual(controller.camera.distance, distance, "dragging a plane keeps the view")
+        assertCurrent("after dragging a slab plane")
         controller.state.hbondSettings.enabled = false
         XCTAssertTrue(controller.scene.hbondPairs.isEmpty)
 

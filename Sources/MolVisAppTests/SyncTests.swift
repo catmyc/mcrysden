@@ -177,4 +177,20 @@ final class SyncTests: XCTestCase {
         let sceneOnly: Set<String> = ["isCrystal", "crystalSymmetry", "currentOrbital"]
         XCTAssertEqual(shared.subtracting(tested).subtracting(sceneOnly), [])
     }
+
+    /// A refused supercell used to leave the numbers in the sidebar without a word.
+    func testRefusedSupercellIsExplained() {
+        var scene = Scene()
+        scene.cell = Cell(a: SIMD3(3, 0, 0), b: SIMD3(0, 3, 0), c: SIMD3(0, 0, 3))
+        scene.isCrystal = true
+        scene.periodicDim = 3
+        scene.atoms = [Atom(coord: .zero, atomicNumber: 14, label: "Si")]
+        scene.baseAtoms = scene.atoms
+        let controller = MainWindowController(scene: scene, showWindow: false)
+        controller.state.n1 = 600_000
+        XCTAssertEqual(controller.scene.atoms.count, 1)
+        XCTAssertEqual(controller.state.n1, 1, "the sidebar shows the supercell that is in place")
+        XCTAssertEqual(controller.shell.model.notices.map(\.text),
+                       ["600000 × 1 × 1 cells would hold more than 500,000 atoms, the most that can be shown."])
+    }
 }

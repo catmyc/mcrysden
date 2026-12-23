@@ -117,7 +117,7 @@ extension MainWindowController {
             state.setBandSurfaceEffectiveSelection(Set(rebuilt.sheets.map { $0.spin * 10_000 + $0.band }))
             updateContentVisibility()
         } catch {
-            reportProblem(error, title: "The band surface could not be drawn")
+            presentError(error, title: "The band surface could not be drawn")
         }
     }
 
@@ -144,50 +144,10 @@ extension MainWindowController {
     // MARK: - Electronic-analysis export
 
     func exportElectronicAnalysisText(_ text: String) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "electronic-analysis.txt"
-        panel.allowedContentTypes = [.plainText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do {
-                try text.write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                print("[mcrysden] electronic-analysis text export failed: \(error)")
-                self.presentExportError(error, title: "Electronic analysis export failed")
-            }
-        }
+        saveText(text, named: "electronic-analysis.txt")
     }
 
     func exportElectronicAnalysisCSV(_ csv: String) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "electronic-analysis.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do {
-                try csv.write(to: url, atomically: true, encoding: .utf8)
-            } catch {
-                print("[mcrysden] electronic-analysis CSV export failed: \(error)")
-                self.presentExportError(error, title: "Electronic analysis export failed")
-            }
-        }
-    }
-
-    /// Tells the user about a problem that is not the answer to a click, such as a damaged frame
-    /// during playback. Without a visible window it only goes to the log.
-    func reportProblem(_ error: Error, title: String) {
-        print("[mcrysden] \(title): \(error)")
-        guard window.isVisible, window.attachedSheet == nil else { return }
-        presentExportError(error, title: title)
-    }
-
-    func presentExportError(_ error: Error, title: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = (error as? LocalizedError)?.errorDescription
-            ?? error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
+        saveText(csv, named: "electronic-analysis.csv")
     }
 }

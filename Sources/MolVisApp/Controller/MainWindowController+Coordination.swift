@@ -6,30 +6,27 @@ import UniformTypeIdentifiers
 
 /// Debounced coordination, distribution and polyhedron analysis.
 extension MainWindowController {
-    /// Present a save panel and write the distribution analysis as CSV.
-    /// The RDF CSV emits actual g(r) values, not raw counts.
-    func exportDistributionCSV(_ dist: DistributionAnalysis) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "distribution.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            var lines: [String] = []
-            lines.append("# Bond-length distribution (\(dist.uniquePairCount) unique pairs)")
-            lines.append(dist.bondLengthHistogram.csv())
-            lines.append("")
-            lines.append("# Bond-angle distribution (\(dist.uniqueAngleCount) unique angles)")
-            lines.append(dist.bondAngleHistogram.csv())
-            lines.append("")
-            lines.append("# Radial distribution function")
-            if dist.radialDistribution.isAvailable {
-                lines.append("# maxRadius: \(dist.radialDistribution.maxRadius) Å" + (dist.radialDistribution.wasCapped ? " (capped)" : ""))
-            }
-            lines.append(dist.radialDistribution.csv())
-            let text = lines.joined(separator: "\n")
-            do { try text.write(to: url, atomically: true, encoding: .utf8) }
-            catch { print("[mcrysden] distribution CSV export failed: \(error)") }
+    func exportDistributionCSV(_ distribution: DistributionAnalysis) {
+        saveText(Self.distributionCSV(distribution), named: "distribution.csv")
+    }
+
+    /// The three distributions one after the other. The last one holds g(r), not raw counts.
+    static func distributionCSV(_ distribution: DistributionAnalysis) -> String {
+        let radial = distribution.radialDistribution
+        var lines = [
+            "# Bond-length distribution (\(distribution.uniquePairCount) unique pairs)",
+            distribution.bondLengthHistogram.csv(),
+            "",
+            "# Bond-angle distribution (\(distribution.uniqueAngleCount) unique angles)",
+            distribution.bondAngleHistogram.csv(),
+            "",
+            "# Radial distribution function",
+        ]
+        if radial.isAvailable {
+            lines.append("# maxRadius: \(radial.maxRadius) Å" + (radial.wasCapped ? " (capped)" : ""))
         }
+        lines.append(radial.csv())
+        return lines.joined(separator: "\n")
     }
 
     func updateCoordinationTable() {
@@ -132,25 +129,8 @@ extension MainWindowController {
         coordinationWorkItem = nil
         coordinationDebounceCancellation?()
         coordinationDebounceCancellation = nil
-        cancelDistributionRequest()
-    }
-
-    func cancelDistributionRequest() {
-        distributionCancellationToken?.cancel()
-        distributionCancellationToken = nil
-        distributionWorkItem?.cancel()
-        distributionWorkItem = nil
-    }
-
-    /// Cancel any in-flight polyhedron analysis, bump its generation so the
-    /// stale completion is discarded, and clear the token. Independent of the
-    /// coordination token so polyhedron cancellation cannot disturb coordination.
-    func cancelPolyhedronRequest() {
-        polyhedronGeneration += 1
-        polyhedronCancellationToken?.cancel()
-        polyhedronCancellationToken = nil
-        polyhedronWorkItem?.cancel()
-        polyhedronWorkItem = nil
+        live.distribution.cancel()
+        live.polyhedra.cancel()
     }
 
     func startCoordinationAnalysis(debounced: Bool) {
@@ -161,11 +141,10 @@ extension MainWindowController {
         coordinationCancellationToken = token
         coordinationAnalysis = nil
         clearCoordinationNumbers()
-        // A restart supersedes any previous polyhedron metrics derived from the
-        // old coordination result; clear them so the readouts never show stale
-        // values while the new analysis is in flight.
-        cancelPolyhedronRequest()
+        // Nothing derived from the old result stays on screen while the new one is on its way. The
+        // table keeps its rows during playback, or it would flicker with every frame.
         clearPolyhedronMetrics()
+        if live.playback == nil { updateNeighborTable() }
         state.coordinationAnalysisAvailable = false
         state.coordinationStatusText = scene.atoms.isEmpty ? "Unavailable" : "Calculating…"
         state.coordinationSummaryText = scene.atoms.isEmpty ? "No atoms" : ""
@@ -224,7 +203,7 @@ extension MainWindowController {
                                                        isCancelled: token.isCancelled)
             }
             guard !token.isCancelled() else { return }
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard !token.isCancelled() else { return }
                 self?.installCoordinationAnalysis(result, generation: generation,
                                                   token: token, atoms: atoms, cell: cell,
@@ -274,111 +253,58 @@ extension MainWindowController {
         coordinationCancellationToken = nil
         setNeedsRender()
 
-        // Derive distribution analysis on a background work item so the main
-        // thread is not blocked by the O(27·n²) RDF enumeration or the
-        // O(n·k²) bond-angle sweep. Each request gets a generation token so
-        // stale results from a superseded request are discarded.
-        cancelDistributionRequest()
-        distributionGeneration += 1
-        let distGeneration = distributionGeneration
-        let distToken = CoordinationCancellationToken()
-        distributionCancellationToken = distToken
-        let distAtoms = scene.atoms
-        // Use the effective (widened) coordination cell so that volume,
-        // density, and minimum-image periodicity are consistent with the
-        // coordination analysis that produced the neighbor records.
-        let distCell = effectiveCoordinationCell(for: scene)
-        let distPeriodicDim = scene.periodicDim
-        let distResult = result
-        let work = DispatchWorkItem {
-            guard !distToken.isCancelled() else { return }
-            let dist = DistributionAnalyzer.analyze(distResult, atoms: distAtoms,
-                                                     cell: distCell,
-                                                     periodicDim: distPeriodicDim,
-                                                     isCancelled: distToken.isCancelled)
-            guard !distToken.isCancelled() else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                guard !distToken.isCancelled(),
-                      self.distributionGeneration == distGeneration,
-                      self.distributionCancellationToken === distToken else { return }
-                if let dist {
-                    self.distributionAnalysis = dist
-                    self.state.distributionAnalysis = dist
-                    self.state.distributionAnalysisAvailable = true
-                } else {
-                    self.distributionAnalysis = nil
-                    self.state.distributionAnalysis = nil
-                    self.state.distributionAnalysisAvailable = false
-                }
-                self.distributionWorkItem = nil
-                self.distributionCancellationToken = nil
-                self.setNeedsRender()
-            }
-        }
-        distributionWorkItem = work
-        DispatchQueue.global(qos: .userInitiated).async(execute: work)
+        updateNeighborTable()
+        analyzeDistribution(of: result)
+        analyzePolyhedra(of: result)
+        coordinationAnalysisDidUpdate?()
+    }
 
-        // Derive first-shell polyhedron metrics on a background work item too.
-        // The hull volume enumeration is O(n⁴) per atom, bounded to the first
-        // shell (≤ 24 neighbors) and 4,096 atoms, so it must never run on the
-        // main thread. Stale results from superseded requests are discarded via
-        // the generation token, exactly like the distribution analysis.
-        cancelPolyhedronRequest()
-        let polyGeneration = polyhedronGeneration
-        let polyToken = CoordinationCancellationToken()
-        polyhedronCancellationToken = polyToken
-        let polyAtoms = scene.atoms
-        let polyResult = result
-        // Capture the token locally; the background work reads only this
-        // capture (never polyhedronGeneration) and never retains self.
-        let polyTokenLocal = polyToken
-        let polyWork = DispatchWorkItem {
-            let metrics = PolyhedronAnalyzer.analyze(
-                analysis: polyResult, atoms: polyAtoms,
-                isCancelled: { polyTokenLocal.isCancelled() })
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                guard self.polyhedronGeneration == polyGeneration else { return }
-                self.polyhedronWorkItem = nil
-                self.polyhedronCancellationToken = nil
-                guard let metrics, metrics.count == self.scene.atoms.count else {
-                    // Analysis returned nil (over-cap or current nil): show an
-                    // explicit unavailable reason so the metrics-table button
-                    // stays reachable.
-                    self.polyhedronMetrics = nil
-                    let reason: String
-                    if polyAtoms.count > PolyhedronAnalyzer.maxAtoms {
-                        reason = "structure exceeds the \(PolyhedronAnalyzer.maxAtoms)-atom cap"
-                    } else {
-                        reason = "coordination analysis produced no result"
-                    }
-                    self.state.polyhedronSummaryText = "Polyhedron metrics unavailable: " + reason + "."
-                    self.updatePolyhedronTable()
-                    self.polyhedronAnalysisDidUpdate?()
-                    return
-                }
+    /// Works out how bond lengths, bond angles and distances are distributed.
+    private func analyzeDistribution(of analysis: CoordinationAnalysis) {
+        let atoms = scene.atoms
+        // Volume and density must belong to the cell in which the neighbours were found.
+        let cell = effectiveCoordinationCell(for: scene)
+        let periodicDim = scene.periodicDim
+        live.distribution.start(work: { isCancelled in
+            DistributionAnalyzer.analyze(analysis, atoms: atoms, cell: cell, periodicDim: periodicDim,
+                                         isCancelled: isCancelled)
+        }, deliver: { [weak self] distribution in
+            self?.state.distributionAnalysis = distribution
+            self?.state.distributionAnalysisAvailable = distribution != nil
+        })
+    }
+
+    /// Works out volume and distortion of the polyhedron around each atom.
+    private func analyzePolyhedra(of analysis: CoordinationAnalysis) {
+        let atoms = scene.atoms
+        live.polyhedra.start(work: { isCancelled in
+            PolyhedronAnalyzer.analyze(analysis: analysis, atoms: atoms, isCancelled: isCancelled)
+        }, deliver: { [weak self] metrics in
+            guard let self else { return }
+            if let metrics, metrics.count == self.scene.atoms.count {
                 self.polyhedronMetrics = metrics
                 self.state.polyhedronSummaryText = Self.polyhedronSummary(metrics: metrics)
-                self.updatePolyhedronTable()
-                self.polyhedronAnalysisDidUpdate?()
+            } else {
+                self.polyhedronMetrics = nil
+                // Say why, so that the button for the table does not vanish without a word.
+                let reason = atoms.count > PolyhedronAnalyzer.maxAtoms
+                    ? "structure exceeds the \(PolyhedronAnalyzer.maxAtoms)-atom cap"
+                    : "coordination analysis produced no result"
+                self.state.polyhedronSummaryText = "Polyhedron metrics unavailable: \(reason)."
             }
-        }
-        polyhedronWorkItem = polyWork
-        DispatchQueue.global(qos: .userInitiated).async(execute: polyWork)
-
-        coordinationAnalysisDidUpdate?()
+            self.updatePolyhedronTable()
+            self.polyhedronAnalysisDidUpdate?()
+        })
     }
 
     func finishCoordinationUnavailable(summary: String) {
         coordinationCancellationToken?.cancel()
         coordinationCancellationToken = nil
         coordinationWorkItem = nil
-        cancelDistributionRequest()
-        distributionGeneration += 1
-        cancelPolyhedronRequest()
+        live.distribution.cancel()
+        live.polyhedra.cancel()
         coordinationAnalysis = nil
-        distributionAnalysis = nil
+        updateNeighborTable()
         state.distributionAnalysis = nil
         state.distributionAnalysisAvailable = false
         clearPolyhedronMetrics()
@@ -392,10 +318,8 @@ extension MainWindowController {
     func clearCoordinationAnalysis(status: String, summary: String) {
         cancelCoordinationRequest()
         coordinationGeneration += 1
-        distributionGeneration += 1
-        cancelPolyhedronRequest()
         coordinationAnalysis = nil
-        distributionAnalysis = nil
+        updateNeighborTable()
         state.distributionAnalysis = nil
         state.distributionAnalysisAvailable = false
         clearPolyhedronMetrics()

@@ -215,6 +215,9 @@ extension MainWindowController {
         }
         window.undoManager?.setActionName(actionName)
         runCoordinateEditLifecycle()
+        // The undone scene has the look and the supercell from the time of the edit. The sidebar
+        // still shows what the user chose since then.
+        syncFromState()
         syncAtomTableEditingState()
     }
 
@@ -297,7 +300,6 @@ extension MainWindowController {
             pushEditUndo(preEdit, actionName: actionName)
             runCoordinateEditLifecycle()
             syncAtomTableEditingState()
-            refreshAtomTable()
             return true
         }
     }
