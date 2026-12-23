@@ -175,4 +175,24 @@ final class BXSFBandSurfaceTests: XCTestCase {
             XCTAssertEqual(error as? BandSurfaceError, .requiresTwoDimensionalMesh)
         }
     }
+
+    /// The Fermi level cuts the bands of a layer in lines, which are walls seen edge-on when the file
+    /// is opened. So the bands themselves are shown, and the exported picture is not empty.
+    @MainActor
+    func testLayerOpensWithItsBands() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let layer = try App.loadDocument(fixtures.appendingPathComponent("slab2d.bxsf")).scene
+        XCTAssertNotNil(layer.fermiSurface)
+        XCTAssertEqual(layer.bandSurface?.sheets.map(\.band), [6, 7])
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
+        defer { try? FileManager.default.removeItem(at: output) }
+        let image = try App.exportScene(layer, camera: nil, to: output, size: CGSize(width: 400, height: 300))
+        let pixels = try PlotPixels(image)
+        let background = pixels[0, 0]
+        XCTAssertGreaterThan(pixels.places { simd_distance($0, background) > 60 }.count, 10_000)
+
+        let bulk = try App.loadDocument(fixtures.appendingPathComponent("MgB2.bxsf")).scene
+        XCTAssertNotNil(bulk.fermiSurface)
+        XCTAssertNil(bulk.bandSurface)
+    }
 }

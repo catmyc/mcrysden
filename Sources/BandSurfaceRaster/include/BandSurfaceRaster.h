@@ -7,21 +7,20 @@
 extern "C" {
 #endif
 
-/// Rasterize flat-shaded, opaque triangles with a greater-than depth test into
-/// an RGBA8 premultiplied-last pixel buffer.
+/// Rasterize an opaque sheet, given by a square grid of points, with a greater-than depth test
+/// into an RGBA8 premultiplied-last pixel buffer.
 ///
-/// `xyzd` contains 9 floats per triangle: x, y and viewer depth for the three
-/// vertices, in buffer-local pixel coordinates (0,0 is the buffer's first
-/// row/column). `rgb` contains 3 bytes per triangle. A pixel is covered when
-/// its barycentric coordinates are all >= 0; the depth convention matches the
-/// band-surface renderer (larger depth = nearer to the viewer).
-void band_surface_raster_triangles_opaque(uint8_t *pixels,
-                                          float *depth_buffer,
-                                          int width,
-                                          int height,
-                                          const float *xyzd,
-                                          const uint8_t *rgb,
-                                          int triangle_count);
+/// `xyzd` holds x, y and viewer depth of each point in buffer-local pixel coordinates (0,0 is the
+/// first pixel of the first row), row after row; `rgb` holds the three bytes of its colour. Both
+/// are interpolated across the cells. A larger depth is nearer to the viewer. Points that are not
+/// finite leave a hole.
+void band_surface_raster_grid(uint8_t *pixels,
+                              float *depth_buffer,
+                              int width,
+                              int height,
+                              const float *xyzd,
+                              const uint8_t *rgb,
+                              int points_per_side);
 
 /// Rasterize one convex parallelogram quad with bilinearly interpolated depth
 /// and source-over premultiplied alpha blending. Corners are ordered (0,0),

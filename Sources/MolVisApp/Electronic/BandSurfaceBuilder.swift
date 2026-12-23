@@ -273,7 +273,7 @@ enum BandSurfaceBuilder {
 
     /// Build the band surface. `region` = exactly 3 non-collinear fractional
     /// points (p0,p1,p2); the 4th parallelogram corner is computed inside.
-    /// `regionLabels` must have at least 3 entries (the 4th is set to "").
+    /// `regionLabels` has 3 or 4 entries, the last one for the corner opposite the first.
     ///
     /// Band surfaces require a 2D k-MESH: exactly two non-degenerate sampling
     /// axes (the typical slab calculation). The gate is on the k-mesh sampling,

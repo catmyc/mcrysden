@@ -139,16 +139,15 @@ final class BandSurfaceViewTests: XCTestCase {
         XCTAssertGreaterThan(nonWhitePixels(in: rep, xRange: halfW..<rep.pixelsWide), 10,
                               "right half should have drawn content")
 
-        // Mouse-drag rotation: horizontal drag orbits (azimuth), vertical drag
-        // tilts (elevation); dragging up raises the viewpoint and elevation is
-        // clamped to ±89°.
+        // The box turns as if the pointer held its front: dragging down shows more of the top. The
+        // elevation stops just before the box turns over.
         view.rotate(byDeltaX: 20, deltaY: -40)
         XCTAssertEqual(view.azimuthDegrees, 30 - 20 * 0.5, accuracy: 1e-4)
-        XCTAssertEqual(view.elevationDegrees, 24 + 40 * 0.5, accuracy: 1e-4)
+        XCTAssertEqual(view.elevationDegrees, 24 - 40 * 0.5, accuracy: 1e-4)
         view.rotate(byDeltaX: 0, deltaY: 10_000)
-        XCTAssertEqual(view.elevationDegrees, -89, accuracy: 1e-4)
-        view.rotate(byDeltaX: 0, deltaY: -10_000)
         XCTAssertEqual(view.elevationDegrees, 89, accuracy: 1e-4)
+        view.rotate(byDeltaX: 0, deltaY: -10_000)
+        XCTAssertEqual(view.elevationDegrees, -89, accuracy: 1e-4)
 
         // Physical-unit path: a finite kBasis renders without error.
         var surfaceWithBasis = makeSurface()
