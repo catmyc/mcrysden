@@ -1,5 +1,11 @@
 import AppKit
 
+enum PlotExportError: Error, LocalizedError {
+    case noImage
+
+    var errorDescription: String? { "The plot could not be drawn into an image" }
+}
+
 /// Base class of the plots. One drawing path serves the window, image files, PDF and paper, so that
 /// every export shows the picture of the window.
 class PlotView: NSView {
