@@ -107,6 +107,9 @@ extension MainWindowController {
         // The picker comes first: setting the flag triggers a sync that rebuilds
         // the band surface from the picker's selection.
         refreshBandSurfaceBandUI()
+        // The frame counter comes first too: with the old file's frame index still in place, the
+        // sync would load that frame of the new file.
+        animationSourceDidChange(frameIndex: frameIndex, frameCount: frameCount)
         state.electronicStructureEnabled = hasBands || scene.densityOfStates != nil || scene.bandSurface != nil
         updateElectronicStructureGraphs()
         updatePowderXRD()
@@ -117,22 +120,6 @@ extension MainWindowController {
         // A freshly installed scene owns a new atom set: drop the cached H-bond
         // fingerprint and re-derive the pairs for it (a no-op when disabled).
         hbondGeometryDidChange()
-        // Initialise the animation controls WITHOUT triggering onChange (which
-        // would otherwise try to reload frame 0 on top of this fresh load).
-        let saved = state.onChange
-        state.onChange = nil
-        state.frameIndex = frameIndex
-        state.frameCount = frameCount
-        state.isPlaying = false
-        state.onChange = saved
-        stopPlayback()
-        // A fresh scene may have a different source/frame count — invalidate the
-        // cached thumbnails/metrics/alignment so the next refresh rebuilds for this document.
-        lastAnimationDataKey = nil
-        state.trajectoryTrailsAvailable = false
-        alignedFrames = nil
-        state.alignTrajectory = false
-        refreshAnimationData()
         coordinationGeometryDidChange()
         refreshAtomTable()
         // The readout stays hidden until the user selects an atom.

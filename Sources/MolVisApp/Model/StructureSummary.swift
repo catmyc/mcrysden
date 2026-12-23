@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-struct StructureSummary {
+struct StructureSummary: Equatable {
     let latticeA: Double?
     let latticeB: Double?
     let latticeC: Double?

@@ -61,6 +61,8 @@ extension MainWindowController {
             renderer?.background = MTLClearColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
         }
         syncPlayback()
+        syncAlignment()
+        syncTrails()
         if state.electronicStructureEnabled {
             updateElectronicStructureGraphs()
             rebuildBandSurface()
@@ -185,7 +187,7 @@ extension MainWindowController {
 
     /// Replacing the whole route (default, undo, clear) can leave the selected node out of range.
     /// Editing one node keeps it selected.
-    private func clearRouteSelectionAfterReplacement() {
+    func clearRouteSelectionAfterReplacement() {
         guard state.routeGeneration != lastRouteGeneration else { return }
         lastRouteGeneration = state.routeGeneration
         selectedRouteNodeIndex = nil
@@ -288,21 +290,6 @@ extension MainWindowController {
             reciprocalStructureOrthographic = nil
         }
         return true
-    }
-
-    // MARK: - Playback
-
-    /// Starts and stops playback, and the overlays that follow the whole trajectory.
-    private func syncPlayback() {
-        if state.isPlaying && playTimer == nil { startPlayback() }
-        if !state.isPlaying && playTimer != nil { stopPlayback() }
-        if state.showTrajectoryTrails != renderer?.showTrajectoryTrails { refreshTrajectoryTrails() }
-        if state.alignTrajectory {
-            if alignedFrames == nil { refreshAlignedFrames() }
-        } else if alignedFrames != nil {
-            alignedFrames = nil
-            reloadFrame(state.frameIndex)
-        }
     }
 
     // MARK: - H-bond lifecycle

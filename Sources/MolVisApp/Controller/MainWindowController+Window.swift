@@ -92,7 +92,8 @@ extension MainWindowController {
     func windowWillClose(_ notification: Notification) {
         guard (notification.object as? NSWindow) == window else { return }
         stopFileWatching()
-        stopPlayback()
+        live.cancelAll()
+        cancelXRDRequest()
         cancelCoordinationRequest()
         cancelPolyhedronRequest()
         invalidateComparisonRequest(render: false)

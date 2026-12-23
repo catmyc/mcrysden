@@ -58,7 +58,10 @@ extension Scene {
         return MeasurementResult(mode: mode, atomIndices: selected, value: value, summary: summary)
     }
 
-    init(loaded: LoadedScene, displayMode: DisplayMode = .ballStick) {
+    /// - Parameter analyzeSymmetry: Pass false for a frame of an animation. The search for the space
+    ///   group can take longer than everything else together, so the window does it only once the
+    ///   user stays on a frame.
+    init(loaded: LoadedScene, displayMode: DisplayMode = .ballStick, analyzeSymmetry: Bool = true) {
         self.atoms = loaded.atoms
         self.bonds = loaded.bonds
         self.cell = loaded.cell
@@ -88,6 +91,7 @@ extension Scene {
         self.kPathBreaks = []
         self.kPathProvenance = .generated
         self.kPathSignature = nil
+        guard analyzeSymmetry else { return }
         self.crystalSymmetry = CrystalSymmetryAnalyzer.analyze(
             cell: loaded.cell,
             atoms: loaded.atoms,

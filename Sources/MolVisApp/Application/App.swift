@@ -560,7 +560,7 @@ final class App: NSObject, NSApplicationDelegate, NSOpenSavePanelDelegate, NSMen
 /// (reconstruct the total DOS from a mesh), `--band-surf` (3D band-surface
 /// plot near the Fermi level). Carried on the window controller so derived
 /// data survives GUI re-parses (frame changes, revert).
-struct ElectronicStructureFlags {
+struct ElectronicStructureFlags: Equatable {
     var bandPlot = false
     var dosPlot = false
     var bandSurf = false

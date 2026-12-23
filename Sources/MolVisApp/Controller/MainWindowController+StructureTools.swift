@@ -11,15 +11,21 @@ extension MainWindowController {
     /// from `installScene` after `syncFromScene`, so the sidebar's structure-tools
     /// availability mirrors the just-installed scene.
     func refreshBasisTransformAvailability() {
-        let sym = scene.crystalSymmetry?.symmetry
+        let symmetry = scene.crystalSymmetry?.symmetry
         let is3D = scene.isCrystal && scene.periodicDim == 3 && scene.cell != nil && !scene.atoms.isEmpty
-        let primAvail = is3D && (sym?.primitiveStructure.atomCount ?? 0) < scene.atoms.count
-        let convAvail = is3D && sym != nil && currentCellRepresentation != .conventional
-        state.applyBasisTransformAvailability(
-            primitive: primAvail || (is3D && sym != nil && currentCellRepresentation == .conventional),
-            conventional: convAvail,
-            help: is3D && sym == nil ? (scene.crystalSymmetry?.reasonDescription ?? "symmetry analysis unavailable") : "",
-            representation: currentCellRepresentation)
+        let isConventional = currentCellRepresentation == .conventional
+        let hasSmallerCell = (symmetry?.primitiveStructure.atomCount ?? 0) < scene.atoms.count
+        let primitive = is3D && (hasSmallerCell || (symmetry != nil && isConventional))
+        let conventional = is3D && symmetry != nil && !isConventional
+        var help = ""
+        if is3D && symmetry == nil {
+            help = scene.crystalSymmetry?.reasonDescription ?? "symmetry analysis unavailable"
+        }
+        // Runs for every frame of a playback, so leave the sidebar alone when nothing changed.
+        guard state.primitiveTransformAvailable != primitive || state.conventionalTransformAvailable != conventional
+                || state.basisTransformHelp != help || state.cellRepresentation != currentCellRepresentation else { return }
+        state.applyBasisTransformAvailability(primitive: primitive, conventional: conventional, help: help,
+                                              representation: currentCellRepresentation)
     }
 
     /// Apply a primitive/conventional basis transform, or restore the input cell.
