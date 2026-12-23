@@ -2,6 +2,73 @@
 
 All notable changes to mcrysden will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.19] — 2026-12-24
+
+A rebuild of the app around the same features: a new window, much less work per change, and readers and pictures checked against XCrySDen 1.6.2 and its 111 example files, of which 107 now open (93 before).
+
+### Added
+
+- **Window** — a full-height sidebar with five tabs (Structure, Display, Volume, Reciprocal, Analysis) that lists only the sections the open file can use, a customisable toolbar, a status bar, a panel with the selected atoms and measured values, a start page with recent files, and drag and drop.
+- **Menus and help** — the standard macOS menu set, Save and Save As for states and projects, a command palette that lists every menu item, and a help window with controls, shortcuts, file formats and command-line options.
+- **Playback bar** — first, previous, play, next, last, scrubber, speed in frames per second and repeat; Space and the arrow keys work too.
+- **Navigation** — scroll and pinch zoom in on what is under the pointer, two fingers turn the picture, Option-, Shift- and right-drag move it, and a double click brings an atom to the middle or shows everything. The arrow keys, + and − do the same. The standard views now include [010] and [001].
+- **XCrySDen scripts** — `--script` and File > Open run the `scripting::` commands of XCrySDen that open files, change the view and save pictures, and the view can be saved as such a script. Scripts with loops, variables or procedures are refused before anything runs, because there is no Tcl interpreter.
+- **Unit-cell display** — atoms on a face, edge or corner of the cell also appear on the opposite ones, as in XCrySDen: fcc platinum shows 14 atoms instead of 4. Counts, exports and analysis still use every atom once.
+- **Bonds in two colours** — each half has the colour of its atom, with the border where XCrySDen puts it.
+- **Bond factor** — XCrySDen's connectivity factor as a slider that acts while it moves. If a structure is shown without bonds, a notice says why.
+- **Shadows and ambient occlusion** — real shadows from the brightest light, darkening in gaps between atoms, and all six lights with their own colours.
+- **Formats** — every form of Quantum ESPRESSO input (`A`, `B`, `C`, `crystal_sg`, `space_group`, PWscf 1.x, arithmetic in positions), structures of every `pw.x` output including single calculations, XYZ animations, PDB models, all lattice types of WIEN2k files, `CLUSTER`, `SUPERCEL` and slabs by layer group in CRYSTAL files, the name `.d12` for them, and gzip-compressed files of every format.
+- **CRYSTAL export** — a geometry block that CRYSTAL and this app can read, for molecules, polymers, slabs and crystals.
+- **Notices** — a file that is cut off, incomplete or uses an unsupported keyword opens as far as possible and says what is missing.
+
+### Changed
+
+- **Speed** — measured on an M1 Max: a slider step in the sidebar takes 0.2 to 7 ms of the main thread instead of about 170 ms, an animation step 0.03 ms instead of more than 100 ms, and opening 7,900 atoms with their bonds 7 ms instead of 97 ms. A frame with 216,000 atoms needs 0.04 ms of CPU and 2.4 ms of GPU time instead of 13 and 15 ms, and nothing is drawn while nothing changes.
+- **First view** — a file opens slightly from the side, tall cells stand upright, and flat molecules face the viewer. The view fits what is drawn, also after turning it, and the window, exports, thumbnails and animations agree on it.
+- **Plots** — bands, densities of states, diffraction, histograms and colour planes share round ticks, units, legends and margins, and no text is cut off. Exports have the energy range of the window. Uniform k-point meshes appear as one bar per band instead of a zigzag line.
+- **Vector files** — PDF and SVG contain every line of the picture as a vector and every label as text.
+- **Labels** — stand in the middle of the atoms, and pictures from the command line, scripts and animations have them too.
+- **Bond search** — linear in the number of atoms, up to 500,000. Before, structures above 8,000 atoms silently had no bonds.
+- **Formulas** — the usual order (ZnS, NaCl, CaCO3) instead of the alphabetical one (SZn, ClNa). Organic molecules and crystals keep Hill's order.
+- **States and projects** — one table defines what is saved and restored, so nothing can be saved and then forgotten. They now include the analysis and playback settings. Files of older versions still open.
+- **Errors** — go to standard error, name the file and line once, and appear in the window as a sheet or notice.
+- **Tests** — snapshots are compared as small PNG files with a tolerance instead of hashes of the pixels, which depended on the GPU.
+- **CI** — runs on `macos-26`, because GitHub retired the `macos-14` image.
+
+### Fixed
+
+- **Band gaps** — a gap was missed or wrong when the Fermi level lay on a band edge, in half-metals, and for densities of states in other units: 43.4 eV instead of about 3 eV for the density of states of AlN. The search took minutes for 200 bands at 1,000 k-points and is now immediate.
+- **Effective masses** — came from the wrong band or direction: 0.69 and 0.15 instead of 0.92 and 0.20 for a silicon-like band.
+- **Spin moment** — counted all states instead of the occupied ones.
+- **Decimal comma** — with a decimal comma in the system settings, typing 5.43 stored 543. Every number field now accepts both signs.
+- **Controls without effect** — opacity, line width, depth cueing, ambient occlusion, shadows, both quality settings and the presets never reached the picture.
+- **Molecular surface** — never appeared, not even for water.
+- **Band surfaces** — the window showed empty axes; the energy axis, the colour bar and two corner names were the wrong way round.
+- **Colormaps** — viridis, inferno and turbo differed from the published colours by up to 0.9 in a channel.
+- **Isosurfaces** — the negative surface was drawn at the positive level, and orbitals opened at level zero, which shows noise.
+- **Colour plane and slices** — the plane was larger than its grid, slices across the x axis were missing, and contour lines sank into the plane.
+- **Animation** — export always failed, APNG files were invalid, movies were upside down, alignment had no effect on crystals, and trails joined different atoms.
+- **WIEN2k files** — the lattice type was ignored: GaAs had 2 atoms instead of 8, and hexagonal cells were destroyed. Files written by the app did not have WIEN2k's columns.
+- **CIF files** — a file that only names its space group showed the asymmetric unit instead of the whole cell.
+- **CRYSTAL files** — flags for rhombohedral axes and origin were read as cell constants, and such files had no bonds.
+- **Quantum ESPRESSO outputs** — fixed-cell relaxations did not open, and the first cell of a variable-cell run was 5 times too large.
+- **AXSF files** — every second frame of files with `ATOMS` lists was skipped.
+- **Coordination numbers** — copies of the same neighbour counted once in small cells: a primitive zinc-blende cell now gives 4 instead of 1.
+- **Powder diffraction** — reflections with indices above 8 were missing and some multiplicities were wrong.
+- **Hydrogen bonds** — some were missed, those across a cell boundary had the wrong angle, and supercells had duplicates.
+- **Editing** — undo could bring back the atoms of another file, and a coordinate that was not changed was rounded to three digits.
+- **Zooming** — zooming in cut off the front of the structure.
+- **Exports** — the cell, axes and k-path of PDF and SVG files ran across the atoms in front of them, labels appeared twice, and the combined plot of bands and density of states was empty.
+- **Element labels** — the text and size chosen for an element had no effect, and labels ignored atoms that are shown in another place of the lattice.
+- **Printing** — left out displacement arrows and coordination colours, and printed labels at half their size.
+- **Silicon sample** — the second atom of `Assets/si_diamond.xsf` stood at 0.25 Å instead of a quarter of the cell.
+- **Windows** — closing one now stops its work and frees its memory, and resizing no longer moves the divider back.
+
+### Removed
+
+- The separate selection window, image export panel and reload panel. Their content is in the main window and the save panel.
+- The export variants "CRYSTAL-95", "-98", "-03" and "New CRYSTAL input", which CRYSTAL could not read. One CRYSTAL export replaces them.
+
 ## [1.2.18] — 2026-09-13
 
 ### Fixed

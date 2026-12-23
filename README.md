@@ -1,45 +1,69 @@
 # mcrysden
 
-**mcrysden** is a native macOS crystal and molecule viewer — a from-scratch Swift/Metal rewrite of [XCrySDen](http://www.xcrysden.org/) 1.6.2, built for Apple Silicon and Intel Macs running macOS 14+ (Sonoma). No Xcode project: a plain SwiftPM executable.
+**mcrysden** shows crystals, molecules and the results of electronic-structure calculations on macOS. It is a new implementation of [XCrySDen](http://www.xcrysden.org/) 1.6.2 in Swift and Metal, for Apple Silicon and Intel Macs with macOS 14 (Sonoma) or later.
 
-It reads the structural formats XCrySDen handles — XSF/AXSF, XYZ, PDB, CIF, POSCAR/CONTCAR/VASP, Quantum Espresso PWscf input/output (all 17 `ibrav`), Gaussian Cube, BXSF, WIEN2k `.struct`, CRYSTAL, ORCA, and FHI-aims — plus QE band structures and (total/projected) DOS tables. Structures render interactively through Metal with 7 display modes, and everything also exports headlessly to PNG and raster-backed PDF/SVG/EPS/PS.
+## Build and run
 
-Beyond the XCrySDen feature set it adds a SwiftUI sidebar, structure editing and generation tools, symmetry analysis (vendored spglib), canonical k-paths for all 29 Bravais variants with QE/VASP/Wannier90/KPF import/export, coordination analysis, band/DOS analysis, volumetric isosurfaces and color planes, animation playback and export, and extensible scripting.
-
-## Build & run
+You need Xcode 16 or its command-line tools. There is no Xcode project; Swift Package Manager builds everything, without downloading anything.
 
 ```bash
-swift build              # debug build
-swift run mcrysden            # empty viewer
-swift run mcrysden file.xsf   # open a structure
-swift run mcrysden file.xsf --export out.png   # headless render
-swift run mcrysden nscf.out --bands            # plot bands (k-meshes interpolated along the default/--kpath route)
-swift run mcrysden nscf.out --dos              # reconstruct the total DOS from a uniform k-mesh
-swift run mcrysden nscf.out --band-surf        # 3D band-surface plot near E_f (2D k-grid; symmetry-reduced meshes expanded)
-swift run mcrysden bands.bxsf --band-surf      # slice a 2D fs.x BXSF grid into the same plot
-swift test                # run all tests
-zsh scripts/smoke.sh      # CI smoke test (release build + headless export)
+swift run -c release mcrysden                 # start page
+swift run -c release mcrysden structure.xsf   # open a file
 ```
 
-Local install: `swift build -c release && cp .build/release/mcrysden /usr/local/bin/`
+To install the program:
 
-## Highlights
+```bash
+swift build -c release && cp .build/release/mcrysden /usr/local/bin/
+```
 
-- 18 parser families with force-format CLI flags (`--xsf --xyz --pwi --pwo --cif --cube --bxsf --struct --crystal --orca --fhi --bands --dos-table --crystal-band --crystal-dos`, …) and a 200 MB input cap
-- Electronic-structure plots: `--bands` (paths shown directly; k-meshes interpolated along the default or `--kpath` high-symmetry route), `--dos` (mesh-derived total DOS, now opt-in), and `--band-surf` (true 3D surface plot in the local k₁/k₂/E axes near the Fermi level with a Fermi plane, colorbar, high-symmetry corner labels and drag-to-rotate; accepts a 2D QE k-grid — symmetry-reduced wedges are expanded to the full grid from the printed symmetry matrices, the fs.x method — or a 2D fs.x `.bxsf`; defaults to every band in the E_f ± 1 eV window, with a sidebar band picker)
-- Metal rendering: ball-stick/space-fill/wireframe/polyhedral/2D modes, Blinn-Phong lighting, MSAA, depth cueing, AO and soft shadows, image/gradient/solid backgrounds, stereo and anaglyph
-- Supercell expansion, slab generation, cluster cutting, defect workflows, lattice editing
-- Crystal symmetry (space group, Wyckoff), canonical HPKOT k-paths, BZ overlay, structure summary, powder XRD
-- Band/DOS analysis with linked plots, coordination analysis, measurements, atom table
-- State persistence (`.mvis-state`) and project files (`.mvis-project`)
-- Headless conversion (`--convert`, `--convert-all`) and animation export (GIF/APNG/MP4)
+## What it reads
+
+| Kind | Files |
+|------|-------|
+| Structures | XSF, XYZ, PDB, CIF, POSCAR/CONTCAR, WIEN2k `.struct`, CRYSTAL input, FHI-aims, ORCA output, Gaussian Z-matrix |
+| Quantum ESPRESSO | `pw.x` input in all its forms (every `ibrav`, `space_group`, PWscf 1.x) and output, with forces |
+| Animations | AXSF, XYZ and PDB with several frames, relaxations and MD runs of `pw.x`, ORCA optimisations |
+| Volumetric data | XSF data grids, Gaussian cube, BXSF |
+| Bands and densities of states | `pw.x` output, `dos.x` and `projwfc.x` tables, CRYSTAL properties |
+
+Every text format may be compressed (`.gz`). The format follows from the name and the content of a file; `File > Open…` and command-line options such as `--pwo` set it by hand.
+
+## What it does
+
+- **Display**: ball-and-stick, space-filling, wireframe, polyhedra and flat styles; unit cells and supercells as in XCrySDen; up to six lights, shadows, ambient occlusion, transparency, stereo.
+- **Volumetric data**: isosurfaces, slices, colour planes with contours, molecular and Fermi surfaces, integrals over a region.
+- **Symmetry and k-paths**: space group, Wyckoff positions, Brillouin zone, and the standard paths of all 29 Bravais variants. Paths can be edited, imported and exported for Quantum ESPRESSO, VASP, Wannier90 and XCrySDen.
+- **Plots**: bands, densities of states, band surfaces and powder diffraction, with gaps, band edges and effective masses.
+- **Analysis**: distances and angles, coordination, neighbours, polyhedra, hydrogen bonds, comparison of two structures.
+- **Editing**: atoms, lattice, supercells, slabs, surface cells, clusters and defects, with undo.
+- **XCrySDen scripts**: runs and writes `scripting::` commands with fixed values (no loops or variables).
+- **Export**: PNG, PDF, SVG, EPS and PS images, GIF, APNG and MP4 animations, and structures as XSF, CIF, POSCAR, XYZ, Quantum ESPRESSO, WIEN2k and CRYSTAL input.
+
+`Help > Keyboard and Mouse` in the app lists the controls. `Shift-Command-P` finds any command by name.
+
+## Without a window
+
+```bash
+mcrysden file.xsf --export picture.png            # also .pdf .svg .eps .ps
+mcrysden run.axsf --export-anim movie.mp4         # also .gif .apng
+mcrysden file.cif --convert file.xsf
+mcrysden folder --convert-all converted --format cif
+mcrysden nscf.out --bands --export bands.pdf      # a k-point mesh is interpolated along the path
+mcrysden nscf.out --dos --export dos.pdf          # density of states of a uniform mesh
+mcrysden nscf.out --band-surf --export bands.png  # bands over a plane of k-points
+mcrysden --script picture.tcl                     # commands of mcrysden or XCrySDen
+```
+
+`mcrysden --help` describes all options.
 
 ## Documentation
 
-- `docs/ROADMAP.md` — authoritative feature-status document
-- `CHANGELOG.md` — release history
-- `AGENTS.md` — architecture and workflow notes for contributors
+- [AGENTS.md](AGENTS.md): how the code is organised, and the rules for changing it
+- [docs/ROADMAP.md](docs/ROADMAP.md): what is done and what is missing compared with XCrySDen
+- [docs/SYMMETRY_AND_KPATH.md](docs/SYMMETRY_AND_KPATH.md): conventions for symmetry and k-paths
+- [CHANGELOG.md](CHANGELOG.md): changes in each version
 
-## License
+## Licences of included code
 
-Third-party components: vendored [spglib](https://github.com/spglib/spglib) 2.7.0 and SeekPath (see `SEEKPATH_LICENSE.txt`).
+[spglib](https://github.com/spglib/spglib) 2.7.0 is included in `Sources/SpglibCore`. The k-paths follow [SeekPath](https://github.com/giovannipizzi/seekpath), see `SEEKPATH_LICENSE.txt`.

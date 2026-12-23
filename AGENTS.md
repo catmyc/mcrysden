@@ -1,101 +1,134 @@
 # AGENTS.md
 
-## Workflow: Implement -> Review-Fix Loop -> Documentation update
+Guidance for agents and people who change this repository. `CLAUDE.md` is a symlink to this file.
 
-The primary agent plans the parallel implementations, dispatches subagents, and reviews their work combined.
+mcrysden is a native macOS viewer for crystal and molecular structures, ported from XCrySDen 1.6.2.
+It is a plain SwiftPM package: Swift with AppKit, SwiftUI and Metal, plus C for parsing, bond search,
+symmetry and one rasteriser. There is no Xcode project, app bundle, nib or Info.plist.
 
-Subagents implement and fix the issues raised from review.
+## Workflow: implement, review and fix, document
 
-For multi-component features, dispatch independent subagents in parallel, review their combined output, fix findings, and repeat until clean.
+The primary agent plans parallel implementations, dispatches subagents, and reviews their combined work.
+Subagents implement, and fix the issues that the review raises.
 
-When user specifies the usage of a specific subagent type, do not use other subagents without asking.
+1. For work with several components, dispatch independent subagents in parallel. Give each one its own
+   clone or worktree and a list of files it owns, so that branches merge cleanly.
+2. The primary agent reviews the combined result and sends each issue back to the subagent session that
+   wrote the code. Repeat until the review finds nothing.
+3. When the loop is clean, update the documentation and commit. Make the smallest version bump
+   (`App.appVersion`) unless the user asks for none. The user decides larger bumps.
 
-When the review-fix loop is clean without issue, update documentation and commit. Make the smallest version bump unless the user requests no version bump. The user decides large version bumps.
+When the user names a specific subagent type, do not use another type without asking.
 
-### review-fix loop
-The primary agent reviews.
+## Build and verify
 
-The subagents fix the issues from the review.
+CI runs these commands in order on `macos-26`:
 
-Primary agent sends the issues back to relevant subagent sessions (if any) for fixing.
+```bash
+swift build
+swift test
+zsh scripts/smoke.sh     # release build and headless export; run it after render, export or CLI changes
+```
 
-## Platform And Verification
+- One test: `swift test --filter SceneTests/testXSFHappyPath`. The whole suite faster:
+  `swift test --parallel`. Most tests need a Metal device.
+- One picture without a window: `swift run mcrysden Assets/ZnS.xsf --export /tmp/zns.png`.
+- There is no linter, formatter or code generation step. Keep the build free of warnings.
+- The app supports macOS 14 and must build with compilers older than the newest one. Use only Swift 5.10
+  syntax and library, and no API newer than the macOS 14 SDK, not even behind `#available`. Keep
+  arithmetic on SIMD values in short, typed steps: older compilers give up on long expressions.
 
-- This is a macOS 14+ SwiftPM executable; there is no Xcode project and Metal/AppKit tests require macOS with a Metal device.
-- CI runs these commands in order on `macos-14`:
-  ```bash
-  swift build
-  swift test
-  zsh scripts/smoke.sh
-  ```
-- Run one XCTest with `swift test --filter SceneTests/testXSFHappyPath`.
-- `scripts/smoke.sh` performs a release build and headless export to `/tmp/mcrysden_smoke.png`; use it after render, export, CLI, or release-build changes.
-- There is no lint, formatter, typecheck, codegen, or dependency-install step beyond SwiftPM.
+## Layout
 
-## Package Boundaries
+Six targets in `Package.swift`: `MolEnvParse` (C: parsers and bond search), `SpglibCore` (vendored spglib
+2.7.0, do not edit), `MolEnvSpglib` (its façade), `BandSurfaceRaster` (C rasteriser), `MolVisApp` (the
+executable `mcrysden`) and `MolVisAppTests`, which lives in `Sources/MolVisAppTests`, not `Tests`.
 
-- `Package.swift` defines six targets: C parser/bond library `MolEnvParse`, band-surface C rasterizer `BandSurfaceRaster` (`Sources/BandSurfaceRaster/`), executable `MolVisApp`, spglib façade `MolEnvSpglib`, vendored spglib 2.7.0 library `SpglibCore` (`Sources/SpglibCore/`), and test target `MolVisAppTests` (`Sources/MolVisAppTests/`, not `Tests/`).
-- `Sources/MolVisApp/main.swift` explicitly installs the `NSApplicationDelegate`. Replacing it with a conventional `@main` delegate can leave the headless export path hanging because this SwiftPM executable has no nib or Info.plist.
-- `App.swift` owns CLI parsing, GUI/headless startup, export dispatch, the canonical format table, and the app version string. Add a force-format flag there and matching `ParseFormat` dispatch together.
-- `Parser.swift` is the main C-to-Swift bridge and also hosts Swift-only loaders. Copy `MolEnvScene` data into Swift values and free C allocations synchronously; do not retain C pointers across callbacks or async work. `Scene+Init.swift` is the intentional exception that calls the C bond heuristic when rebonding transformed structures.
-- `.out` is ambiguous: `ParseFormat.from(url:)` sniffs QE, ORCA, and FHI-aims content, with QE checked first. Standard QE projected-DOS names such as `.pdos_atm#...` are matched by full filename, not only `pathExtension`.
+| Folder in `Sources/MolVisApp` | What belongs there |
+|---|---|
+| `Application/` | Start-up, command line (`ArgumentParser`, `HeadlessRunner`), menus, command palette, documents, native scripts |
+| `Controller/` | `MainWindowController`, one extension per topic; `SceneMirror`, `LiveUpdates`, `Animation/` |
+| `Interface/` | Views. `Shell/` is the window around the canvas, `Inspector/` the sidebar, one file per group of sections |
+| `Model/` | `Scene` and its parts, camera, framing, bonds, element data |
+| `Parsing/` | Format detection, loaders, the bridge to C, `TrajectoryReader` |
+| `Rendering/` | Metal renderer, one extension per kind of object; colours, isosurfaces, level of detail |
+| `Plots/`, `Electronic/` | 2D plots, all on `PlotFrame`; the band-structure and density-of-states data and analysis behind them |
+| `Reciprocal/` | Symmetry, Brillouin zone, canonical k-paths and their export |
+| `Analysis/`, `Editing/` | Coordination, hydrogen bonds, diffraction, comparison; changes to a structure |
+| `Export/` | Images, vector graphics, animations, structure files, state files, XCrySDen scripts |
 
-## Render Invariants
+How data flows: `ParseFormat` picks a loader, `Parser` returns a `LoadedScene`, `Scene(loaded:)` adds bonds
+and symmetry. `MainWindowController` owns the current `Scene` and the live `Camera`. The sidebar edits
+`SideBarState`, which `SceneMirror` copies into the scene. The renderer draws whatever scene it is given.
 
-- Preserve `Renderer.encode(to:target:viewport:camera:)` as the single render path. Live `MTKView`, offscreen PNG, and raster-backed PDF/SVG/EPS/PS exports supply different target textures to it.
-- The compiled Metal source is the `Renderer.shaderSource` string in `Renderer.swift`. `Package.swift` explicitly excludes `Shaders.metal`; editing that file alone has no runtime effect.
-- `FrameData` must remain byte-layout-compatible with its Metal declaration. In particular, Swift `SIMD3<Float>` and Metal `float3` struct fields occupy 16-byte slots.
-- Lighting azimuth/elevation is camera-relative. `Renderer.makeFrame` converts it to world space each frame; the corner orientation-gizmo arrows are transformed into camera space before lighting. Do not reintroduce a light vector that rotates with the model.
-- Graph views (`BandGrapherView`, `DOSGrapherView`, `ColorPlaneView`) are viewport siblings of the Metal canvas. Hiding the canvas must not hide the selected graph.
+## Rendering
 
-## State And UI Traps
+- `Renderer.encode(to:target:viewport:camera:)` is the only render path. The window, all image exports,
+  printing, thumbnails and animations differ only in the texture they pass in.
+- Lines go through `drawLines`. There a `LineRecorder` collects them for PDF and SVG files, which draw them
+  again as vectors where nothing hides them.
+- `Model/SceneFraming.swift` decides how a scene is first seen, and `Interface/SceneLabels.swift` places its
+  labels, in both cases for the window and for work without one.
+- The shader is the `shaderSource` string in `RendererShaders.swift`. `Shaders.metal` is an old copy that
+  `Package.swift` excludes: editing it changes nothing.
+- `FrameData` must match its Metal declaration byte for byte. A `SIMD3<Float>` takes 16 bytes on both sides.
+- GPU buffers are kept between frames in `SceneBuffers`. When a buffer gets a new input, add that input to
+  `dropStaleBuffers(old:)`, or the picture goes stale. A test compares a kept renderer with a new one.
+- Light directions are relative to the camera, not to the model.
+- Graph views are siblings of the Metal canvas. Hiding the canvas must not hide the graph.
+- After a change of draw calls or shaders, run the tests once with `MTL_DEBUG_LAYER=1`. A missing buffer is
+  silent otherwise, but stops the app when it runs in Xcode.
+- Boundary atoms are drawn from a display-only list. They never enter `scene.atoms`, because counts,
+  selection, editing and export rely on it.
 
-- `Scene` is a value snapshot; `MainWindowController` owns the live `Camera`. State files may optionally serialize a camera, but opening without one reframes the view.
-- `SideBarState` properties call `onChange` synchronously from `didSet`. Mirroring values back into state can recurse; preserve `isSyncingState`, and set `isReloadingFrame` before assigning `state.frameIndex`.
-- Controller tests must use `MainWindowController(scene: ..., showWindow: false)`. Presenting and closing a real AppKit window in XCTest leaves asynchronous `_NSWindowTransformAnimation` teardown that can crash later tests.
-- Supercell expansion is refused above `Scene.superCellAtomCap` (500,000 atoms); keep failure non-fatal and leave the scene unchanged.
+## State and interface
 
-## Key Modules
+- Setting a property of `SideBarState` calls `onChange`, and with it `syncFromState()`, at once. When the
+  code shows a scene value in the sidebar, use `state.show(_:in:)` inside `holdingSync`, or the change
+  comes back as if the user had made it.
+- A new control that edits the scene needs a row in `SceneMirror.all`. Without it the control does nothing.
+  A test compares the table with the two types.
+- What state files, projects and XCrySDen scripts restore is listed once, in `SceneSetting.all`. Without a
+  row there a setting is lost on saving. Files of older versions must still open.
+- Assign `scene` once per change. Each assignment compares and rebuilds what depends on it.
+- Work that can take longer than a frame belongs in a `LatestJob` in `LiveUpdates`: off the main thread,
+  delivered on it, and dropped when a newer request exists.
+- Number fields accept a decimal comma and always show a point. Never format or read scientific numbers
+  with the user's locale.
+- Controller tests use `MainWindowController(scene:showWindow:)` with `showWindow: false`. Closing a visible
+  window in a test leaves an animation behind that can crash a later test.
+- `main.swift` installs the application delegate by hand. With `@main` the headless export can hang,
+  because there is no nib or Info.plist.
 
-| File | Role |
-|------|------|
-| `App.swift` | CLI, GUI lifecycle, menu bar, export dispatch |
-| `Parser.swift` | C-to-Swift bridge, format detection, all loaders |
-| `Model.swift` | `Scene`, `Atom`, `Cell`, `Camera`, display enums |
-| `Scene+Init.swift` | `LoadedScene` → `Scene` conversion, supercell/slab |
-| `MainWindowController.swift` | Window, sidebar, viewport, playback, state sync, adaptive scale-indicator placement/export |
-| `SideBar.swift` | SwiftUI sidebar: display, k-path, supercell, slab, animation, structure summary |
-| `SideBarState.swift` | `ObservableObject` state: all `@Published` fields, route editing |
-| `Renderer.swift` | Metal renderer: atoms, bonds, cell, axes, BZ, isosurfaces, k-path |
-| `Renderer2D.swift` | Metal 2D primitives |
-| `LabelOverlayView.swift` | Shared AppKit label/scale-bar compositing for live and raster-backed export |
-| `ScaleIndicator.swift` | Adaptive 1-2-5 Å/nm scale from validated camera/viewport geometry |
-| `KPath.swift` | k-path interpolation; QE crystal/crystal_b/tpiba_b, Wannier90, KPF, and VASP export |
-| `CrystalSymmetry.swift` | Spglib analysis: space group, Wyckoff, standardized cells |
-| `HPKOT.swift` | SeekPath 2.1 canonical paths for all 29 Bravais variants |
-| `StateStore.swift` | `.mvis-state` JSON serialization, including optional validated camera/bookmark persistence |
-| `StructureSummary.swift` | Lattice, composition, density, symmetry data model |
-| `ElementTable.swift` | CPK colors, covalent/vdw radii, atomic masses |
-| `CoordinationAnalysis.swift` | Periodic image-aware coordination shells/CN, neighbor readout |
-| `Reciprocal.swift` | Reciprocal lattice, scale-safe Double math, G-star enumeration |
-| `BrillouinZone.swift` | BZ polyhedron construction, caching, centering detection |
-| `BandAnalysis.swift` | Band-analysis engine: VBM/CBM, gap, metallicity, effective masses |
-| `DOSAnalysis.swift` | DOS-analysis engine: band center, width, gap, spin, electron-count consistency |
+## Data
 
-## Tests And Fixtures
+- C code returns a `MolEnvScene`. Copy it into Swift values and free it before returning. Never keep a C
+  pointer. C errors come from the thread-local `molenv_last_error`.
+- A malformed file becomes a `ParseError` that names the file and the reason. It must never trap, hang or
+  allocate without limit. Check sizes and counts before using them.
+- To add a format: a case in `ParseFormat` with its detection, a loader, and a row in the format table in
+  `App+CommandLine.swift`. `.out` is ambiguous and is recognised by content, Quantum Espresso first.
+- Bonds follow XCrySDen: two atoms are bonded within the sum of their covalent radii × 1.05
+  (`Scene.defaultBondFactor`). `molenv_bonds.c` finds them in linear time.
+- Supercells above `Scene.superCellAtomCap` (500,000 atoms) are refused, and the scene stays as it was.
+- `XcrysdenScript` runs XCrySDen's `scripting::` commands. There is no Tcl interpreter: what `TclReader`
+  cannot read as fixed values is refused before anything runs.
+- XCrySDen is the reference for behaviour. When a result looks odd, check its source before changing ours.
 
-- Fixtures are loaded from `Sources/MolVisAppTests/Fixtures` using `#file`-relative URLs; do not assume the process working directory inside tests.
-- Snapshot tests render 64x64 Metal textures and compare FNV-1a hashes in `Fixtures/golden`. Regenerate intentional visual changes with:
+## Tests
+
+- Fixtures are found relative to `#file`, never through the working directory.
+- `SnapshotTests` compares 200×150 pictures with the PNG files in `Fixtures/golden` and allows small
+  differences between GPUs. After an intended change:
   ```bash
   MCRYSDEN_REGENERATE=1 swift test --filter SnapshotTests
   ```
-  Review the changed hashes, then rerun snapshots without the environment variable.
-- The tracked suite contains 36 tests. Keep at most 64 focused tests; consolidate or replace a lower-value case before adding new coverage. When approaching the cap, prefer merging related lower-value cases into broader consolidated tests.
-- Parser failures must become `ParseError` with a useful path/reason; malformed user files must not trap. C parsers report details through thread-local `molenv_last_error`.
+  Look at every changed picture before committing it.
+- Prefer a few tests of real behaviour over many of details. A test for a bug must fail without the fix.
 
-## References
+## Documentation
 
-- `docs/superpowers/specs/2026-07-06-mcrysden-design.md` explains the original render and bridge design, but it predates several implemented formats and UI features. Prefer `Package.swift`, CI, scripts, and current source when it conflicts.
-- `docs/ROADMAP.md` is the authoritative feature-status document. Update it after each implementation commit.
-- `CHANGELOG.md` follows Keep a Changelog. Add entries for each released version.
-- `docs/SYMMETRY_AND_KPATH.md` documents the symmetry and canonical-path contract.
+- `docs/ROADMAP.md` is the status of every feature. Update it with each change of behaviour.
+- `CHANGELOG.md` follows Keep a Changelog, with an entry for every version.
+- `docs/SYMMETRY_AND_KPATH.md` is the contract for symmetry and canonical paths.
+- `docs/superpowers/specs/` holds the original design. It is older than most of the code.

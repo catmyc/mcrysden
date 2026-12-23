@@ -1,10 +1,28 @@
 # mcrysden roadmap
 
-Last updated: **2026-09-13 (v1.2.18: adversarial-review hardening for band-surface energy overflow, frame-indexed input caps, bounded-reader I/O errors, atomic animation writes, and C rasterizer bounds; 122 focused tests)**.
+Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the readers and the plots; 245 tests)**.
 
 Status legend: `[x]` done · `[~]` partly done · `[ ]` todo. "file" = an example input is on hand for immediate test.
 
-Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mesh→path interpolation (shifted grids, TR-unfolded half meshes on x/y/z with full-vector negation and magnetization-aware TR gating, Cartesian-conversion rejection), QE fixed-width adjacent-signed k headers and repeated Cartesian/crystal k-list handling, band-surface construction (mesh-derived regions, 2D-plane validation, decode validation, renderable energy bounds), z-buffered rendering (depth occlusion, Fermi domain, plot-local fills, premultiplied alpha, coplanar-band visibility, quad-rasterized translucent planes, WYSIWYG export orientation), state-file orientation persistence, atomic GIF/MP4/APNG replacement, fail-closed input-size limits, and the existing band/DOS/bond regressions are covered by a passing 122-test suite.
+v1.2.19 was verified with 245 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
+
+## v1.2.19 rebuild
+- [x] Window: sidebar with five tabs that lists only the sections the open file can use, customisable toolbar, status bar, selection panel, start page, playback bar, command palette and help window. Dark and light appearance.
+- [x] Structure of the code: one folder per topic, one table (`SceneMirror.all`) between sidebar and scene, one table (`SceneSetting.all`) for everything that state files, projects and scripts restore, background work in `LatestJob`s.
+- [x] Rendering: buffers kept between frames, spheres and sticks as fine as their size on screen needs, two-coloured bonds, atoms repeated on the faces of the cell, see-through layers, real shadows from a shadow map, shading by neighbouring atoms, up to six coloured lights.
+- [x] Camera: views fitted to everything that is drawn, zoom to the pointer, roll, keyboard navigation, `[100]`, `[010]`, `[001]`, `[110]` and `[111]`; window, exports, thumbnails and animations share one framing.
+- [x] Bond search in linear time up to 500,000 atoms, with XCrySDen's rule and an adjustable factor.
+- [x] Readers compared with XCrySDen: all QE inputs and outputs, all WIEN2k lattices, CRYSTAL geometry blocks including `CLUSTER`, `SUPERCEL` and layer groups, CIF files with only a space group, XYZ animations, PDB models, gzip for every format. Incomplete files open as far as possible with a notice.
+- [x] Plots on one shared frame; band gaps, effective masses and spin moments recalculated from corrected rules; one bar per band for uniform meshes.
+- [x] XCrySDen scripts: the `scripting::` commands for opening files, changing the view and saving pictures, read and written.
+- [x] PDF and SVG contain all lines and labels as vectors and leave out what atoms or surfaces hide.
+- [x] Tests compare small PNG pictures with a tolerance. CI moved to `macos-26`; it had never passed its build step.
+
+### Known gaps
+- [ ] Tcl loops, variables, procedures and filters in XCrySDen scripts. Such scripts are refused with the line number; 10 of the 12 example scripts need them.
+- [ ] FHI98MD `inp.ini` files and the text outputs of Gaussian (`.g98`, `.g98_out`).
+- [ ] A vector form of plots in SVG, EPS and PS; only PDF has one.
+- [ ] A colour plane exported from the window lies in the structure, while the command line draws it as a plot.
 
 ## v1.2.18 adversarial-review hardening
 - [x] Band-surface energy normalization uses `Double` bounds validation; finite huge (`±3e38 eV`) BXSF inputs no longer overflow the Float range and feed NaN geometry to AppKit. Projected points are checked before CoreGraphics/C rasterization.
@@ -43,7 +61,7 @@ Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mes
 
 ### State & export
 - [x] `StateStore` save/load (`.mvis-state` flat JSON: appearance, visible layers, supercell/slab/frame, volumetric controls, k-path route/sampling, lighting, and optional camera). CLI load + headless `--export` honor saved supercell/slab/frame
-- [x] Export: raster PNG plus raster-backed PDF/SVG/EPS/PS containers
+- [x] Export: PNG, PDF and SVG with vector lines and labels (v1.2.19), and EPS/PS around a picture
 
 ### Tests
 - [x] 33 focused tests (cap raised to 64): consolidated parser-family and scene workflows, renderer/raster/vector export, orientation-gizmo lighting, snapshot (FNV-1a pixel hash vs. committed goldens), state and camera-bookmark persistence, HPKOT's 29-variant oracle, periodic measurements and coordination distributions, atom-coordinate editing, animation-frame lifecycle, all-system CRYSTAL expansion, rendering quality, QE `tpiba_b` export, polyhedron volume/distortion oracles, two-structure RMSD matching, atom-table region/expression filters, and bond-distance labels. `MCRYSDEN_REGENERATE=1` regenerates goldens.
@@ -100,7 +118,7 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 
 - [x] GUI Save State As and Export menu actions with constrained output types, source-alias protection, sheet-based error reporting, atomic writes, and visible-layer-aware canvas export including element labels and BZ landmarks.
 - [x] Direct fractional-coordinate k-path editing with Apply/focus-loss commits, round-trip-safe coordinate drafts, provenance-aware undo, atomic route publication, and Sidebar-to-BZ selected-node highlighting.
-- [x] Structure summary panel with lattice lengths/angles, volume, Hill-sorted formula, density, atom counts, and symmetry data; uses base atoms/cell for periodic crystals and marks incomplete asymmetric-unit inputs.
+- [x] Structure summary panel with lattice lengths/angles, volume, formula in the usual order (Hill order for organic compounds, v1.2.19), density, atom counts, and symmetry data; uses base atoms/cell for periodic crystals and marks incomplete asymmetric-unit inputs.
 - [x] User-configurable per-segment k-path sampling with a 2…200 sidebar stepper, persistence in `.mvis-state`, and load-time clamping.
 
 ## Proposed function backlog
@@ -145,7 +163,7 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 - [x] Total DOS reconstruction from QE band meshes (v1.2.9): Gaussian broadening uses QE k-point weights and spin channels directly; molecules use states/eV, 1D systems states/(eV·Å), 2D crystals states/(eV·Å²), and 3D crystals states/(eV·Å³), with QE cell measures parsed from `crystal axes`/`CELL_PARAMETERS` and shown in the DOS graph.
 - [x] Electronic-structure plot selection (v1.2.10): `--bands` shows a band path directly and interpolates a uniform k-mesh along the default canonical route (or the `--kpath` route) via periodic trilinear interpolation of the axis-aligned MP mesh; `--dos` reconstructs the mesh-derived total DOS on request; `--band-surf` builds a true 3D surface plot in rotated k₁/k₂/E axes (physical Å⁻¹ k-axis units when the cell is known), with a base plane, Fermi plane, drag-to-rotate, print and PNG/vector export. Band surfaces require a 2D k-mesh — exactly two non-degenerate sampling axes, the typical slab calculation; the gate is on the k-mesh sampling, not the physical dimensionality (QE slab outputs usually report `periodicDim == 3` with a vacuum axis while sampling only two k directions, and those are accepted; bulk 3D meshes are rejected). By default the 2 bands closest to E_f are plotted; the sidebar band picker selects specific bands or the N closest. Derived data survives GUI re-parses (frame changes, revert). v1.2.11 correctness pass: TR-reduced half meshes are detected (per-axis closing-gap validation) and unfolded for single-spin calculations, shifted grids interpolate correctly across their closing cell, the surface domain is derived from the two active mesh axes (one reciprocal primitive cell) and validated against the sampled 2D plane, the plot rasterizes with a CPU z-buffer (crossing bands, depth-tested axes/Fermi plane, E_f domain gating), axes are labelled k₁/k₂, the energy axis scales relative to the reciprocal-plane extent, export/print honors the interactive rotation (persisted `bandSurfaceOrientation`), and persisted surfaces are validated on decode and before drawing. v1.2.12/1.2.13 correctness rounds: TR unfolding negates the FULL k-vector on ANY reduced axis (y/z included, degenerate axes must be TR-invariant), reduced meshes are rejected for magnetic/SOC/noncollinear calculations via a parser-set `timeReversalSymmetric` gate, the base plane no longer writes depth (coplanar bands at `energyMin` render instead of z-fighting), and the translucent base/Fermi planes are rasterized as single quads (no shared-diagonal double blend). v1.2.14 TR-classification hardening: `timeReversalSymmetric` defaults to false (unknown) for metadata-less structures and legacy state files, TR markers are scanned only from the last `Program PWSCF` banner (earlier calculations in concatenated output don't veto the selected mesh), and echoed `lspinorb`/`total magnetization` values are parsed so `.false.`/0.00 echoes don't falsely break TR. v1.2.15: zero-magnetization noncollinear/SOC runs preserve TR (QE INPUT_PW enforces TRS), so the mode only vetoes unfolding when the run is actually magnetized (nonzero starting/total magnetization or atomic moments); the calculation boundary accepts both banner spellings (starts form and bare version form) while excluding mention/exit lines.
 - [x] Band-surface full-grid reconstruction and fs.x input (v1.2.16): QE symmetry matrices (with per-operation time reversal) and the echoed `K_POINTS` grid spec are parsed, and symmetry-reduced wedges are expanded to the full Monkhorst-Pack grid with the fs.x `fill_fs_grid` reconstruction (rotational part only, global plus per-operation TR, half-step shift convention, non-uniform-weight wedge upgrade). A 2D-slab fs.x `.bxsf` (vacuum axis with one node or the duplicated periodic endpoint) is sliced directly into the band-surface plot with original band numbering preserved. The plot adds a viridis colorbar, Fermi-level marker, band legend, and metric-aware reciprocal-corner labels (Γ-X-Y-M quadrant for square/rectangular, Γ/Γ+b₁/Γ+b₂/Γ+b₁+b₂ for hexagonal), with an E_f ± 1 eV default band window (VBM/CBM manifolds for insulators) and sheet-count-adaptive sampling density.
-- [x] Band VBM/CBM, direct/indirect gap, metallicity, and effective masses plus DOS center, width, gap estimate, spin moment, and electron-count consistency are surfaced with explicit unavailable/insufficient-data states and text/CSV export. Band extrema and estimated DOS gap edges are linked to graph markers. The combined band+DOS report (v1.1.44) adds "Gap agreement" and "Band-edge agreement" cross-check rows.
+- [x] Band VBM/CBM, direct/indirect gap, metallicity, and effective masses plus DOS center, width, gap estimate, spin moment, and occupied states are surfaced with explicit unavailable/insufficient-data states and text/CSV export. Band extrema and estimated DOS gap edges are linked to graph markers. The combined band+DOS report (v1.1.44) adds "Gap agreement" and "Band-edge agreement" cross-check rows.
 - [x] Projected species/orbital coloring (v1.1.44): QE projwfc filenames (`pdos_atm#N(Species)_wfc#M(orbital)`, `pdos_tot` + spin suffixes) enrich DOS series labels with species+orbital character, and the DOS grapher colors projected series by orbital (s/p/d/f fixed palette) with the legend showing the projection labels. Band-side projected coloring stays unavailable because QE `.out` band tables carry no projection weights.
 
 ### Volumetric data and rendering
@@ -155,10 +173,10 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 - [x] Configurable colormaps (viridis/turbo/inferno/grayscale) and contour-level counts for the color plane, persisted and backward compatible.
 - [x] Volume slices (v1.1.38): arbitrary fractional-plane samples of the 3D field rendered as depth-tested colormap textures (masked samples transparent), up to 3 per scene.
 - [x] Color-plane compositing (v1.1.38): the 2D grid renders as a textured quad inside the Metal scene with structure/isosurfaces, with optional 3D marching-squares contour lines; the fullscreen canvas swap is removed.
-- [x] Standard crystallographic `[100]`/`[110]`/`[111]` camera views.
+- [x] Standard crystallographic `[100]`/`[010]`/`[001]`/`[110]`/`[111]` camera views.
 - [x] Three document-scoped named camera bookmark slots with save, recall, and clear actions; exact validated presentation/projection restoration; disabled recalls for empty slots; and optional `.mvis-state` persistence.
 - [x] Adaptive scale indicators (v1.1.33): persisted opt-in Show Scale with an adaptive 1-2-5 Å/nm bar, orthographic-span and perspective camera-center-plane conventions, orbit/zoom/viewport-stable placement, shared live/raster/raster-backed-vector label compositing, and suppression for graph/color-plane views or invalid geometry.
-- [x] Rendering quality (v1.1.35): persisted configurable line widths, scene-object transparency, depth cueing, bounded ambient-occlusion and soft-shadow approximations with quality levels, publication presets and `--preset`, plus the v1.1.34 live/export MSAA controls and safe device fallback. Defaults preserve prior rendering.
+- [x] Rendering quality (v1.1.35): persisted configurable line widths, scene-object transparency, depth cueing, ambient occlusion and shadows (drawn since v1.2.19; the approximations of v1.1.35 never reached the picture), publication presets and `--preset`, plus the v1.1.34 live/export MSAA controls and safe device fallback. Defaults preserve prior rendering.
 - [x] Higher-resolution labels and true vector export for cells, BZs, k-paths, and graphs (v1.1.40: PDF/SVG exports carry real vector primitives for the cell frame, BZ wireframe, k-path route, axes, displacement arrows, and labels; band/DOS/color-plane graphs export as true-vector PDF; EPS/PS remain raster-backed); image backgrounds (v1.1.40: fullscreen image backdrop with sidebar picker, scale-to-cover, silent fallback, persistence); printing (v1.1.40: File → Print… for the Metal scene and graphs); and stereo/anaglyph rendering (v1.1.40: red-cyan / green-magenta dual-eye merge, MSAA-resolved, persisted, off by default).
 
 ### Animation, conversion, and extensibility
@@ -200,16 +218,16 @@ Audit of XCrySDen 1.6.2's function inventory against mcrysden (≈94 items: 68 d
 - [x] **Unit-of-repetition toggle** — display full unit-cell content (atoms crossing borders) vs. translational asymmetric unit
 - [x] **Crystal cells as rods** — rod-style cell rendering with a `rod_factor` setting (currently lines-only)
 - [x] **Unicolor bonds** — display all bonds in one configurable color (bonds currently inherit atom colors)
-- [x] **Tessellation factor** — geometry-quality setting for spheres/cylinders/polyhedra (currently fixed)
-- [x] **Multi-light setup** — XCrySDen supports up to 6 adjustable lights; mcrysden has a single light + material sliders
+- [x] **Tessellation factor** — geometry-quality setting for spheres/cylinders/polyhedra (v1.2.19: automatic by default, from the size on screen)
+- [x] **Multi-light setup** — XCrySDen supports up to 6 adjustable lights; since v1.2.19 all of them have their own colour, direction and strength
 - [x] **Periodic-table dialog** — labelled element palette, matching XCrySDen's element selector
 
 ### Tier 2 — format interop (no external binaries; moderate effort)
 - [x] **CRYSTAL properties file (`fort.9`/band-DOS units)** — reader for band widths, DOS/projected DOS, and band-structure plots (feature set exists via QE band/DOS inputs; adds the CRYSTAL native path)
 - [x] **WIEN2k `.struct` export** (was read-only)
 - [x] **Gaussian Z-matrix input** (`.gzmat`, per XCrySDen convention)
-- [x] **XCrySDen scripting-file save/load compatibility** (`.tcl` dialect subset; mcrysden's line-script engine handles the rest)
-- [x] **`Save CRYSTAL-95/98/03 input`** and **`New CRYSTAL input`** file-out forms
+- [x] **XCrySDen scripting-file save/load compatibility** (v1.2.19: XCrySDen's own `scripting::` commands without loops and variables; the settings files of earlier versions still load)
+- [x] **CRYSTAL input export** — one geometry block that CRYSTAL and this app read (v1.2.19). It replaces the variants for CRYSTAL-95/98/03, which CRYSTAL could not read.
 
 ### Tier 3 — external-job integration (depends on third-party binaries/suite; low priority)
 - [ ] **WIEN2k "Calculate & Render Density"** — interactive region pick → generate `in5`/`lstart` input → run WIEN2k → render results
