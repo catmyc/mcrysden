@@ -218,4 +218,41 @@ final class SyncTests: XCTestCase {
         scheduler.displayDidRefresh()
         XCTAssertEqual(pictures, 1, "a closed window draws nothing")
     }
+
+    /// The window must not wait for the bonds of a large structure while the slider moves.
+    func testBondsOfALargeStructureFollowTheSlider() {
+        // A cube of atoms 2.4 Å apart. Silicon bonds up to 2.22 Å times the bond factor.
+        let side = 18
+        var scene = Scene()
+        for index in 0..<side * side * side {
+            let place = SIMD3<Float>(Float(index % side), Float(index / side % side), Float(index / side / side))
+            scene.atoms.append(Atom(coord: place * 2.4, atomicNumber: 14, label: "Si"))
+        }
+        scene.baseAtoms = scene.atoms
+        XCTAssertGreaterThan(scene.atoms.count, MainWindowController.atomsForImmediateBonds)
+        let controller = MainWindowController(scene: scene, showWindow: false)
+        controller.toggleSelection(7)
+        controller.camera.distance = 123
+        for factor in [Float(1.0), 1.1, 1.2] { controller.state.bondFactor = factor }
+        XCTAssertEqual(controller.scene.bondFactor, Scene.defaultBondFactor, "the search is still running")
+
+        func waitForBonds() {
+            let end = Date(timeIntervalSinceNow: 20)
+            while controller.live.bonds.isRunning, Date() < end {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+            }
+        }
+        waitForBonds()
+        XCTAssertEqual(controller.scene.bondFactor, 1.2, "the last position of the slider counts")
+        XCTAssertEqual(controller.scene.bonds.count, 3 * side * side * (side - 1))
+        XCTAssertEqual(controller.scene.baseBonds, controller.scene.bonds)
+        XCTAssertEqual(controller.scene.selectedAtoms, [7])
+        XCTAssertEqual(controller.camera.distance, 123)
+
+        controller.state.bondFactor = 9
+        XCTAssertEqual(controller.state.bondFactor, 1.5, "the largest factor that is accepted")
+        waitForBonds()
+        XCTAssertEqual(controller.scene.bondFactor, 1.5)
+        XCTAssertFalse(controller.live.bonds.isRunning)
+    }
 }

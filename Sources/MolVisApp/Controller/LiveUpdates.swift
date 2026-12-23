@@ -37,6 +37,9 @@ final class LiveUpdates {
 
     // MARK: - Analysis of the shown scene
 
+    let bonds = LatestJob()
+    /// The reason for missing bonds that is on screen.
+    var bondProblem: String?
     /// The atoms and criteria behind `scene.hbondPairs`.
     var hbondInputs: HbondInputs?
 
@@ -61,7 +64,8 @@ final class LiveUpdates {
         playback?.timer.invalidate()
         playback = nil
         frames?.cancelPrefetch()
-        let jobs = [symmetry, indexing, thumbnails, metrics, trails, xrd, region, distribution, polyhedra, comparison]
+        let jobs = [symmetry, indexing, thumbnails, metrics, trails, bonds, xrd, region,
+                    distribution, polyhedra, comparison]
         for job in jobs { job.cancel() }
     }
 }

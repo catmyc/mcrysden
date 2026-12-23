@@ -40,8 +40,20 @@ extension MainWindowController {
         updateDisplacementArrows()
         updateLabels()
         refreshShell()
+        showBondProblem()
         state.show(scene.measurementResult?.summary ?? "", in: \.measurementSummary)
         state.show(buildForceSummary(), in: \.forceSummary)
         syncAtomTableSelection()
+    }
+
+    /// Says over the viewport why a structure is shown without bonds.
+    private func showBondProblem() {
+        guard live.bondProblem != scene.bondProblem else { return }
+        live.bondProblem = scene.bondProblem
+        if let problem = scene.bondProblem {
+            shell.model.show(Notice(subject: .bonds, symbol: "exclamationmark.triangle.fill", text: problem))
+        } else {
+            shell.model.dismissNotice(on: .bonds)
+        }
     }
 }

@@ -90,6 +90,8 @@ extension MainWindowController {
             scene = next
             if editorWasOpen { camera = next.camera }
             showGraphs(of: next, after: previous)
+            // "Apply" in the lattice section must not give this frame the cell of another one.
+            if previous.cell != next.cell { resetLatticeParameters() }
             if editorWasOpen || previous.cell != next.cell { refreshStandardCrystalViewAvailability() }
             refreshBasisTransformAvailability()
             updateContentVisibility()

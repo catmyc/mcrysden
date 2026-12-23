@@ -214,6 +214,7 @@ extension MainWindowController {
             self?.restoreSceneForUndo(currentScene, actionName: actionName)
         }
         window.undoManager?.setActionName(actionName)
+        if currentScene.cell != scene.cell { resetLatticeParameters() }
         runCoordinateEditLifecycle()
         // The undone scene has the look and the supercell from the time of the edit. The sidebar
         // still shows what the user chose since then.
@@ -356,34 +357,23 @@ extension MainWindowController {
             // Re-mirror the (possibly remapped) route into the sidebar.
             state.replaceKPath(points: scene.kPathPoints, breaks: scene.kPathBreaks,
                                provenance: scene.kPathProvenance, signature: scene.kPathSignature)
-            if let params = scene.cellParameters {
-                let saved = state.onChange
-                state.onChange = nil
-                state.latticeA = params.a
-                state.latticeB = params.b
-                state.latticeC = params.c
-                state.latticeAlpha = params.alpha
-                state.latticeBeta = params.beta
-                state.latticeGamma = params.gamma
-                state.onChange = saved
-                state.refreshKPathMetrics(for: scene.cell)
-            }
+            resetLatticeParameters()
+            state.refreshKPathMetrics(for: scene.cell)
         }
         return ok
     }
 
-    /// Prefill the lattice fields from the current cell (no-op when non-crystalline).
+    /// Shows the lattice parameters of the displayed cell, if there is one.
     func resetLatticeParameters() {
-        guard let params = scene.cellParameters else { return }
-        let saved = state.onChange
-        state.onChange = nil
-        state.latticeA = params.a
-        state.latticeB = params.b
-        state.latticeC = params.c
-        state.latticeAlpha = params.alpha
-        state.latticeBeta = params.beta
-        state.latticeGamma = params.gamma
-        state.onChange = saved
+        guard let cell = scene.cellParameters else { return }
+        holdingSync {
+            state.show(cell.a, in: \.latticeA)
+            state.show(cell.b, in: \.latticeB)
+            state.show(cell.c, in: \.latticeC)
+            state.show(cell.alpha, in: \.latticeAlpha)
+            state.show(cell.beta, in: \.latticeBeta)
+            state.show(cell.gamma, in: \.latticeGamma)
+        }
     }
 
     /// Insert an atom at the interstitial fractional/Cartesian position from state.

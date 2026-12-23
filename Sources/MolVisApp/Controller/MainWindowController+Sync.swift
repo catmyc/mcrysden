@@ -66,6 +66,7 @@ extension MainWindowController {
             applyGraphSettings()
             rebuildBandSurface()
         }
+        findBondsInBackground()
         updatePowderXRD()
         refreshRegionIntegrals()
         setNeedsRender()
@@ -87,10 +88,7 @@ extension MainWindowController {
         // The orbital comes first: it can move the iso level that is pushed after it.
         var changed = selectOrbital(in: &next)
         if SceneMirror.pushAll(from: state, into: &next) { changed = true }
-        if state.bondFactor != next.bondFactor {
-            next = next.withBondFactor(state.bondFactor)
-            changed = true
-        }
+        if applyBondFactor(to: &next) { changed = true }
         var geometry = GeometryChange()
         geometry.displayedAtoms = applySupercellAndSlab(to: &next)
         geometry.vacuum = applyVacuum(to: &next)
@@ -335,6 +333,52 @@ extension MainWindowController {
             reciprocalStructureOrthographic = nil
         }
         return true
+    }
+
+    // MARK: - Bonds
+
+    /// Up to this many atoms, the search for bonds takes a few milliseconds.
+    static let atomsForImmediateBonds = 5_000
+
+    /// Finds the bonds of a small structure for the factor in the sidebar. A large structure keeps
+    /// its bonds until `findBondsInBackground` has new ones.
+    private func applyBondFactor(to next: inout Scene) -> Bool {
+        // Show the value that the scene uses. A search for one out of range would never end.
+        let range = Scene.bondFactorRange
+        let factor = state.bondFactor.isFinite
+            ? min(max(state.bondFactor, range.lowerBound), range.upperBound) : next.bondFactor
+        state.show(factor, in: \.bondFactor)
+        guard factor != next.bondFactor,
+              max(next.atoms.count, next.baseAtoms.count) <= Self.atomsForImmediateBonds else { return false }
+        next = next.withBondFactor(factor)
+        return true
+    }
+
+    /// Finds the bonds of a large structure. Only one search runs at a time, and it is not stopped
+    /// when the slider moves on: the bonds then follow the slider as fast as they can be found, and
+    /// end up at its last position.
+    private func findBondsInBackground() {
+        guard state.bondFactor != scene.bondFactor, !live.bonds.isRunning else { return }
+        let searched = scene
+        let factor = state.bondFactor
+        live.bonds.start(work: { _ in searched.withBondFactor(factor) }, deliver: { [weak self] found in
+            self?.installBonds(of: found)
+        })
+    }
+
+    private func installBonds(of found: Scene) {
+        let hasSameAtoms = scene.atoms == found.atoms && scene.baseAtoms == found.baseAtoms
+            && scene.cell == found.cell && scene.superCell == found.superCell
+        // Without a difference nobody waits for these bonds: another structure was opened.
+        if hasSameAtoms, state.bondFactor != scene.bondFactor {
+            var next = scene
+            next.bondFactor = found.bondFactor
+            next.baseBonds = found.baseBonds
+            next.setBonds(BondSearch(bonds: found.bonds, problem: found.bondProblem))
+            scene = next
+        }
+        // Draws them, and searches again if the slider or the atoms have changed since.
+        syncFromState()
     }
 
     // MARK: - Hydrogen bonds

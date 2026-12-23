@@ -6,11 +6,12 @@ import simd
 final class AnimationFrameTests: XCTestCase {
     typealias Scene = MolVisApp.Scene
 
-    /// A cubic crystal of `atoms` carbon atoms that drifts and deforms a little in every frame.
+    /// A cubic crystal of `atoms` carbon atoms that drifts, deforms and grows a little in every frame.
     private func trajectory(atoms: Int = 8, frames: Int = 6) throws -> URL {
-        var text = "ANIMSTEPS \(frames)\nCRYSTAL\nPRIMVEC\n8 0 0\n0 8 0\n0 0 8\n"
+        var text = "ANIMSTEPS \(frames)\nCRYSTAL\n"
         for frame in 1...frames {
-            text += "PRIMCOORD \(frame)\n\(atoms) 1\n"
+            let side = 8 + Double(frame) * 0.1
+            text += "PRIMVEC \(frame)\n\(side) 0 0\n0 \(side) 0\n0 0 \(side)\nPRIMCOORD \(frame)\n\(atoms) 1\n"
             for atom in 0..<atoms {
                 let x = Double(atom % 2) * 1.5 + Double(frame) * 0.1
                 let y = Double((atom / 2) % 2) * 1.5 + (atom == 0 ? Double(frame) * 0.05 : 0)
@@ -50,6 +51,7 @@ final class AnimationFrameTests: XCTestCase {
             XCTAssertEqual(controller.scene.atoms, direct.atoms, route)
             XCTAssertEqual(controller.scene.bonds, direct.bonds, route)
             XCTAssertEqual(controller.scene.cell, direct.cell, route)
+            XCTAssertEqual(controller.state.latticeA, direct.cellParameters?.a, route)
             XCTAssertEqual(controller.scene.opacity, 0.5, route)
             // The symmetry follows a moment later, and with it the path through the Brillouin zone.
             wait("the symmetry after \(route)") { controller.scene.crystalSymmetry != nil }
