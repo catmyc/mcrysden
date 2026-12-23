@@ -143,6 +143,53 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(state.canUndo)
     }
 
+    // MARK: Tables
+
+    @MainActor
+    func testTablesSortFilterAndEditWhatTheyShow() throws {
+        let atoms = [(14, 0), (8, 3), (8, 1.6)].map { number, x in
+            Atom(coord: SIMD3(Float(x), 0, 0), atomicNumber: number, label: "")
+        }
+        let cell = Cell(a: SIMD3(10, 0, 0), b: SIMD3(0, 10, 0), c: SIMD3(0, 0, 10))
+        let table = AtomTableView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+        table.update(atoms: atoms, cell: cell, selectedAtoms: [1])
+        func atomsMatching(_ filter: String) -> [Int] {
+            table.searchField.stringValue = filter
+            table.searchChanged(table.searchField)
+            return table.filteredAtomIndices
+        }
+
+        table.tableView.sortDescriptors = [NSSortDescriptor(key: AtomTableView.colX.rawValue, ascending: false)]
+        XCTAssertEqual(table.filteredAtomIndices, [1, 2, 0])
+        XCTAssertEqual(table.tableView.selectedRowIndexes, [0], "the selection follows its atom")
+        XCTAssertEqual(atomsMatching("o x>1,5"), [1, 2])
+        XCTAssertEqual(atomsMatching("a<=0.16"), [2, 0])
+        XCTAssertEqual(atomsMatching("sphere:0;0;0;1,7"), [2, 0])
+        XCTAssertEqual(atomsMatching("x>1.5.2"), [], "a mistyped limit must not look like a result")
+        XCTAssertTrue(table.statusField.stringValue.contains("x>1.5.2"))
+        XCTAssertEqual(atomsMatching(""), [1, 2, 0])
+
+        var commits: [String] = []
+        table.onCommitEdit = { _, _, text in
+            commits.append(text)
+            return .accepted
+        }
+        let x = try XCTUnwrap(table.tableView.tableColumn(withIdentifier: AtomTableView.colX))
+        for typed in [table.value(atRow: 0, columnIdentifier: AtomTableView.colX), "5,43", "5,4,3"] {
+            table.tableView(table.tableView, setObjectValue: typed, for: x, row: 0)
+        }
+        XCTAssertEqual(commits, ["5.43"], "neither an unchanged cell nor garbage changes an atom")
+        XCTAssertNotNil(table.lastRejectionReason)
+
+        let neighbors = NeighborTableView(frame: NSRect(x: 0, y: 0, width: 700, height: 400))
+        neighbors.update(analysis: try XCTUnwrap(CoordinationAnalyzer.analyze(atoms: atoms, cell: nil, periodicDim: 0,
+                                                                              radiusScale: 1.15)), atoms: atoms)
+        neighbors.searchField.stringValue = "src:3"
+        neighbors.searchChanged(neighbors.searchField)
+        let sources = neighbors.rows.indices.map { neighbors.value(atRow: $0, columnIdentifier: NeighborTableView.colSourceIndex) }
+        XCTAssertEqual(sources, ["3"], "the filter counts atoms like the table does")
+    }
+
     // MARK: Helpers
 
     @MainActor

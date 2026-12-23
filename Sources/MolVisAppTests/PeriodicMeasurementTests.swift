@@ -396,11 +396,10 @@ final class PeriodicMeasurementTests: XCTestCase {
         let tv = NeighborTableView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         tv.update(analysis: tvAnalysis, atoms: tvAtoms3)
         XCTAssertEqual(tv.recordCount, tvAnalysis.neighbors.count)
-        XCTAssertGreaterThanOrEqual(tv.omittedCount, 0)
-        XCTAssertFalse(tv.isTruncated)
         XCTAssertFalse(tv.statusField.stringValue.isEmpty)
         let nRows = tv.numberOfRows(in: tv.tableView)
         XCTAssertGreaterThan(nRows, 0)
+        XCTAssertEqual(nRows, tv.recordCount, "every neighbor has a row")
         for row in 0..<nRows {
             let v = tv.value(atRow: row, columnIdentifier: NeighborTableView.colDistance)
             XCTAssertNotNil(v)
@@ -409,10 +408,10 @@ final class PeriodicMeasurementTests: XCTestCase {
         XCTAssertTrue(tv.tableView.tableColumns.contains { $0.sortDescriptorPrototype != nil })
         let initDesc = tv.tableView.sortDescriptors.first
         XCTAssertNotNil(initDesc)
-        XCTAssertEqual(initDesc!.key, NeighborTableSortKey.distance.descriptorKey)
+        XCTAssertEqual(initDesc!.key, NeighborTableView.colDistance.rawValue)
         XCTAssertTrue(initDesc!.ascending)
         tv.tableView.sortDescriptors = [
-            NSSortDescriptor(key: NeighborTableSortKey.sourceIndex.descriptorKey, ascending: false)
+            NSSortDescriptor(key: NeighborTableView.colSourceIndex.rawValue, ascending: false)
         ]
         tv.tableView(tv.tableView, sortDescriptorsDidChange: [])
         XCTAssertFalse(tv.tableView.sortDescriptors.first!.ascending)
