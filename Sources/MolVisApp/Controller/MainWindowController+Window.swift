@@ -94,6 +94,7 @@ extension MainWindowController {
         if shell.model.readout != readout { shell.model.readout = readout }
         let status = StatusLine(situation(with: readout))
         if shell.model.status != status { shell.model.status = status }
+        shell.model.bondProblem = scene.bondProblem
         viewerToolbar.update(style: scene.displayMode, isOrthographic: state.orthographic,
                              measuring: scene.measurementMode)
     }

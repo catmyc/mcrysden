@@ -130,6 +130,24 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertEqual(controller.camera.distance, 7)
     }
 
+    func testMissingBondsAreExplainedOnce() {
+        var scene = Scene()
+        scene.bondProblem = "Bonds are not shown: there are too many."
+        let controller = MainWindowController(scene: scene, showWindow: false)
+        let model = controller.shell.model
+        XCTAssertEqual(model.notices.map(\.text), ["Bonds are not shown: there are too many."])
+        // The next redraw does not bring back a notice that the user has closed.
+        model.dismissNotice(on: .bonds)
+        controller.setNeedsRender()
+        XCTAssertTrue(model.notices.isEmpty)
+        // Another file with the same problem says so again, and a bond search that works withdraws it.
+        controller.loadFile(scene)
+        XCTAssertEqual(model.notices.count, 1)
+        controller.scene.bondProblem = nil
+        controller.setNeedsRender()
+        XCTAssertTrue(model.notices.isEmpty)
+    }
+
     func testChangedAndRemovedFilesAreReported() throws {
         let url = try makeFolder().appendingPathComponent("water.xyz")
         let data = try Data(contentsOf: Self.fixtures.appendingPathComponent("h2o.xyz"))

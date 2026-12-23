@@ -28,6 +28,7 @@ extension MainWindowController {
         sourceURL = url
         forcedFormat = format
         shell.model.openingFile = nil
+        shell.model.bondProblem = nil       // said again for every file
         // Undoing an edit of the previous file would bring its atoms back into this one.
         window.undoManager?.removeAllActions()
         if let url { startFileWatching(url) } else { stopFileWatching() }

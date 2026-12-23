@@ -176,20 +176,11 @@ extension MainWindowController {
     }
 
     /// Tells the user about a problem that is not the answer to a click, such as a damaged frame
-    /// during playback. Without a visible window it only goes to the log.
+    /// during playback. While another message is open it only goes to the log.
     func reportProblem(_ error: Error, title: String) {
-        print("[mcrysden] \(title): \(error)")
-        guard window.isVisible, window.attachedSheet == nil else { return }
-        presentExportError(error, title: title)
+        guard window.attachedSheet == nil else { return Console.error("\(title). \(ErrorText.reason(error))") }
+        presentError(error, title: title)
     }
 
-    func presentExportError(_ error: Error, title: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = (error as? LocalizedError)?.errorDescription
-            ?? error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
-    }
+    func presentExportError(_ error: Error, title: String) { presentError(error, title: title) }
 }

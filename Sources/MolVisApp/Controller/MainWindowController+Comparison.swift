@@ -295,29 +295,14 @@ extension MainWindowController {
             do { try text.write(to: url, atomically: true, encoding: .utf8) }
             catch {
                 print("[mcrysden] comparison CSV export failed: \(error)")
-                self.presentExportWriteError(error, kind: "Comparison")
+                self.presentError(error, title: "The comparison could not be exported")
             }
         }
     }
 
-    /// Present a generic file-write failure as an alert sheet on the main window.
-    func presentExportWriteError(_ error: Error, kind: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "\(kind) Export Failed"
-        alert.informativeText = (error as? LocalizedError)?.errorDescription
-            ?? error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.beginSheetModal(for: window)
-    }
-
     /// Present the comparison load failure as an alert sheet on the main window.
     func presentComparisonError(_ error: Error, url: URL) {
-        let alert = NSAlert()
-        alert.messageText = "Comparison Failed"
-        alert.informativeText = "\(url.lastPathComponent): \(error.localizedDescription)"
-        alert.alertStyle = .warning
-        alert.beginSheetModal(for: window)
+        presentError(error, title: "\(url.lastPathComponent) could not be compared")
     }
 
     /// Cancel any in-flight comparison, clear the installed result + arrows,
