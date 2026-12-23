@@ -29,9 +29,9 @@ extension Renderer {
         let steps = inputs.shadow >= 0 ? lightDirection * 512 : .zero
         let light = SIMD3<Int32>(steps, rounding: .toNearestOrAwayFromZero)
         if let cached = buffers.occlusion, cached.light == light { return cached.factors }
-        let sources = try structureBuffers().sources
+        let shown = try structureBuffers().shown
         let values = computeAOShadowFactors(inputs, lightDir: lightDirection)
-        let factors = try makeBuffer(sources.map { values[$0] })
+        let factors = try makeBuffer(shown.map { values[$0.atom] })
         buffers.occlusion = OcclusionFactors(factors: factors, light: light)
         return factors
     }

@@ -15,8 +15,8 @@ extension Renderer {
     private static let cellColor = SIMD3<Float>(0.75, 0.75, 0.75)
 
     func drawCell(_ pass: ViewPass) throws {
-        guard scene.showCellFrame, let cell = scene.cell else { return }
-        let buffers = try cached(\.cell) { try makeCellBuffers(cell) }
+        guard scene.showCellFrame, let box = scene.cellBox else { return }
+        let buffers = try cached(\.cell) { try makeCellBuffers(box) }
         guard buffers.lines.count > 0 else { return }
         if scene.cellRodsEnabled {
             try drawCellRods(buffers, pass)
@@ -34,8 +34,8 @@ extension Renderer {
                        bonds: cell.edges, bondCount: cell.lines.count, radius: radius, pass)
     }
 
-    private func makeCellBuffers(_ cell: Cell) throws -> CellBuffers {
-        let segments = cellFrameSegments(cell)
+    private func makeCellBuffers(_ box: CellBox) throws -> CellBuffers {
+        let segments = box.segments()
         var corners: [SIMD4<Float>] = []
         var edges: [SIMD2<UInt32>] = []
         for point in segments { corners.append(SIMD4(point, 0)) }
@@ -45,30 +45,5 @@ extension Renderer {
         let colors = corners.map { _ in SIMD4<Float>(Renderer.cellColor, 1) }
         return CellBuffers(lines: try makeLines(segments), corners: try makeBuffer(corners),
                            colors: try makeBuffer(colors), edges: try makeBuffer(edges), cornerCount: corners.count)
-    }
-
-    /// One straight line per grid line of the displayed cells. The frame is centered
-    /// on the atoms, which may lie outside the cell at the origin.
-    private func cellFrameSegments(_ cell: Cell) -> [SIMD3<Float>] {
-        let counts = [scene.superCell.n1, scene.superCell.n2, scene.superCell.n3].map { max(1, $0) }
-        // A damaged file may ask for any number of cells.
-        guard counts.allSatisfy({ $0 <= Scene.superCellAtomCap }), scene.superCell.total <= Scene.superCellAtomCap
-        else { return [] }
-        let axes = [cell.a, cell.b, cell.c]
-        let spans = zip(axes, counts).map { axis, count in axis * Float(count) }
-        let diagonal = spans[0] + spans[1] + spans[2]
-        let origin = scene.centroid - diagonal / 2
-        var segments: [SIMD3<Float>] = []
-        for along in 0..<3 {
-            let u = (along + 1) % 3, v = (along + 2) % 3
-            for i in 0...counts[u] {
-                for j in 0...counts[v] {
-                    let start = origin + axes[u] * Float(i) + axes[v] * Float(j)
-                    segments.append(start)
-                    segments.append(start + spans[along])
-                }
-            }
-        }
-        return segments.allSatisfy(\.isFinite) ? segments : []
     }
 }

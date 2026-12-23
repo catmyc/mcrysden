@@ -43,15 +43,15 @@ final class VolumetricTests: XCTestCase {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal not available") }
         let renderer = try Renderer(device: device)
         renderer.scene = scene
-        XCTAssertEqual(renderer.structureCullFlags(), [true, true, true])
+        XCTAssertEqual(renderer.scene.displayedAtoms().map(\.atom), [])
         scene.clipPlane = ClipPlane(enabled: true, h: 0, k: 1, l: 0, distance: -1.0,
                                     applyToStructure: true, applyToIsosurfaces: true)
         renderer.scene = scene
-        XCTAssertEqual(renderer.structureCullFlags(), [false, false, false])
+        XCTAssertEqual(renderer.scene.displayedAtoms().map(\.atom), [0, 1, 2])
         scene.clipPlane = ClipPlane(enabled: true, h: 0, k: 1, l: 0, distance: 0.4,
                                     applyToStructure: true, applyToIsosurfaces: true)
         renderer.scene = scene
-        XCTAssertEqual(renderer.structureCullFlags(), [true, false, false])
+        XCTAssertEqual(renderer.scene.displayedAtoms().map(\.atom), [1, 2])
 
         // Composited color-plane render: a scene with grid2D + showColorPlane must
         // render the plane in the Metal scene, changing the rendered output.

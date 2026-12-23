@@ -9,9 +9,9 @@ extension Renderer {
     func drawForceArrows(_ pass: ViewPass) throws {
         guard scene.forceSet != nil, scene.showForces else { return }
         let lines = try cached(\.forceArrows) {
-            let arrows = try structureBuffers().sources.map { index -> [SIMD3<Float>] in
-                let atom = scene.atoms[index]
-                return Renderer.arrowSegments(from: atom.coord, along: (atom.force ?? .zero) * scene.forceScale)
+            let arrows = try structureBuffers().shown.map { item -> [SIMD3<Float>] in
+                let force = scene.atoms[item.atom].force ?? .zero
+                return Renderer.arrowSegments(from: item.position, along: force * scene.forceScale)
             }
             return try makeLines(arrows.flatMap { $0 })
         }

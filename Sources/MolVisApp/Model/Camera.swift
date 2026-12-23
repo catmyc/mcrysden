@@ -358,8 +358,11 @@ extension Camera {
             return float4x4(projectionFov: .pi / 4, aspect: aspect, near: 0.1, far: 1000)
         }
         let half = max(1.0, distance)
+        // Zooming in only reduces `distance`, so the eye may lie inside the structure. What
+        // is in front of it must stay visible as well.
+        let reach: Float = 5000
         return float4x4(orthographicLeft: -half * aspect, right: half * aspect,
-                        bottom: -half, top: half, near: 0.1, far: 1000)
+                        bottom: -half, top: half, near: distance - reach, far: distance + reach)
     }
 
     var aspectFromViewport: Float { 1.0 }   // overridden by caller via viewport size

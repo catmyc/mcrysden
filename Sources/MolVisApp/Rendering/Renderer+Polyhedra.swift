@@ -32,11 +32,11 @@ extension Renderer {
     }
 
     private func makePolyhedra() throws -> PolyhedraBuffer {
-        let neighbors = neighborPositions()
+        let vectors = scene.bondVectors()
         var vertices: [PolyhedronVertex] = []
-        for (place, source) in try structureBuffers().sources.enumerated() {
-            guard let corners = Geometry.polyhedronFaces(center: scene.atoms[source].coord,
-                                                         neighbors: neighbors[source]) else { continue }
+        for (place, item) in try structureBuffers().shown.enumerated() {
+            let neighbors = vectors[item.atom].map { item.position + $0 }
+            guard let corners = Geometry.polyhedronFaces(center: item.position, neighbors: neighbors) else { continue }
             for first in stride(from: 0, to: corners.count, by: 3) {
                 let triangle = corners[first..<first + 3]
                 let normal = normalize(cross(corners[first + 1] - corners[first], corners[first + 2] - corners[first]))
@@ -44,21 +44,5 @@ extension Renderer {
             }
         }
         return PolyhedraBuffer(vertices: try makeBuffer(vertices), vertexCount: vertices.count)
-    }
-
-    /// Bonded neighbors of every atom, the nearest first.
-    private func neighborPositions() -> [[SIMD3<Float>]] {
-        let atoms = scene.atoms
-        var neighbors = [[SIMD3<Float>]](repeating: [], count: atoms.count)
-        for bond in scene.bonds {
-            guard let displacement = scene.directBondDisplacement(for: bond) else { continue }
-            neighbors[bond.i].append(atoms[bond.i].coord + displacement)
-            neighbors[bond.j].append(atoms[bond.j].coord - displacement)
-        }
-        for index in neighbors.indices {
-            let center = atoms[index].coord
-            neighbors[index].sort { simd_distance_squared($0, center) < simd_distance_squared($1, center) }
-        }
-        return neighbors
     }
 }

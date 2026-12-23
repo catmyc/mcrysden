@@ -25,15 +25,19 @@ extension Renderer {
         coordinationPalette[max(0, min(number, coordinationPalette.count - 1))]
     }
 
-    /// Colors of the drawn atoms. The fourth component is unused.
+    /// Colors of the drawn atoms. The fourth component is the covalent radius, by
+    /// which the two colors of a bond share its length.
     func atomColorBuffer() throws -> MTLBuffer? {
         if let buffer = buffers.atomColors { return buffer }
-        let sources = try structureBuffers().sources
+        let shown = try structureBuffers().shown
         var colors = cached(\.baseColors, makeBaseColors)
         for index in scene.selectedAtoms where colors.indices.contains(index) {
             colors[index] = Renderer.selectionColor
         }
-        let buffer = try makeBuffer(sources.map { SIMD4<Float>(colors[$0], 1) })
+        let styles = ElementStyles(overrides: scene.elementOverrides)
+        let buffer = try makeBuffer(shown.map { item in
+            SIMD4<Float>(colors[item.atom], styles.covalentRadius(scene.atoms[item.atom].atomicNumber))
+        })
         buffers.atomColors = buffer
         return buffer
     }

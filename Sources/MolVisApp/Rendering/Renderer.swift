@@ -120,11 +120,18 @@ final class Renderer: NSObject {
 
     // MARK: Frames
 
+    /// What the last frame left out, as a sentence for the user; nil if it is complete.
+    var problem: String?
+
+    /// Receives `problem` when a frame in a window starts to leave something out.
+    var onProblem: ((String) -> Void)?
+
     /// Records one frame. Returns false when it could not be drawn completely;
-    /// callers that write files must report that instead of saving a blank image.
+    /// callers that write files must report that instead of saving a wrong image.
     @discardableResult
     func encode(to commandBuffer: MTLCommandBuffer, target: MTLTexture,
                 viewport: MTLViewport, camera: Camera) -> Bool {
+        problem = nil
         var camera = camera
         if scene.displayMode.is2D {
             // The flat modes look straight down the z axis.
@@ -137,10 +144,10 @@ final class Renderer: NSObject {
             } else {
                 try encodeView(to: commandBuffer, target: target, viewport: viewport, camera: camera)
             }
-            return true
         } catch {
-            return false
+            problem = "The picture could not be drawn (\(error))."
         }
+        return problem == nil
     }
 
     /// Draws the scene once, seen from `camera`.
@@ -385,15 +392,20 @@ struct Attachment {
 extension Renderer: MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-    func draw(in view: MTKView) {
+    func draw(in view: MTKView) { draw(in: view, camera: currentCamera) }
+
+    /// Draws into a window. An incomplete frame is shown too, so that the view never
+    /// stops reacting; `problem` says what is missing.
+    func draw(in view: MTKView, camera: Camera) {
         guard let drawable = view.currentDrawable, let commands = commandQueue.makeCommandBuffer() else { return }
         let viewport = MTLViewport(originX: 0, originY: 0,
                                    width: Double(view.drawableSize.width),
                                    height: Double(view.drawableSize.height),
                                    znear: 0, zfar: 1)
-        if encode(to: commands, target: drawable.texture, viewport: viewport, camera: currentCamera) {
-            commands.present(drawable)
-        }
+        let before = problem
+        encode(to: commands, target: drawable.texture, viewport: viewport, camera: camera)
+        commands.present(drawable)
         commands.commit()
+        if let problem, problem != before { onProblem?(problem) }
     }
 }

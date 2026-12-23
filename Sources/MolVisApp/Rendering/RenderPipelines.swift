@@ -59,7 +59,7 @@ final class RenderPipelines {
 
     private init(_ factory: PipelineFactory) throws {
         atom = try factory.makeSolid("atom_v", "solid_f")
-        bond = try factory.makeSolid("bond_v", "solid_f")
+        bond = try factory.makeSolid("bond_v", "bond_f")
         solid = try factory.makeSolid("solid_v", "solid_f")
         surface = try factory.makeSolid("surface_v", "surface_f")
         polyhedron = try factory.makeSolid("polyhedron_v", "surface_f")

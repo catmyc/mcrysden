@@ -3,33 +3,6 @@ import simd
 struct Mesh { let positions: [SIMD3<Float>]; let normals: [SIMD3<Float>]; let indices: [UInt16] }
 
 enum Geometry {
-    /// Standard UV unit sphere centred at the origin, radius 1.0.
-    static func unitSphere(latSegments: Int = 12, lonSegments: Int = 20) -> Mesh {
-        var positions: [SIMD3<Float>] = []
-        var normals: [SIMD3<Float>] = []
-        for lat in 0...latSegments {
-            let theta = Float.pi * Float(lat) / Float(latSegments)       // 0...pi
-            let st = sin(theta); let ct = cos(theta)
-            for lon in 0...lonSegments {
-                let phi = 2.0 * Float.pi * Float(lon) / Float(lonSegments)
-                let sp = sin(phi); let cp = cos(phi)
-                let n = SIMD3<Float>(st * cp, ct, st * sp)
-                normals.append(n); positions.append(n)                     // position == normal for unit sphere
-            }
-        }
-        var indices: [UInt16] = []
-        let stride = lonSegments + 1
-        for lat in 0..<latSegments {
-            for lon in 0..<lonSegments {
-                let a = UInt16(lat * stride + lon)
-                let b = UInt16(a + UInt16(stride))
-                indices.append(a); indices.append(b); indices.append(a + 1)
-                indices.append(b); indices.append(b + 1); indices.append(a + 1)
-            }
-        }
-        return Mesh(positions: positions, normals: normals, indices: indices)
-    }
-
     /// Unit cylinder along +Y, total height 1.0 (y in [-0.5,0.5]), radius 1.0,
     /// centred on the origin. Bonds are rotated from +Y onto the bond direction.
     static func unitCylinder(radialSegments: Int = 12) -> Mesh {
