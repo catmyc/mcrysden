@@ -20,6 +20,8 @@ struct FrameList {
         switch format {
         case .axsf, .xsf: molenv_index_axsf(url.path, &found)
         case .pwo: molenv_index_pwo(url.path, &found)
+        case .xyz: molenv_index_xyz(url.path, &found)
+        case .pdb: molenv_index_pdb(url.path, &found)
         case .orca: molenv_index_marker(url.path, OrcaParser.header, &found)
         default: return nil
         }
@@ -34,7 +36,7 @@ struct FrameList {
         hasBands = found.has_bands != 0
         if count > 0, let problem {
             let missing = announced > 0 ? "Only \(count) of \(announced) frames can be read"
-                                        : "Only the first \(count) frames can be read"
+                                        : "Only the first \(count == 1 ? "frame" : "\(count) frames") can be read"
             notice = "\(missing): \(problem.reason)."
         } else {
             notice = nil
@@ -59,6 +61,10 @@ struct FrameList {
             loaded = try Parser.loadPWOFrame(url, frame, forceBlocks: forceBlocks, bands: bands)
         case .orca:
             loaded = try OrcaParser.loadFrame(url, frame)
+        case .xyz:
+            loaded = try Parser.readWithC(url) { molenv_read_xyz_frame($0, &frame) }
+        case .pdb:
+            loaded = try Parser.readWithC(url) { molenv_read_pdb_frame($0, &frame) }
         default:
             loaded = try Parser.readWithC(url) { molenv_read_axsf_frame($0, &frame) }
         }
@@ -67,7 +73,7 @@ struct FrameList {
     }
 }
 
-/// Random access to the frames of an animated file (AXSF, QE output, ORCA).
+/// Random access to the frames of an animated file (AXSF, QE output, ORCA, XYZ, PDB).
 ///
 /// Immutable after creation, so frames may be read from any thread.
 final class TrajectoryReader: Sendable {

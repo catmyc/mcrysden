@@ -230,9 +230,10 @@ enum Parser {
         try load(url, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
     }
 
-    /// Number of animation frames: steps of an AXSF file, ionic steps of a QE
-    /// output, optimization cycles of an ORCA output. 0 for every other file, and
-    /// for one that cannot be read; loading it reports the reason.
+    /// Number of animation frames: steps of an AXSF or XYZ file, models of a PDB
+    /// file, ionic steps of a QE output, optimization cycles of an ORCA output. 0
+    /// for every other file, and for one that cannot be read; loading it reports
+    /// the reason.
     static func frameCount(_ url: URL, as format: ParseFormat? = nil) -> Int {
         guard (try? validateInputSize(url)) != nil,
               let format = format ?? ParseFormat.from(url: url),
@@ -247,12 +248,8 @@ enum Parser {
         switch format {
         case .xsf:
             return try loadXSF(url, frameIndex: frameIndex)
-        case .axsf, .orca, .pwo:
+        case .axsf, .orca, .pwo, .xyz, .pdb:
             return try loadFrame(url, as: format, frame, computeMeshDOS: computeMeshDOS)
-        case .xyz:
-            return try readWithC(url, parse_xyz)
-        case .pdb:
-            return try readWithC(url, parse_pdb)
         case .pwi:
             return try parseText(url, QEInput.parse)
         case .cif:

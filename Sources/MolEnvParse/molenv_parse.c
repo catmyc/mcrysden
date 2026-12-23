@@ -160,13 +160,6 @@ static int parse_bounded_long(const char *token, long minimum, long maximum, lon
     return 1;
 }
 
-static MolEnvScene* parse_xyz_impl(const char *path);
-
-MolEnvScene* parse_xyz(const char *path) {
-    last_error[0] = '\0';
-    return parse_xyz_impl(path);
-}
-
 /* ----- Reading lines ----- */
 
 /* Reads a text file line by line, whatever the length of its lines, and keeps
@@ -708,99 +701,249 @@ MolEnvScene* molenv_read_axsf_frame(const char *path, const MolEnvFrame *frame) 
     return s;
 }
 
-/* ----- PDB ----- */
+/* ----- XYZ -----
 
-MolEnvScene* parse_pdb(const char *path) {
+   A frame is the number of atoms, a line of text, and "name x y z" for each atom.
+   Columns after these, such as forces or charges, are ignored, and so are blank lines
+   before a frame and between its atoms. */
+
+/* The number of atoms, which is the first word of a frame. */
+static int read_xyz_count(LineReader *in, int *count) {
+    char word[64];
+    long value = 0;
+    if (sscanf(in->text, "%63s", word) != 1 || !parse_bounded_long(word, 1, 500000, &value))
+        return line_error(in, "no atom count: a frame starts with the number of its atoms, from 1 to 500000");
+    *count = (int)value;
+    return next_line(in) || line_error(in, "the file ends after the number of atoms");
+}
+
+static int next_xyz_row(LineReader *in) {
+    while (next_line(in)) {
+        if (in->text[strspn(in->text, " \t\r\n")] != '\0') return 1;
+    }
+    return line_error(in, "the file ends before the last atom");
+}
+
+int molenv_index_xyz(const char *path, MolEnvFrames *out) {
     last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
-    char line[1024];
-    long long count = 0;
-    int ln = 0, got_title = 0;
-    char title[256] = {0};
-
-    /* First pass: count atoms + capture an optional title. count is long long so
-       a huge file cannot overflow the counter; we cap at 500000 below. */
-    while (fgets(line,sizeof(line),fp)) {
-        ln++;
-        if (strncmp(line,"ATOM",4)==0 || strncmp(line,"HETATM",6)==0) count++;
-        if (!got_title && (strncmp(line,"TITLE",5)==0 || strncmp(line,"HEADER",6)==0)) {
-            /* remainder of the line, trimmed */
-            char buf[256];
-            if (strncmp(line,"TITLE",5)==0) snprintf(buf,sizeof(buf),"%s",line+5);
-            else                             snprintf(buf,sizeof(buf),"%s",line+6);
-            char *p = buf;
-            while (*p==' '||*p=='\t') p++;
-            size_t len = strlen(p);
-            while (len>0 && (p[len-1]=='\n'||p[len-1]=='\r'||p[len-1]==' ')) p[--len]='\0';
-            if (len > 0) { snprintf(title,sizeof(title),"%s",p); got_title = 1; }
+    memset(out, 0, sizeof *out);
+    LineReader in;
+    if (!open_lines(&in, path)) return 0;
+    while (next_line(&in)) {
+        if (in.text[strspn(in.text, " \t\r\n")] == '\0') continue;
+        unread_line(&in);
+        MolEnvFrame frame = frame_here(&in);
+        next_line(&in);
+        int ok = read_xyz_count(&in, &frame.natoms);
+        for (int i = 0; ok && i < frame.natoms; i++) {
+            ok = next_xyz_row(&in) &&
+                 (is_atom_row(in.text) || line_error(&in, "an atom needs a name and three coordinates"));
         }
-        if (strncmp(line,"END",3)==0 || strncmp(line,"ENDMDL",6)==0) break;
+        if (!ok) break;   /* the frames before this one are still good */
+        frame.end = in.next;
+        if (!add_frame(out, &frame)) { set_error(path, 0, "out of memory"); break; }
     }
-    if (count > 500000LL) { fclose(fp); set_error(path, ln, "unreasonable atom count in PDB"); return NULL; }
-    rewind(fp);
+    if (out->count == 0 && last_error[0] == '\0') set_error(path, 0, "the file is empty");
+    close_lines(&in);
+    return out->count;
+}
 
-    MolEnvScene *s = new_scene(path);
-    if (!s) { fclose(fp); return NULL; }
-    if (!got_title) snprintf(title,sizeof(title),"%s","PDB structure");
-
-    s->atoms = calloc((size_t)count, sizeof(MolEnvAtom));
-    if (!s->atoms || count==0) {
-        if (count==0) set_error(path,ln,"no atoms found"); else set_error(path,0,"out of memory");
-        fclose(fp); molenv_scene_free(s); return NULL;
+static int read_xyz_atoms(LineReader *in, MolEnvScene *out) {
+    int count = 0;
+    if (!next_line(in) || !read_xyz_count(in, &count)) return 0;
+    snprintf(out->title, sizeof out->title, "%.*s", (int)strcspn(in->text, "\r\n"), in->text);
+    out->atoms = calloc((size_t)count, sizeof *out->atoms);
+    if (!out->atoms) return line_error(in, "out of memory");
+    out->natoms = count;
+    for (int i = 0; i < count; i++) {
+        MolEnvAtom *atom = &out->atoms[i];
+        char name[16];
+        double p[3];
+        if (!next_xyz_row(in)) return 0;
+        if (sscanf(in->text, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) != 4)
+            return line_error(in, "an atom needs a name and three coordinates");
+        for (int axis = 0; axis < 3; axis++) {
+            if (!in_float_range(p[axis])) return line_error(in, "a coordinate is not a finite number");
+            atom->coord[axis] = (float)p[axis];
+        }
+        snprintf(atom->label, sizeof atom->label, "%s", name);
+        atom->atomic_number = molenv_element_of_label(name);
     }
+    return 1;
+}
 
-    int i = 0;
-    while (fgets(line,sizeof(line),fp) && i < count) {
-        if (strncmp(line,"ATOM",4)!=0 && strncmp(line,"HETATM",6)!=0) continue;
-        if (strncmp(line,"END",3)==0 || strncmp(line,"ENDMDL",6)==0) break;
-        int have_coord = 0;
-        double x=0,y=0,z=0;
-        /* Columns 31-38,39-46,47-54 (1-based) == line[30..], using 8-char fields. */
-        char xs[9]={0}, ys[9]={0}, zs[9]={0};
-        if ((int)strlen(line) >= 54) {
-            memcpy(xs, line+30, 8); xs[8]='\0';
-            memcpy(ys, line+38, 8); ys[8]='\0';
-            memcpy(zs, line+46, 8); zs[8]='\0';
-            if (sscanf(xs,"%lf",&x) == 1 && sscanf(ys,"%lf",&y) == 1 && sscanf(zs,"%lf",&z) == 1
-                && isfinite(x) && isfinite(y) && isfinite(z))
-                have_coord = 1;
-        }
-        if (!have_coord) continue;
-        /* Element symbol: PDB cols 77-78 (line[76..77]) are the authoritative
-           element source per PDB 3.x; fall back to atom name (cols 13-16). */
-        char sym[4]={0};
-        if ((int)strlen(line) >= 78) {
-            char e0 = line[76], e1 = line[77];
-            if (e0 != ' ' && e0 != '\0') {
-                sym[0] = toupper((unsigned char)e0);
-                sym[1] = (e1 != ' ' && e1 != '\0') ? (char)tolower((unsigned char)e1) : '\0';
-                sym[2] = '\0';
-            }
-        }
-        if (sym[0] == '\0' && (int)strlen(line) >= 14) {
-            char c0 = line[12], c1 = line[13];
-            if (c0==' ') {
-                sym[0]=c1; sym[1]='\0';
-            } else if (c0!='\0') {
-                sym[0]=toupper((unsigned char)c0);
-                sym[1]=tolower((unsigned char)c1);
-                sym[2]='\0';
-            }
-        }
-        MolEnvAtom *a = &s->atoms[i];
-        a->coord[0]=(float)x; a->coord[1]=(float)y; a->coord[2]=(float)z;
-        a->atomic_number = molenv_symbol_to_z(sym);
-        snprintf(a->label,sizeof(a->label),"%s",sym);
-        i++;
+MolEnvScene* molenv_read_xyz_frame(const char *path, const MolEnvFrame *frame) {
+    last_error[0] = '\0';
+    LineReader in;
+    if (!open_lines(&in, path)) return NULL;
+    MolEnvScene *s = go_to_frame(&in, frame) ? new_scene(path) : NULL;
+    if (s) {
+        s->periodic_dim = 0;
+        if (!read_xyz_atoms(&in, s)) { molenv_scene_free(s); s = NULL; }
     }
-    fclose(fp);
-    s->natoms = i;
-    s->is_crystal = 0;
-    s->periodic_dim = 0;
-    snprintf(s->title,sizeof(s->title),"%s",title);
+    close_lines(&in);
     return s;
+}
+
+/* ----- PDB -----
+
+   A frame is a run of ATOM and HETATM records up to MODEL, ENDMDL or END. Some programs
+   write only END between the steps of a trajectory. */
+
+static int is_pdb_atom(const char *line) {
+    return strncmp(line, "ATOM  ", 6) == 0 || strncmp(line, "HETATM", 6) == 0;
+}
+
+static int ends_pdb_model(const char *line) {
+    return strncmp(line, "END", 3) == 0 || strncmp(line, "MODEL ", 6) == 0;
+}
+
+/* Copies the columns `first` to `last`, counted from 1, without the blanks around them. */
+static void pdb_field(const char *line, int first, int last, char *out) {
+    size_t length = strcspn(line, "\r\n");
+    size_t start = (size_t)first - 1, end = length < (size_t)last ? length : (size_t)last;
+    while (start < end && line[start] == ' ') start++;
+    while (end > start && line[end - 1] == ' ') end--;
+    if (start < end) memcpy(out, line + start, end - start);
+    out[start < end ? end - start : 0] = '\0';
+}
+
+/* The residues of proteins and nucleic acids hold no element with a symbol of two letters,
+   so there "HG11" is hydrogen and "CA" is carbon, in whichever column the name starts. */
+static int is_biological(const char *residue) {
+    static const char *names = " ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP TYR VAL"
+                               " A C G U I DA DC DG DT DU DI ";
+    char key[8];
+    snprintf(key, sizeof key, " %s ", residue);
+    return residue[0] != '\0' && strstr(names, key) != NULL;
+}
+
+/* The element is in columns 77 and 78. Older files leave them empty or have other text
+   there; then it follows from the name of the atom, whose symbol ends in column 14. */
+static int pdb_element(const char *line) {
+    char element[4], name[8], residue[4];
+    pdb_field(line, 77, 78, element);
+    int z = isalpha((unsigned char)element[0]) ? molenv_symbol_to_z(element) : 0;
+    if (z > 0) return z;
+    if (strcasecmp(element, "D") == 0) return 1;
+    pdb_field(line, 13, 16, name);
+    pdb_field(line, 18, 20, residue);
+    const char *letters = name + strspn(name, "0123456789");   /* as in "1HB" */
+    char symbol[3] = {letters[0], '\0', '\0'};
+    int one_letter = line[12] == ' ' || letters != name || is_biological(residue);
+    /* An ion has its own name as residue: "ZN    ZN". */
+    if (!one_letter || strcasecmp(name, residue) == 0) symbol[1] = letters[0] ? letters[1] : '\0';
+    return molenv_element_of_label(symbol);
+}
+
+static int read_pdb_atom(LineReader *in, MolEnvAtom *atom) {
+    static const int columns[3] = {31, 39, 47};
+    for (int axis = 0; axis < 3; axis++) {
+        char text[12], *end = NULL;
+        pdb_field(in->text, columns[axis], columns[axis] + 7, text);
+        double value = strtod(text, &end);
+        if (end == text || *end != '\0' || !in_float_range(value))
+            return line_error(in, "columns 31 to 54 of an atom must hold its coordinates");
+        atom->coord[axis] = (float)value;
+    }
+    atom->atomic_number = pdb_element(in->text);
+    pdb_field(in->text, 13, 16, atom->label);
+    return 1;
+}
+
+/* CRYST1 with the group P 1: the atoms fill the cell. With another group the file has only
+   the asymmetric unit, which is shown as a molecule. Without a cell a program writes 1 1 1. */
+static void read_pdb_cell(const char *line, MolEnvFrame *frame) {
+    char text[12], group[12];
+    double edge[3], angle[3];
+    for (int i = 0; i < 3; i++) {
+        pdb_field(line, 7 + 9 * i, 15 + 9 * i, text);
+        edge[i] = atof(text);
+        pdb_field(line, 34 + 7 * i, 40 + 7 * i, text);
+        angle[i] = atof(text) * PI / 180;
+    }
+    pdb_field(line, 56, 66, group);
+    frame->have_cell = 0;
+    if ((group[0] && strcmp(group, "P 1") != 0 && strcmp(group, "P1") != 0) || edge[0] <= 1.5) return;
+    double y = (cos(angle[0]) - cos(angle[1]) * cos(angle[2])) / sin(angle[2]);
+    double z = sqrt(1 - cos(angle[1]) * cos(angle[1]) - y * y);
+    double cell[3][3] = {{edge[0], 0, 0},
+                         {edge[1] * cos(angle[2]), edge[1] * sin(angle[2]), 0},
+                         {edge[2] * cos(angle[1]), edge[2] * y, edge[2] * z}};
+    memcpy(frame->cell, cell, sizeof cell);
+    frame->have_cell = cell_rank_usable(cell, 3);
+}
+
+int molenv_index_pdb(const char *path, MolEnvFrames *out) {
+    last_error[0] = '\0';
+    memset(out, 0, sizeof *out);
+    LineReader in;
+    if (!open_lines(&in, path)) return 0;
+    MolEnvFrame cell;
+    memset(&cell, 0, sizeof cell);
+    int in_model = 0;
+    while (next_line(&in)) {
+        if (strncmp(in.text, "CRYST1", 6) == 0) read_pdb_cell(in.text, &cell);
+        if (ends_pdb_model(in.text)) in_model = 0;
+        if (!is_pdb_atom(in.text)) continue;
+        if (!in_model) {
+            unread_line(&in);
+            MolEnvFrame frame = frame_here(&in);
+            next_line(&in);
+            memcpy(frame.cell, cell.cell, sizeof frame.cell);
+            frame.have_cell = cell.have_cell;
+            if (!add_frame(out, &frame)) { set_error(path, 0, "out of memory"); break; }
+            in_model = 1;
+        }
+        MolEnvFrame *frame = &out->frames[out->count - 1];
+        frame->natoms++;
+        frame->end = in.next;
+        if (frame->natoms > 500000) { line_error(&in, "more than 500000 atoms"); out->count--; break; }
+    }
+    if (out->count == 0 && last_error[0] == '\0') set_error(path, 0, "the file has no ATOM or HETATM records");
+    close_lines(&in);
+    return out->count;
+}
+
+/* The title, or what a file without one has in its place. */
+static void read_pdb_title(const char *path, char title[256]) {
+    static const char *records[] = {"TITLE ", "COMPND", "HEADER"};
+    LineReader in;
+    int best = 3;
+    if (!open_lines(&in, path)) return;
+    while (best > 0 && next_line(&in) && !is_pdb_atom(in.text)) {
+        for (int i = 0; i < best; i++) {
+            if (strncmp(in.text, records[i], 6) != 0 || strlen(in.text) < 11) continue;
+            pdb_field(in.text, 11, 80, title);
+            if (title[0]) best = i;
+        }
+    }
+    close_lines(&in);
+}
+
+MolEnvScene* molenv_read_pdb_frame(const char *path, const MolEnvFrame *frame) {
+    last_error[0] = '\0';
+    LineReader in;
+    if (!open_lines(&in, path)) return NULL;
+    MolEnvScene *s = go_to_frame(&in, frame) ? new_scene(path) : NULL;
+    int ok = 0;
+    if (s) {
+        read_pdb_title(path, s->title);
+        s->is_crystal = frame->have_cell;
+        s->periodic_dim = frame->have_cell ? 3 : 0;
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) s->cell[i][j] = (float)frame->cell[i][j];
+        s->atoms = calloc((size_t)frame->natoms, sizeof *s->atoms);
+        ok = s->atoms != NULL;
+        while (ok && s->natoms < frame->natoms) {
+            ok = next_line(&in) || line_error(&in, "the file has changed since it was opened");
+            if (ok && is_pdb_atom(in.text)) ok = read_pdb_atom(&in, &s->atoms[s->natoms++]);
+        }
+    }
+    close_lines(&in);
+    if (ok) return s;
+    molenv_scene_free(s);
+    return NULL;
 }
 
 /* ----- Quantum Espresso PWscf output (.pwo, .out) -----
@@ -2984,74 +3127,5 @@ MolEnvScene* parse_poscar(const char *path) {
     }
     fclose(fp);
     s->natoms = ai;
-    return s;
-}
-
-/* ----- XYZ ----- */
-
-static MolEnvScene* parse_xyz_impl(const char *path) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
-
-    char line[256];
-    int na = 0;
-
-    /* line 1: number of atoms. Strict parse: strtol + full-consumption + range
-       cap. sscanf("%d") on an overflowed integer is implementation-defined and
-       can silently produce a wrong atom count; strtol with endp rejects that. */
-    if (fgets(line, sizeof(line), fp) == NULL) {
-        fclose(fp); set_error(path, 1, "unexpected end of file"); return NULL;
-    }
-    char *endp = NULL;
-    long na_long = strtol(line, &endp, 10);
-    while (endp && (*endp == ' ' || *endp == '\t' || *endp == '\r' || *endp == '\n')) endp++;
-    if (endp == line || (endp && *endp != '\0') || na_long < 1 || na_long > 500000) {
-        fclose(fp); set_error(path, 1, "unreasonable atom count in XYZ"); return NULL;
-    }
-    na = (int)na_long;
-
-    /* line 2: comment/title */
-    if (fgets(line, sizeof(line), fp) == NULL) {
-        fclose(fp); set_error(path, 2, "unexpected end of file"); return NULL;
-    }
-    /* trim trailing \r\n */
-    size_t len = strlen(line);
-    while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = '\0';
-
-    MolEnvScene *s = new_scene(path);
-    if (!s) { fclose(fp); return NULL; }
-
-    s->atoms = calloc(na, sizeof(MolEnvAtom));
-    if (!s->atoms) {
-        fclose(fp); set_error(path, 0, "out of memory"); molenv_scene_free(s); return NULL;
-    }
-    snprintf(s->title, sizeof(s->title), "%s", line);
-
-    int i;
-    for (i = 0; i < na; i++) {
-        if (fgets(line, sizeof(line), fp) == NULL) {
-            fclose(fp); set_error(path, i + 3, "unexpected end of file"); molenv_scene_free(s); return NULL;
-        }
-        char sym[16];
-        double x, y, z;
-        if (sscanf(line, "%15s %lf %lf %lf", sym, &x, &y, &z) < 4) {
-            fclose(fp); set_error(path, i + 3, "malformed atom line"); molenv_scene_free(s); return NULL;
-        }
-        if (!in_float_range(x) || !in_float_range(y) || !in_float_range(z)) {
-            fclose(fp); set_error(path, i + 3, "non-finite atom coordinate"); molenv_scene_free(s); return NULL;
-        }
-        MolEnvAtom *a = &s->atoms[i];
-        a->coord[0] = (float)x;
-        a->coord[1] = (float)y;
-        a->coord[2] = (float)z;
-        a->atomic_number = molenv_symbol_to_z(sym);
-        snprintf(a->label, sizeof(a->label), "%s", sym);
-    }
-    fclose(fp);
-
-    s->natoms = na;
-    s->is_crystal = 0;
-    s->periodic_dim = 0;
     return s;
 }

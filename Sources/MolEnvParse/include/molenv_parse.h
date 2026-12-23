@@ -51,8 +51,6 @@ typedef struct {
 } MolEnvScene;
 
 MolEnvScene* parse_xsf   (const char *path);
-MolEnvScene* parse_xyz   (const char *path);
-MolEnvScene* parse_pdb   (const char *path);
 MolEnvScene* parse_cif   (const char *path);
 MolEnvScene* parse_poscar(const char *path);
 
@@ -69,7 +67,7 @@ typedef struct {
     double  alat;            // QE: lattice parameter in bohr, 0 if not given
     int     have_cell;
     int     periodic_dim;    // AXSF
-    int     natoms;          // QE: number of atoms
+    int     natoms;          // QE, XYZ, PDB: number of atoms
     int     lines_before;    // for error messages
     unsigned check;          // of the first line: tells that the file was rewritten
 } MolEnvFrame;
@@ -89,11 +87,17 @@ typedef struct {
 int molenv_index_axsf(const char *path, MolEnvFrames *out);
 /// The frames of a QE PWscf output: the starting structure and every step after it.
 int molenv_index_pwo(const char *path, MolEnvFrames *out);
+/// One frame for every group of atoms after its number of atoms.
+int molenv_index_xyz(const char *path, MolEnvFrames *out);
+/// One frame for every model, or for every END.
+int molenv_index_pdb(const char *path, MolEnvFrames *out);
 /// One frame for every line that contains `marker`.
 int molenv_index_marker(const char *path, const char *marker, MolEnvFrames *out);
 void molenv_frames_free(MolEnvFrames *frames);
 MolEnvScene* molenv_read_axsf_frame(const char *path, const MolEnvFrame *frame);
 MolEnvScene* molenv_read_pwo_frame(const char *path, const MolEnvFrame *frame);
+MolEnvScene* molenv_read_xyz_frame(const char *path, const MolEnvFrame *frame);
+MolEnvScene* molenv_read_pdb_frame(const char *path, const MolEnvFrame *frame);
 
 /// Largest structure whose bonds are worked out.
 #define MOLENV_BOND_ATOM_LIMIT 500000

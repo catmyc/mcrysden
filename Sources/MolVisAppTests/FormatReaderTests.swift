@@ -316,4 +316,68 @@ final class FormatReaderTests: XCTestCase {
             ("Program PWSCF v.6.5 starts\n", 0, "no complete list of atoms")
         ], "cut.out")
     }
+
+    // MARK: XYZ and PDB
+
+    private func symbols(_ loaded: LoadedScene) -> [String] { loaded.atoms.map { ElementTable.symbol($0.atomicNumber) } }
+
+    func testLabelsAndFramesOfXYZ() throws {
+        let names = ["C01", "cl", "FE2+", "Ow", "8", "H1'", "Ca", "D", "Xe"]
+        let rows = names.enumerated().map { "\($0.element) \(2 * $0.offset) 0 0.5  0.1 -0.2 0.3" }
+        let labelled = try load("\n 9 atoms\nany text\n\(rows.joined(separator: "\n\n"))\n", "labels.xyz")
+        XCTAssertEqual(symbols(labelled), ["C", "Cl", "Fe", "O", "O", "H", "Ca", "H", "Xe"])
+        XCTAssertEqual(labelled.atoms.map(\.coord.x), (0..<9).map { Float(2 * $0) })
+        XCTAssertEqual(labelled.title, "any text")
+        XCTAssertFalse(labelled.isCrystal)
+
+        // Frames may differ in their atoms, and blank lines or Windows line ends may separate them.
+        let frames = "2\r\nfirst\r\nO 0 0 0\r\nH 0 0 0.96\r\n\r\n1\r\n\r\nO 0 0 0\r\n2\r\nlast\r\nO 0 0 0\r\nH 0 0 1.1\r\n"
+        for (name, text, notice) in [("whole.xyz", frames, nil),
+                                     ("cut.xyz", frames + "2\nmore\nO 0 0 0\n", "Only the first 3 frames can be read")] {
+            let url = try write(text, name)
+            let reader = try XCTUnwrap(TrajectoryReader(url: url, format: nil), name)
+            XCTAssertEqual(reader.frameCount, 3, name)
+            XCTAssertEqual(try (0..<3).map { try reader.frame(at: $0).atoms.count }, [2, 1, 2], name)
+            let last = try Parser.load(url, frameIndex: 2)
+            check(last, "H1O1", [("H", "O", 1.1)], name)
+            XCTAssertEqual(last.notices.first?.hasPrefix(notice ?? "-"), notice == nil ? nil : true, name)
+        }
+        try checkFailures([
+            ("", 0, "empty"), ("H 0 0 0\n", 1, "no atom count"), ("0\n\n", 1, "no atom count"),
+            ("2\nwater\nO 0 0 0\n", 3, "ends before the last atom"), ("3\n", 1, "ends after the number"),
+            ("2\nwater\nO 0 0 0\nH 0 0\n", 4, "three coordinates"), ("1\n\nO 0 0 nan\n", 3, "not a finite number")
+        ], "bad.xyz")
+    }
+
+    /// A record of a PDB file; `name` fills the columns 13 to 16.
+    private func pdbAtom(_ name: String, _ residue: String, _ x: Double, element: String = "", hetero: Bool = false) -> String {
+        "\(hetero ? "HETATM" : "ATOM  ")    1 \(name) \(residue) A   1    "
+            + String(format: "%8.3f%8.3f%8.3f  1.00  0.00          %@", x, 0.0, 0.0, element) + "\n"
+    }
+
+    func testElementsCellAndModelsOfPDB() throws {
+        let atoms = [(" CA ", "ALA", "", "C"), ("CA  ", "ALA", "", "C"), ("HG11", "VAL", "", "H"), ("1HB ", "ALA", "", "H"),
+                     (" OXT", "GLY", "", "O"), ("ZN  ", " ZN", "", "Zn"), ("CA  ", " CA", "", "Ca"), ("FE  ", "HEM", "", "Fe"),
+                     (" CL1", "LIG", "CL", "Cl"), ("Pt  ", "UNK", "", "Pt"), (" D  ", "DOD", " D", "H"), (" NA ", "HEM", " N", "N")]
+        let records = atoms.enumerated().map { pdbAtom($0.element.0, $0.element.1, 3 * Double($0.offset), element: $0.element.2) }
+        XCTAssertEqual(symbols(try load(records.joined(), "elements.pdb")), atoms.map(\.3))
+
+        func model(_ number: Int, _ length: Double) -> String {
+            "MODEL        \(number)\n" + pdbAtom(" O  ", "HOH", 0) + pdbAtom(" H1 ", "HOH", length, hetero: true) + "ENDMDL\n"
+        }
+        let cell = "CRYST1   10.000   10.000   20.000  90.00  90.00 120.00 "
+        let text = "TITLE     TWO MODELS\n\(cell)P 1           1\n\(model(1, 0.96))\(model(2, 1.2))END\n"
+        let url = try write(text, "models.pdb")
+        XCTAssertEqual(Parser.frameCount(url), 2)
+        let second = try Parser.load(url, frameIndex: 1)
+        check(second, "H1O1", [("H", "O", 1.2)], volume: 1732.05, "second model")
+        XCTAssertEqual(second.title, "TWO MODELS")
+        // With another group the file holds only a part of the cell, so it is shown as a molecule.
+        XCTAssertFalse(try load(text.replacingOccurrences(of: "P 1   ", with: "P 21  "), "group.pdb").isCrystal)
+
+        try checkFailures([
+            ("HEADER    NOTHING\nEND\n", 0, "no ATOM or HETATM"),
+            ("HEADER    CUT\n" + pdbAtom(" O  ", "HOH", 0) + "ATOM      2  H   HOH A   1       0.9", 3, "columns 31 to 54")
+        ], "bad.pdb")
+    }
 }
