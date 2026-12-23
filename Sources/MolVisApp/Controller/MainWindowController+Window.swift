@@ -7,6 +7,7 @@ extension MainWindowController {
         window.delegate = self
         window.toolbar = viewerToolbar.toolbar
         window.registerForDraggedTypes([.fileURL])
+        window.onKey = { [weak self] event in self?.handleKey(event) ?? false }
         window.undoManager?.levelsOfUndo = 64
         window.undoManager?.groupsByEvent = false
         installOverlays()
@@ -24,7 +25,27 @@ extension MainWindowController {
                                    clear: { [weak self] in self?.clearSelection() })
         shell.stage.addOverlay(NoticeStack(model: shell.model))
         shell.stage.addOverlay(panel)
+        shell.stage.addBar(PlaybackBar(state: state))
         shell.stage.addBar(StatusBar(model: shell.model, state: state))
+    }
+
+    /// Esc goes back one step. The other keys play the animation, if there is one.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
+        if event.keyCode == 53 { return clearSelection() }
+        guard state.frameCount > 1 else { return false }
+        if event.charactersIgnoringModifiers == " " {
+            state.isPlaying.toggle()
+            return true
+        }
+        switch event.specialKey {
+        case .leftArrow: seekToFrame(state.frameIndex - 1)
+        case .rightArrow: seekToFrame(state.frameIndex + 1)
+        case .home: seekToFrame(0)
+        case .end: seekToFrame(state.frameCount - 1)
+        default: return false
+        }
+        return true
     }
 
     /// The layers are siblings: hiding the canvas must not hide the plot in front of it.
@@ -50,7 +71,7 @@ extension MainWindowController {
     func present(near neighbour: NSWindow? = nil) {
         viewerToolbar.toolbar.autosavesConfiguration = true
         shell.rememberSidebarWidth()
-        (window as? ViewerWindow)?.place(near: neighbour)
+        window.place(near: neighbour)
         window.makeKeyAndOrderFront(nil)
     }
 
@@ -131,9 +152,9 @@ extension MainWindowController {
 
     // MARK: - NSWindowDelegate
 
-    func windowDidMove(_ notification: Notification) { (window as? ViewerWindow)?.rememberFrame() }
+    func windowDidMove(_ notification: Notification) { window.rememberFrame() }
 
-    func windowDidResize(_ notification: Notification) { (window as? ViewerWindow)?.rememberFrame() }
+    func windowDidResize(_ notification: Notification) { window.rememberFrame() }
 
     /// Ends everything that belongs to the window. Its auxiliary windows close too: left open,
     /// they would show a document that is gone and keep the app running.

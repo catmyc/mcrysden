@@ -34,14 +34,17 @@ extension MainWindowController {
     }
 
     /// Goes back one step: a finished measurement starts again, picked atoms are dropped, and a
-    /// measuring mode without picks ends.
-    func clearSelection() {
+    /// measuring mode without picks ends. Returns false if there is nothing to go back from.
+    @discardableResult
+    func clearSelection() -> Bool {
         if !scene.selectedAtoms.isEmpty || scene.measurementResult != nil {
             scene.selectedAtoms = []
             scene.measurementResult = nil
             setNeedsRender()
-        } else if state.measurementMode != .none {
-            beginMeasurementMode(.none)
+            return true
         }
+        guard state.measurementMode != .none else { return false }
+        beginMeasurementMode(.none)
+        return true
     }
 }

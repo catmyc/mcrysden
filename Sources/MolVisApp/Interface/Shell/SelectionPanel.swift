@@ -41,7 +41,7 @@ struct SelectionPanel: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Text(readout.selectedCount == 1 ? "1 atom" : "\(readout.selectedCount) atoms")
+                Text(verbatim: readout.selectedCount == 1 ? "1 atom" : "\(readout.selectedCount) atoms")
                     .font(.system(size: 13, weight: .semibold))
             }
             Spacer(minLength: 4)
@@ -85,7 +85,7 @@ private struct AtomGrid: View {
             ForEach(readout.atoms, content: row)
         }
         if readout.omittedAtoms > 0 {
-            Text("… and \(readout.omittedAtoms) more").foregroundStyle(.secondary)
+            Text(verbatim: "… and \(readout.omittedAtoms) more").foregroundStyle(.secondary)
         }
     }
 
@@ -107,7 +107,7 @@ private struct CoordinationList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("\(entry.name): coordination number \(entry.number)").fontWeight(.medium)
+            Text(verbatim: "\(entry.name): coordination number \(entry.number)").fontWeight(.medium)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
                 ForEach(entry.neighbours.indices, id: \.self) { index in
                     let neighbour = entry.neighbours[index]

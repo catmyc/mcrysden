@@ -24,8 +24,8 @@ final class ViewerWindowTests: XCTestCase {
         try autoreleasepool {
             let controller = MainWindowController(scene: Scene(), showWindow: false)
             controller.loadFile(Scene(loaded: try Parser.load(url)), from: url)
-            controller.state.isPlaying = true
-            XCTAssertTrue(controller.hasActivePlayTimer)
+            controller.window.keyDown(with: try key(" "))
+            XCTAssertTrue(controller.hasActivePlayTimer, "Space plays the animation")
             closed = controller
             controller.window.close()
             XCTAssertFalse(controller.hasActivePlayTimer)
@@ -55,10 +55,10 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertEqual(lines.filter { $0.contains("\t") }.map { $0.components(separatedBy: "\t").count }, [5, 5, 5, 5])
 
         // Esc goes back one step at a time.
-        controller.clearSelection()
+        controller.window.keyDown(with: try key("\u{1b}", code: 53))
         XCTAssertNil(model.readout)
         XCTAssertEqual(model.status.text, "Angle: click atom 1 of 3")
-        controller.clearSelection()
+        controller.window.keyDown(with: try key("\u{1b}", code: 53))
         XCTAssertEqual(controller.state.measurementMode, .none)
     }
 
@@ -148,6 +148,12 @@ final class ViewerWindowTests: XCTestCase {
         try FileManager.default.removeItem(at: url)
         wait(until: model.notices.first?.action == nil)
         XCTAssertEqual(model.notices.map(\.text), ["\(url.lastPathComponent) was moved or deleted."])
+    }
+
+    private func key(_ characters: String, code: UInt16 = 0) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: 0, context: nil, characters: characters,
+                                       charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     }
 
     /// A temporary folder that is removed after the test.

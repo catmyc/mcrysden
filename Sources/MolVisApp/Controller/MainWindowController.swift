@@ -41,7 +41,7 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     // MARK: - Window
 
-    let window: NSWindow
+    let window: ViewerWindow
     let shell: ViewerShell
     let viewerToolbar = ViewerToolbar()
 

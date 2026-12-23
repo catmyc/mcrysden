@@ -4,6 +4,9 @@ import AppKit
 final class ViewerWindow: NSWindow {
     private static let frameName = "Viewer"
 
+    /// Gets the keys that no view in the window has used, and tells whether it used one.
+    var onKey: ((NSEvent) -> Bool)?
+
     init(content: NSViewController) {
         let size = NSSize(width: 1200, height: 780)
         super.init(contentRect: NSRect(origin: .zero, size: size),
@@ -24,6 +27,10 @@ final class ViewerWindow: NSWindow {
         guard let neighbour, !neighbour.styleMask.contains(.fullScreen) else { return }
         setFrame(NSRect(origin: frame.origin, size: neighbour.frame.size), display: false)
         cascadeTopLeft(from: neighbour.cascadeTopLeft(from: .zero))
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if onKey?(event) != true { super.keyDown(with: event) }
     }
 
     func rememberFrame() {
