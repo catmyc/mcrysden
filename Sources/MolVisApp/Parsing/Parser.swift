@@ -12,6 +12,14 @@ enum ParseError: Error, CustomStringConvertible {
         case .io(let p, let r): return "\(p): \(r)"
         }
     }
+
+    /// The description without the path, for text that names the file elsewhere.
+    var reason: String {
+        switch self {
+        case .parse(_, let line, let reason): return line > 0 ? "line \(line): \(reason)" : reason
+        case .io(_, let reason): return reason
+        }
+    }
 }
 
 /// Decompress a gzip file without loading a C parser with compressed bytes.
@@ -91,7 +99,7 @@ internal func readCappedText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws ->
     while true {
         let chunk: Data
         do {
-            guard let read = try handle.read(upToCount: 8192), read.isEmpty == false else { break }
+            guard let read = try handle.read(upToCount: 1 << 20), read.isEmpty == false else { break }
             chunk = read
         } catch {
             throw ParseError.io(path: url.path, reason: "read failed: \(error.localizedDescription)")
@@ -101,10 +109,32 @@ internal func readCappedText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws ->
             throw ParseError.io(path: url.path, reason: "file exceeds \(cap) byte limit")
         }
     }
-    guard let text = String(data: data, encoding: .utf8) else {
-        throw ParseError.io(path: url.path, reason: "file is not valid UTF-8")
+    return decodeText(data)
+}
+
+/// Reads the part of an animated file that belongs to one frame.
+internal func readText(_ url: URL, of frame: MolEnvFrame) throws -> String {
+    do {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(max(0, frame.offset)))
+        let length = Int(max(0, frame.end - frame.offset))
+        return decodeText(try handle.read(upToCount: length) ?? Data())
+    } catch {
+        throw ParseError.io(path: url.path, reason: "read failed: \(error.localizedDescription)")
     }
-    return text
+}
+
+/// A stray byte in a comment must not keep the numbers from being read, so invalid
+/// UTF-8 is replaced. The parsers split lines at "\n": other line ends become that.
+private func decodeText(_ data: Data) -> String {
+    let text = String(decoding: data, as: UTF8.self)
+    let carriageReturn: Int32 = 13
+    let hasReturns = data.withUnsafeBytes { bytes in
+        bytes.count > 0 && memchr(bytes.baseAddress, carriageReturn, bytes.count) != nil
+    }
+    guard hasReturns else { return text }
+    return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
 }
 
 /// Whether the loaded atom list is sufficient for a truthful space-group
@@ -147,6 +177,9 @@ struct LoadedScene {
     var bonds: [Bond] = []
     /// Why there are no bonds, as a sentence for the user; nil after a complete search.
     var bondProblem: String?
+    /// What the user should know about parts of the file that are missing or not shown,
+    /// as sentences.
+    var notices: [String] = []
     var cell: Cell?
     var isCrystal: Bool = false
     var periodicDim: Int = 3
@@ -197,17 +230,14 @@ enum Parser {
         try load(url, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
     }
 
-    /// Number of animation frames: ANIMSTEPS of an AXSF file, ionic steps of a
-    /// QE output, optimization cycles of an ORCA output. 0 for every other file,
-    /// and for one that cannot be read; loading it reports the reason.
+    /// Number of animation frames: steps of an AXSF file, ionic steps of a QE
+    /// output, optimization cycles of an ORCA output. 0 for every other file, and
+    /// for one that cannot be read; loading it reports the reason.
     static func frameCount(_ url: URL, as format: ParseFormat? = nil) -> Int {
-        guard (try? validateInputSize(url)) != nil else { return 0 }
-        switch format ?? ParseFormat.from(url: url) {
-        case .axsf, .xsf: return Int(url.path.withCString(molenv_axsf_frame_count))
-        case .pwo: return Int(url.path.withCString(molenv_pwo_frame_count))
-        case .orca: return orcaCycleCount(url)
-        default: return 0
-        }
+        guard (try? validateInputSize(url)) != nil,
+              let format = format ?? ParseFormat.from(url: url),
+              let list = try? FrameList(url, as: format) else { return 0 }
+        return list.frames.count
     }
 
     /// Reads everything but the bonds.
@@ -217,8 +247,8 @@ enum Parser {
         switch format {
         case .xsf:
             return try loadXSF(url, frameIndex: frameIndex)
-        case .axsf:
-            return try readWithC(url) { parse_axsf($0, Int32(clamping: frame)) }
+        case .axsf, .orca, .pwo:
+            return try loadFrame(url, as: format, frame, computeMeshDOS: computeMeshDOS)
         case .xyz:
             return try readWithC(url, parse_xyz)
         case .pdb:
@@ -229,14 +259,6 @@ enum Parser {
             return try readWithC(url, parse_cif)
         case .poscar:
             return try readWithC(url, parse_poscar)
-        case .pwo:
-            do {
-                return try loadPWO(url, frameIndex: frame, computeMeshDOS: computeMeshDOS)
-            } catch let ParseError.parse(_, _, reason)
-                        where frame == 0 && reason.contains("no (target) ATOMIC_POSITIONS found") {
-                // `.out` is ambiguous: QE's bands.x writes one with bands only.
-                return try loadBands(url, computeMeshDOS: computeMeshDOS)
-            }
         case .bands:
             return try loadBands(url, computeMeshDOS: computeMeshDOS)
         case .cube:
@@ -247,8 +269,6 @@ enum Parser {
             return try loadWIEN2kStruct(url)
         case .crystal:
             return try loadCRYSCALr1(url)
-        case .orca:
-            return try loadOrca(url, frameIndex: frame)
         case .fhi:
             return try loadFHIaims(url)
         case .gzmat:
@@ -256,6 +276,21 @@ enum Parser {
         case .dos, .crystalDOS, .crystalBand:
             return try loadCurves(url, as: format)
         }
+    }
+
+    /// Loads one frame of an animated file.
+    private static func loadFrame(_ url: URL, as format: ParseFormat, _ frame: Int,
+                                  computeMeshDOS: Bool) throws -> LoadedScene {
+        guard let list = try FrameList(url, as: format) else {
+            throw ParseError.io(path: url.path, reason: "the format has no frames")
+        }
+        // `.out` is ambiguous: QE's bands.x writes one with bands only.
+        if format == .pwo, list.frames.isEmpty {
+            return try loadBands(url, computeMeshDOS: computeMeshDOS)
+        }
+        var loaded = try list.read(frame, bands: try list.bands())
+        if computeMeshDOS { try addMeshDOS(to: &loaded, url: url) }
+        return loaded
     }
 
     /// Loads an XSF file, which may be compressed or hold an animation.
@@ -268,8 +303,8 @@ enum Parser {
             defer { try? FileManager.default.removeItem(at: temporary) }
             return try loadXSF(temporary, frameIndex: frameIndex)
         }
-        if frameIndex >= 0, url.path.withCString(molenv_axsf_frame_count) > 0 {
-            return try readWithC(url) { parse_axsf($0, Int32(clamping: frameIndex)) }
+        if frameIndex >= 0, let list = try FrameList(url, as: .xsf), !list.frames.isEmpty {
+            return try list.read(frameIndex, bands: nil)
         }
         return try readWithC(url, parse_xsf)
     }
@@ -314,14 +349,18 @@ enum Parser {
     static func readWithC(_ url: URL,
                           _ parse: (UnsafePointer<CChar>) -> UnsafeMutablePointer<MolEnvScene>?
     ) throws -> LoadedScene {
-        guard let scene = url.path.withCString(parse) else { throw lastCError(for: url) }
+        guard let scene = url.path.withCString(parse) else {
+            throw lastCError(for: url) ?? .io(path: url.path, reason: "the file cannot be read")
+        }
         defer { molenv_scene_free(scene) }
         return copyOut(scene.pointee)
     }
 
     /// The error a C parser has just recorded, as "path:line: reason" or "path: reason".
-    private static func lastCError(for url: URL) -> ParseError {
+    /// nil when it recorded none.
+    static func lastCError(for url: URL) -> ParseError? {
         var reason = String(cString: molenv_last_error())
+        guard !reason.isEmpty else { return nil }
         var line = 0
         if reason.hasPrefix(url.path + ":") {
             reason.removeFirst(url.path.count + 1)

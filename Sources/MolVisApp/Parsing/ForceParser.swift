@@ -33,89 +33,26 @@ enum ForceParser {
     /// Ry → eV.
     static let ry_to_eV: Float = 13.605693
 
-    /// Parse the `Forces acting on atoms` blocks of a QE `.out` and return a
-    /// ForceSet for the final COMPLETE iteration. Returns nil if no complete
-    /// force block is found. A block is complete only when its printed atom
-    /// indices form exactly the contiguous range 1..N with no gaps and no
-    /// duplicates — a truncated or shifted block is skipped so an earlier
-    /// complete iteration is used instead of a misaligned final one.
+    /// Reads the forces, energy and stress that a QE output prints for one
+    /// geometry. `text` is the part of the output from that geometry to the next.
     ///
-    /// `atomCount`, when supplied, additionally requires the block to match the
-    /// number of atoms in the structure (so a block that parses a subset is
-    /// rejected). Optional because the parser is also exercised standalone.
-    ///
-    /// Frame mapping: in a relaxation the file alternates `ATOMIC_POSITIONS` (the
-    /// geometry the C `parse_pwo` reads for each frame) with the `Forces acting on
-    /// atoms` block printed after that step's SCF converged. So frame N's forces
-    /// are the block within the window [geomStarts[N], geomStarts[N+1]). When
-    /// `frameIndex` is supplied and geometry blocks exist, the parser selects the
-    /// force block of THAT frame instead of the file's last one. Bands/single-point
-    /// outputs (no per-step `ATOMIC_POSITIONS`) fall back to the last complete block.
-    static func parse(_ text: String, frameIndex: Int? = nil, atomCount: Int? = nil) -> ForceSet? {
+    /// The last complete force block counts. It is complete when the printed atom
+    /// numbers run from 1 to `atomCount`: a truncated block is passed over for an
+    /// earlier one. `blocksInFile` is only carried along for the readout.
+    static func parse(_ text: String, atomCount: Int, blocksInFile: Int) -> ForceSet? {
         let lines = text.components(separatedBy: "\n")
-        // All force-block start lines in the file, in order.
-        let forceStarts = lines.enumerated().compactMap { li, line -> Int? in
-            line.contains("Forces acting on atoms") ? li : nil
+        let headers = lines.indices.filter { lines[$0].contains("Forces acting on atoms") }
+        for (position, start) in headers.enumerated().reversed() {
+            let blockEnd = position + 1 < headers.count ? headers[position + 1] : lines.count
+            guard let block = parseBlock(lines, start: start, atomCount: atomCount,
+                                         nIterations: blocksInFile, blockEnd: blockEnd) else { continue }
+            // Energy and stress must come from the same step: the energy is
+            // printed before the forces, the stress after them.
+            var forces = block.fs
+            fillEnergyAndStress(lines, &forces, blockEnd: blockEnd,
+                                stressWindowStart: block.endLine, energySearchEnd: start)
+            return forces
         }
-        guard !forceStarts.isEmpty else { return nil }
-        // WHOLE-FILE block count (informational). Held locally, never as shared mutable state, so
-        // concurrent parses of different files can't clobber each other's count: this call's count
-        // is copied into totalIterations below before any value reaches the produced ForceSet.
-        let totalIterations = forceStarts.count
-
-        // Geometry (ATOMIC_POSITIONS) blocks index frames — same convention the C parse_pwo uses.
-        let geomStarts = lines.enumerated().compactMap { li, line -> Int? in
-            line.trimmingCharacters(in: .whitespaces).hasPrefix("ATOMIC_POSITIONS") ? li : nil
-        }
-        // Helper: last COMPLETE force block whose header lies in [from, to). Returns the ForceSet,
-        // the END line of its block (just past the Total force line) and the START line (its
-        // Forces acting header), so the caller can pair energy/stress within THIS block's
-        // boundaries. energyWinStart = start lets the energy search look BEFORE the block header.
-        func bestIn(_ from: Int, _ to: Int) -> (fs: ForceSet, endLine: Int, start: Int)? {
-            let lo = max(from, 0), hi = min(to, lines.count)
-            let inWindow = forceStarts.filter { $0 >= lo && $0 < hi }
-            for start in inWindow.reversed() {
-                let blockEnd = forceStarts.first(where: { $0 > start }) ?? hi
-                if let (fs, endLine) = parseBlock(lines, start: start, atomCount: atomCount,
-                                                  nIterations: totalIterations, blockEnd: blockEnd) {
-                    return (fs, endLine, start)
-                }
-            }
-            return nil
-        }
-
-        // FRAME MAPPING. QE prints each ionic step's forces during/after its SCF. Two real ordering
-        // conventions exist, so a single fixed rule fails one of them:
-        //   (a) single-point / scf:          [geometry  ...  forces]            forces follow geom
-        //   (b) relaxation (most common):   [[geom]  forces_k  [geom_{k+1}]]   forces precede next geom
-        // We associate frame k with the force block in its forward window [geom[k], geom[k+1]).
-        // The forward window works for (a) (single geom, forces after) and for (b) intermediate
-        // frames. For the LAST frame in (b) the converged forces precede it, so the forward window
-        // [geom_last, EOF) may be empty — in that case we return nil rather than borrow forces from
-        // a different geometry (the backward window would give frame k-1's forces, which were
-        // computed on a different set of atomic positions). Modes without geometry markers fall back
-        // to the converged (last complete) block, matching BandParser's final-iteration convention.
-        // Pair energy/stress with the accepted force block using its actual boundaries, so metadata
-        // never crosses into a different iteration (P2 fix).
-        func finish(_ result: (fs: ForceSet, endLine: Int, start: Int), _ fallbackBlockEnd: Int) -> ForceSet {
-            var fs = result.fs
-            // The stress search must not cross into a later (possibly rejected) iteration's
-            // output. Bound it by the next Forces-acting header after the accepted block, so
-            // a rejected later block's stress tensor is never a candidate.
-            let stressEnd = forceStarts.first(where: { $0 > result.start }) ?? fallbackBlockEnd
-            fillEnergyAndStress(lines, &fs, blockEnd: stressEnd,
-                                stressWindowStart: result.endLine, energySearchEnd: result.start)
-            return fs
-        }
-        if let fdx = frameIndex, !geomStarts.isEmpty, fdx >= 0, fdx < geomStarts.count {
-            let gk = geomStarts[fdx]
-            let nextGeom = (fdx + 1 < geomStarts.count) ? geomStarts[fdx + 1] : lines.count
-            if let r = bestIn(gk, nextGeom) { return finish(r, nextGeom) }  // forward window
-            return nil
-        }
-        // No frameIndex / no geometry markers: return the last complete block and pair its energy
-        // (search backward from its start so the preceding total-energy line is found).
-        if let r = bestIn(0, lines.count) { return finish(r, lines.count) }
         return nil
     }
 
@@ -126,25 +63,27 @@ enum ForceParser {
     /// precede a new `integer.decimal`, so leading-dot decimals (".011.006") — which
     /// the standard pattern reads correctly already — are left untouched.
     private static func floats(in s: String) -> [Float] {
-        let unglued = ForceParser.splitGluedFields(s)
-        var out: [Float] = []
-        let pattern = #"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"#
-        guard let rx = try? NSRegularExpression(pattern: pattern) else { return out }
-        let ns = unglued as NSString
-        for m in rx.matches(in: unglued, range: NSRange(location: 0, length: ns.length)) {
-            if let v = Float(ns.substring(with: m.range)) { out.append(v) }
-        }
-        return out
+        let fields = s.split(whereSeparator: { $0 == " " || $0 == "\t" })
+        let plain = fields.compactMap { plainNumber($0) }
+        if plain.count == fields.count { return plain }
+        return greedyFloats(ForceParser.splitGluedFields(s))
     }
+
+    /// The value of a field that is one decimal number and nothing else.
+    private static func plainNumber(_ field: Substring) -> Float? {
+        let isNumber = field.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || [43, 45, 46, 69, 101].contains(byte)   // 0-9 + - . E e
+        }
+        return isNumber ? Float(field) : nil
+    }
+
+    private static let number = try? NSRegularExpression(pattern: #"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"#)
 
     /// Greedy regex float scan of an (already delimited) string.
     private static func greedyFloats(_ s: String) -> [Float] {
-        let pattern = #"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"#
-        guard let rx = try? NSRegularExpression(pattern: pattern) else { return [] }
         let ns = s as NSString
-        return rx.matches(in: s, range: NSRange(location: 0, length: ns.length)).compactMap {
-            Float(ns.substring(with: $0.range))
-        }
+        let matches = number?.matches(in: s, range: NSRange(location: 0, length: ns.length)) ?? []
+        return matches.compactMap { Float(ns.substring(with: $0.range)) }
     }
 
     /// Insert spaces at overflow-glue boundaries so each QE field parses as its own
@@ -216,14 +155,10 @@ enum ForceParser {
     /// Parse the integer atom index from the head of an atom force line, e.g.
     /// "atom   1 type  1   force =" -> 1. Returns nil if unparseable.
     private static func parseAtomIndex(_ line: String) -> Int? {
-        guard let r = line.range(of: "atom") else { return nil }
-        let tail = String(line[r.upperBound...])
-        // The first integer token after "atom" is the printed index.
-        let pattern = #"\d+"#
-        guard let rx = try? NSRegularExpression(pattern: pattern),
-              let m = rx.firstMatch(in: tail, range: NSRange(location: 0, length: (tail as NSString).length))
-        else { return nil }
-        return Int((tail as NSString).substring(with: m.range))
+        guard let name = line.range(of: "atom") else { return nil }
+        let isDigit = { (character: Character) in character.isASCII && character.isNumber }
+        // The first integer after "atom" is the printed index.
+        return Int(line[name.upperBound...].drop { !isDigit($0) }.prefix(while: isDigit))
     }
 
     /// Parse a single force block. Returns nil if the block is malformed,

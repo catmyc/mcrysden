@@ -147,6 +147,154 @@ MolEnvScene* parse_xyz(const char *path) {
     return parse_xyz_impl(path);
 }
 
+/* ----- Reading lines ----- */
+
+/* Reads a text file line by line, whatever the length of its lines, and keeps
+   track of its place, so that a frame of an animation can be found again. */
+typedef struct {
+    const char *path;
+    FILE *fp;
+    char *text;        /* the current line */
+    size_t capacity;
+    int64_t start;     /* where the current line starts in the file */
+    int64_t next;      /* where the line after it starts */
+    int number;        /* of the current line, from 1 */
+    int again;         /* next_line returns the current line once more */
+} LineReader;
+
+static int open_lines(LineReader *in, const char *path) {
+    memset(in, 0, sizeof *in);
+    in->path = path;
+    in->fp = fopen(path, "r");
+    if (!in->fp) { set_error(path, 0, "cannot open file"); return 0; }
+    molenv_skip_bom(in->fp);
+    in->next = ftello(in->fp);
+    return 1;
+}
+
+static void close_lines(LineReader *in) {
+    fclose(in->fp);
+    free(in->text);
+}
+
+static int next_line(LineReader *in) {
+    if (in->again) { in->again = 0; return 1; }
+    ssize_t length = getline(&in->text, &in->capacity, in->fp);
+    if (length < 0) return 0;
+    in->start = in->next;
+    in->next += length;
+    in->number++;
+    return 1;
+}
+
+/* Makes the current line the next one again. */
+static void unread_line(LineReader *in) { in->again = 1; }
+
+/* The next line that is neither blank nor a comment. */
+static int next_data_line(LineReader *in) {
+    while (next_line(in)) {
+        const char *p = in->text + strspn(in->text, " \t\r\n");
+        if (*p != '\0' && *p != '#') return 1;
+    }
+    return 0;
+}
+
+static int line_error(const LineReader *in, const char *reason) {
+    set_error(in->path, in->number, reason);
+    return 0;
+}
+
+/* ----- Frames of an animation ----- */
+
+static unsigned line_check(const char *text) {
+    unsigned hash = 2166136261u;
+    for (; *text && *text != '\r' && *text != '\n'; text++) hash = (hash ^ (unsigned char)*text) * 16777619u;
+    return hash;
+}
+
+/* The frame that starts with the next line. */
+static MolEnvFrame frame_here(LineReader *in) {
+    MolEnvFrame frame;
+    memset(&frame, 0, sizeof frame);
+    frame.offset = in->again ? in->start : in->next;
+    frame.lines_before = in->again ? in->number - 1 : in->number;
+    if (next_line(in)) {
+        frame.check = line_check(in->text);
+        unread_line(in);
+    }
+    return frame;
+}
+
+/* Moves to the first line of a frame. The check tells when another program has
+   rewritten the file in the meantime. */
+static int go_to_frame(LineReader *in, const MolEnvFrame *frame) {
+    in->next = frame->offset;
+    in->number = frame->lines_before;
+    in->again = 0;
+    if (fseeko(in->fp, (off_t)frame->offset, SEEK_SET) != 0 || !next_line(in) ||
+        line_check(in->text) != frame->check) {
+        set_error(in->path, 0, "the file has changed since it was opened");
+        return 0;
+    }
+    unread_line(in);
+    return 1;
+}
+
+static int add_frame(MolEnvFrames *list, const MolEnvFrame *frame) {
+    if (list->count == list->capacity) {
+        int capacity = list->capacity ? 2 * list->capacity : 64;
+        MolEnvFrame *grown = realloc(list->frames, (size_t)capacity * sizeof *grown);
+        if (!grown) return 0;
+        list->frames = grown;
+        list->capacity = capacity;
+    }
+    list->frames[list->count++] = *frame;
+    return 1;
+}
+
+void molenv_frames_free(MolEnvFrames *list) {
+    free(list->frames);
+    memset(list, 0, sizeof *list);
+}
+
+/* A frame reaches to the start of the next one, or to the end of the file. */
+static void end_last_frame(MolEnvFrames *list, int64_t end) {
+    if (list->count > 0 && list->frames[list->count - 1].end == 0) list->frames[list->count - 1].end = end;
+}
+
+int molenv_index_marker(const char *path, const char *marker, MolEnvFrames *out) {
+    last_error[0] = '\0';
+    memset(out, 0, sizeof *out);
+    LineReader in;
+    if (!open_lines(&in, path)) return 0;
+    while (next_line(&in)) {
+        if (!strstr(in.text, marker)) continue;
+        end_last_frame(out, in.start);
+        unread_line(&in);
+        MolEnvFrame frame = frame_here(&in);
+        next_line(&in);
+        if (!add_frame(out, &frame)) { set_error(path, 0, "out of memory"); break; }
+    }
+    end_last_frame(out, in.next);
+    close_lines(&in);
+    return out->count;
+}
+
+/* True for "name x y z ...". It looks at the first characters only: to pass
+   over the atoms of a frame must cost much less than to read them. */
+static int is_atom_row(const char *line) {
+    for (int field = 0; field < 4; field++) {
+        line += strspn(line, " \t");
+        int number = isdigit((unsigned char)*line) || *line == '-' || *line == '+' || *line == '.' ||
+                     strncasecmp(line, "nan", 3) == 0 || strncasecmp(line, "inf", 3) == 0;
+        if (field > 0 && !number) return 0;
+        size_t length = strcspn(line, " \t\r\n");
+        if (length == 0) return 0;
+        line += length;
+    }
+    return 1;
+}
+
 /* ----- XSF / AXSF ----- */
 
 /* Extract the first whitespace-delimited token, uppercased. Returns length. */
@@ -159,653 +307,385 @@ static int first_tok(const char *line, char *out, int cap) {
     return i;
 }
 
-/* True if `line` is an atom record: a leading token that is a numeric Z
-   (+/- optional digits) or an element symbol (letters), followed by three
-   floats (x y z). Used to know where an ATOMS/ATOMS_FRAC block ends — any line
-   that is not a well-formed atom record (an XSF section keyword, prose, or a
-   malformed row) terminates the block. Requiring the full "token + 3 floats"
-   shape keeps arbitrary prose and section keywords (which are never followed by
-   three floats) from being mistaken for atoms, while accepting symbol rows such
-   as "Si 0 0 0" that the block body already parses. */
-static int atom_line_p(const char *line) {
-    while (*line == ' ' || *line == '\t') line++;
-    if (!*line) return 0;
-    /* First whitespace-delimited token. */
-    char tok[16];
-    int i = 0;
-    while (*line && *line != ' ' && *line != '\t' && *line != '\n' && *line != '\r' && i < 15)
-        tok[i++] = *line++;
-    tok[i] = '\0';
-    if (i == 0) return 0;
-    int numeric = 1, alpha = 1, digits = 0;
-    for (int k = 0; k < i; k++) {
-        char c = tok[k];
-        if (k == 0 && (c == '+' || c == '-')) { alpha = 0; continue; }
-        if (c >= '0' && c <= '9') { alpha = 0; digits++; }
-        else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { numeric = 0; }
-        else { numeric = 0; alpha = 0; }
-    }
-    if (!((numeric && digits >= 1) || alpha)) return 0;
-    /* Three coordinates must follow the token. */
-    double x, y, z;
-    if (sscanf(line, "%lf %lf %lf", &x, &y, &z) < 3) return 0;
-    return 1;
-}
-
-/* True if `line` (first whitespace-delimited token, uppercased) opens a DATAGRID
-   block in any of the forms parse_xsf's scanner recognizes. Lets the ATOMS branch
-   hand a trailing grid to read_datagrid_block without the held line being lost
-   into the trailing scan (which would mis-position the cursor and fail the rigid
-   comment-then-ident read). */
-static int is_datagrid_opener(const char *line, char *tok) {
-    if (first_tok(line, tok, 64) == 0) return 0;
-    return strncmp(tok,"BEGIN_DATAGRID",14)==0 ||
-           strncmp(tok,"DATAGRID_",8)==0 ||
-           strcmp(tok,"DATAGRID_3D")==0 || strcmp(tok,"DATAGRID_2D")==0 ||
-           strcmp(tok,"DATAGRID3D")==0 || strcmp(tok,"DATAGRID2D")==0 ||
-           strncmp(tok,"BEGIN_BLOCK_DATAGRID",20)==0;
-}
-
-/* True if the uppercased tok is a DATAGRID opener whose ident is embedded in the
-   token itself (the caller consumed that line), so read_datagrid_block must skip the
-   separate comment+ident read and extract dim/ident from the token. Covers the bare
-   "DATAGRID_3D_<name>" form and the direct "BEGIN_DATAGRID_3D_<name>" form (no block
-   wrapper, no preceding comment line). The block-wrapped form (BEGIN_BLOCK_DATAGRID_3D)
-   is handled separately and is NOT matched here. */
-static int is_bare_datagrid(const char *tok) {
-    return strncmp(tok,"DATAGRID_",8)==0 ||
-           strcmp(tok,"DATAGRID_3D")==0 || strcmp(tok,"DATAGRID_2D")==0 ||
-           strcmp(tok,"DATAGRID3D")==0 || strcmp(tok,"DATAGRID2D")==0 ||
-           strncmp(tok,"BEGIN_DATAGRID",14)==0;
-}
-
-/* Read a single DATAGRID block's body. On entry `fp` is positioned right after
-   the BEGIN_BLOCK_DATAGRID_3D/2D line (the caller consumes that keyword). The
-   body is:
-        <comment line>
-        BEGIN_DATAGRID_3D_<ident>   (or _2D; also the bare form without BEGIN_)
-        nx ny [nz]                 (nz for 3D; 2D writes only nx ny)
-        ox oy oz                   (origin)
-        v0x v0y v0z                (i-axis span)
-        v1x v1y v1z                (j-axis span)
-        v2x v2y v2z                (k-axis span; 3D only — 2D spans a plane)
-        <nx*ny*nz floats, x-fastest>
-        END_DATAGRID_3D
-   The vector count is driven by g->dim: a 2D grid writes two span vectors (it
-   spans a plane) and the value stream follows immediately after, so an
-   unconditional 3-vector read would mis-align the values. Returns 0 and fills
-   `g` on success, -1 on failure (error set). The grid is left in `g` as-is on
-   failure (caller frees in molenv_scene_free). */
-static int read_datagrid_block_ex(FILE *fp, MolEnvGrid *g, const char *path, int *ln,
-                                   const char *opener_tok);
-static MolEnvScene* parse_xsf_gridonly(const char *path);
-
-/* Wrapper for wrapped/block DATAGRID (BEGIN_DATAGRID or block form). */
-static int read_datagrid_block(FILE *fp, MolEnvGrid *g, const char *path, int *ln) {
-    return read_datagrid_block_ex(fp, g, path, ln, NULL);
-}
-
-/* Read a single DATAGRID block's body. For the wrapped (BLOCK/BEGIN_) form,
-   `opener_tok` is NULL and the body is <comment> <ident-line> <dims> ... . For the
-   bare/standalone form ("DATAGRID_3D_<name>" consumed by the caller), `opener_tok`
-   holds that uppercased opener: dim and ident are extracted from it and dims are read
-   directly (there is no separate comment or ident line in that form). */
-static int read_datagrid_block_ex(FILE *fp, MolEnvGrid *g, const char *path, int *ln,
-                                   const char *opener_tok) {
-    char line[256], tok[64];
-    memset(g, 0, sizeof(*g));
-    g->dim = 3;
-
-    if (opener_tok) {
-        /* Bare form: the opener line ("DATAGRID_3D_<name>") was consumed by the
-           caller. Identify the dimension from the token and read dims directly. */
-        g->dim = (strstr(opener_tok,"2D") && !strstr(opener_tok,"3D")) ? 2 : 3;
-        const char *id = strstr(opener_tok,"DATAGRID_");
-        if (id) {
-            id += 9;
-            while (*id && (*id == '2' || *id == '3' || *id == 'D')) id++;
-            while (*id == '_') id++;
-            if (*id) snprintf(g->ident, sizeof(g->ident), "%.*s", (int)(sizeof(g->ident)-1), id);
-        }
-    } else {
-        /* Wrapped form: read comment + ident lines. */
-        if (!fgets(line, sizeof(line), fp)) { set_error(path,*ln,"unexpected end in DATAGRID"); return -1; }
-        (*ln)++;
-        snprintf(g->ident, sizeof(g->ident), "%.*s", (int)(sizeof(g->ident)-1), line);
-        g->ident[strcspn(g->ident,"\r\n")] = '\0';
-        if (!fgets(line, sizeof(line), fp)) { set_error(path,*ln,"unexpected end in DATAGRID"); return -1; }
-        (*ln)++;
-        if (first_tok(line, tok, sizeof(tok))==0) { set_error(path,*ln,"expected DATAGRID ident line"); return -1; }
-        const char *id = tok;
-        if (strncmp(tok,"BEGIN_",6)==0) id = tok + 6;
-        if (strncmp(id,"DATAGRID_",9)!=0) {
-            set_error(path,*ln,"expected DATAGRID_3D/DATAGRID_2D ident line"); return -1;
-        }
-        g->dim = (id[9]=='2') ? 2 : 3;
-    }
-
-    /* dimensions */
-    if (!fgets(line, sizeof(line), fp)) { set_error(path,*ln,"unexpected end in DATAGRID"); return -1; }
-    (*ln)++;
-    {
-        char sx[64] = {0}, sy[64] = {0}, sz[64] = {0}, extra[64] = {0};
-        int parsed = sscanf(line, "%63s %63s %63s %63s", sx, sy, sz, extra);
-        int expected = g->dim == 2 ? 2 : 3;
-        long lx = 0, ly = 0, lz = 0;
-        if (parsed != expected || !parse_bounded_long(sx, 1, 25000000, &lx) ||
-            !parse_bounded_long(sy, 1, 25000000, &ly) ||
-            (g->dim == 3 && !parse_bounded_long(sz, 1, 25000000, &lz))) {
-            set_error(path,*ln,"malformed DATAGRID dims"); return -1;
-        }
-        int nx = (int)lx, ny = (int)ly, nz = (int)lz;
-        if (g->dim==2) { g->n[0]=nx; g->n[1]=ny; g->n[2]=1; }
-        else           { g->n[0]=nx; g->n[1]=ny; g->n[2]=nz; }
-    }
-
-    /* origin */
-    if (!fgets(line, sizeof(line), fp)) { set_error(path,*ln,"unexpected end in DATAGRID"); return -1; }
-    (*ln)++;
-    if (sscanf(line,"%f %f %f",&g->orig[0],&g->orig[1],&g->orig[2])<3) {
-        set_error(path,*ln,"malformed DATAGRID origin"); return -1;
-    }
-    if (!isfinite(g->orig[0]) || !isfinite(g->orig[1]) || !isfinite(g->orig[2])) {
-        set_error(path,*ln,"non-finite DATAGRID origin"); return -1;
-    }
-
-    /* span vectors: two for a 2D grid (it spans a plane), three for 3D. Reading
-       three unconditionally would consume the first value line of a 2D grid. */
-    int nvec = (g->dim == 2) ? 2 : 3;
-    for (int ax=0; ax<nvec; ax++) {
-        if (!fgets(line, sizeof(line), fp)) { set_error(path,*ln,"unexpected end in DATAGRID"); return -1; }
-        (*ln)++;
-        if (sscanf(line,"%f %f %f",&g->vec[ax][0],&g->vec[ax][1],&g->vec[ax][2])<3) {
-            set_error(path,*ln,"malformed DATAGRID vector"); return -1;
-        }
-        if (!isfinite(g->vec[ax][0]) || !isfinite(g->vec[ax][1]) || !isfinite(g->vec[ax][2])) {
-            set_error(path,*ln,"non-finite DATAGRID vector"); return -1;
-        }
-    }
-
-    /* values — x-fastest, any whitespace run. Read with fscanf so line breaks
-       don't matter (grid may be a single long line or many). Cap the aggregate
-       allocation: a malicious file can declare a grid whose product overflows size_t
-       or requests an absurd amount of memory before any value is read. */
-    const long grid_cap = 25000000L;
-    if (g->n[0] <= 0 || g->n[1] <= 0 || g->n[2] <= 0 ||
-        g->n[0] > grid_cap / g->n[1] ||
-        (long)g->n[0] * g->n[1] > grid_cap / g->n[2]) {
-        set_error(path,*ln,"DATAGRID dimensions overflow"); return -1;
-    }
-    long count = (long)g->n[0] * g->n[1] * g->n[2];
-    g->values = malloc((size_t)count * sizeof(float));
-    if (!g->values) { set_error(path,*ln,"out of memory for DATAGRID values"); return -1; }
-    g->minval = FLT_MAX; g->maxval = -FLT_MAX;
-    for (long i=0; i<count; i++) {
-        float v;
-        if (fscanf(fp, "%f", &v)!=1) {
-            free(g->values); g->values = NULL;
-            set_error(path,*ln,"short DATAGRID values"); return -1;
-        }
-        if (!isfinite(v)) {
-            free(g->values); g->values = NULL;
-            set_error(path,*ln,"non-finite DATAGRID value"); return -1;
-        }
-        g->values[i] = v;
-        if (v < g->minval) g->minval = v;
-        if (v > g->maxval) g->maxval = v;
-    }
-
-    /* advance to END_DATAGRID_3D line */
-    int saw_end = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        (*ln)++;
-        first_tok(line, tok, sizeof(tok));
-        if (strcmp(tok,"END_DATAGRID_3D")==0 || strcmp(tok,"END_DATAGRID_2D")==0) {
-            saw_end = 1; break;
-        }
-    }
-    if (!saw_end) {
-        free(g->values); g->values = NULL;
-        set_error(path,*ln,"missing END_DATAGRID marker"); return -1;
+/* Skips up to and including a line that starts with one of two words. Returns 0
+   when the file ends first. */
+static int skip_past(LineReader *in, const char *end, const char *other_end) {
+    char key[64];
+    while (next_line(in)) {
+        first_tok(in->text, key, sizeof key);
+        if (strcmp(key, end) == 0 || strcmp(key, other_end) == 0) return 1;
     }
     return 0;
 }
 
-/* Read one PRIMCOORD structure chunk from the current file position.
-   Reads an optional preceding structure keyword + PRIMVEC. Returns atom
-   count on success, -1 on error. `*atoms` is reallocated; any prior value
-   is freed (so callers can iterate frames on a single buffer). */
-static int read_chunk(FILE *fp, float cell[3][3], int *pd, int *have_cell,
-                      MolEnvAtom **atoms, int *natoms, MolEnvGrid **gridOut,
-                      const char *path, int *ln) {
-    char line[256], tok[64];
-    char held[256]; int have_held = 0;
-    int saw_primcoord = 0;
-    while (1) {
-        if (have_held) { strcpy(line, held); have_held = 0; }
-        else { if (!fgets(line, sizeof(line), fp)) break; (*ln)++; }
-        if (first_tok(line, tok, sizeof(tok)) == 0) continue;
-        if (tok[0]=='#') continue;
-
-        if (strcmp(tok,"CRYSTAL")==0)  { *pd = 3; continue; }
-        if (strcmp(tok,"MOLECULE")==0) { *pd = 0; continue; }
-        if (strcmp(tok,"SLAB")==0)     { *pd = 2; continue; }
-        if (strcmp(tok,"POLYMER")==0)  { *pd = 1; continue; }
-
-        if (strcmp(tok,"CONVVEC")==0) {
-            for (int r=0;r<3;r++) { if (!fgets(line,sizeof(line),fp)) return -1; (*ln)++; }
-            continue;
-        }
-        if (strcmp(tok,"PRIMVEC")==0) {
-            for (int r=0;r<3;r++) {
-                /* XSF files in the wild may separate vector records with blank
-                   or comment-only lines. Treat those as inter-record whitespace
-                   while still requiring exactly three finite numeric vectors. */
-                while (1) {
-                    if (!fgets(line,sizeof(line),fp)) { set_error(path,*ln,"unexpected end in PRIMVEC"); return -1; }
-                    (*ln)++;
-                    if (first_tok(line,tok,sizeof(tok))==0 || tok[0]=='#') continue;
-                    break;
-                }
-                double a,b,c;
-                if (sscanf(line,"%lf %lf %lf",&a,&b,&c)<3) { set_error(path,*ln,"malformed PRIMVEC row"); return -1; }
-                if (!in_float_range(a) || !in_float_range(b) || !in_float_range(c)) { set_error(path,*ln,"non-finite PRIMVEC row"); return -1; }
-                cell[r][0]=(float)a; cell[r][1]=(float)b; cell[r][2]=(float)c;
-            }
-            *have_cell = 1;
-            continue;
-        }
-        if (strcmp(tok,"CONVCOORD")==0) {
-            char na_tok[64] = {0}, nc_tok[64] = {0}, extra[64] = {0};
-            if (!fgets(line,sizeof(line),fp)) return -1; (*ln)++;
-            if (sscanf(line, "%63s %63s %63s", na_tok, nc_tok, extra) != 2) {
-                set_error(path,*ln,"malformed CONVCOORD header"); return -1;
-            }
-            long na = 0, nc = 0;
-            if (!parse_bounded_long(na_tok, 1, 500000, &na) ||
-                !parse_bounded_long(nc_tok, 0, 500000, &nc)) {
-                set_error(path,*ln,"unreasonable atom count in CONVCOORD"); return -1;
-            }
-            if (nc > 0 && na > 500000 / nc) {
-                set_error(path,*ln,"CONVCOORD record count exceeds cap"); return -1;
-            }
-            long records = na * nc;
-            for (long i=0; i<records; i++) { if(!fgets(line,sizeof(line),fp)) return -1; (*ln)++; }
-            continue;
-        }
-        if (strcmp(tok,"PRIMCOORD")==0) {
-            int na=0;
-            if (!fgets(line,sizeof(line),fp)) { set_error(path,*ln,"unexpected end after PRIMCOORD"); return -1; }
-            (*ln)++;
-            /* Strict parse of the first integer only: PRIMCOORD headers carry
-               `na nc` (atoms, repeats). sscanf("%d") on overflowed integers is
-               implementation-defined; strtol + endp rejects partial parses.
-               We only require na to be valid; nc is consumed separately. */
-            char *endp2 = NULL;
-            long na_long = strtol(line, &endp2, 10);
-            if (endp2 == line || na_long < 1 || na_long > 500000) { set_error(path,*ln,"malformed PRIMCOORD header"); return -1; }
-            na = (int)na_long;
-            MolEnvAtom *at = calloc((size_t)na, sizeof(MolEnvAtom));
-            if (!at) { set_error(path,*ln,"out of memory"); return -1; }
-            for (int i=0;i<na;i++) {
-                if (!fgets(line,sizeof(line),fp)) { free(at); set_error(path,*ln,"unexpected end in PRIMCOORD"); return -1; }
-                (*ln)++;
-                char Zstr[16]; double x,y,z;
-                int nf = sscanf(line,"%15s %lf %lf %lf",Zstr,&x,&y,&z);
-                if (nf < 4) { free(at); set_error(path,*ln,"malformed PRIMCOORD atom"); return -1; }
-                if (!in_float_range(x) || !in_float_range(y) || !in_float_range(z)) { free(at); set_error(path,*ln,"non-finite PRIMCOORD atom"); return -1; }
-                char *endp = NULL;
-                long Znum = strtol(Zstr, &endp, 10);
-                if (endp && *endp == '\0') {
-                    at[i].atomic_number = (Znum >= 1 && Znum <= 118) ? (int)Znum : 0;
-                    snprintf(at[i].label,sizeof(at[i].label),"%ld",Znum);
-                } else {
-                    at[i].atomic_number = molenv_symbol_to_z(Zstr);
-                    snprintf(at[i].label,sizeof(at[i].label),"%s",Zstr);
-                }
-                at[i].coord[0]=(float)x; at[i].coord[1]=(float)y; at[i].coord[2]=(float)z;
-            }
-            free(*atoms);
-            *atoms = at; *natoms = na;
-            saw_primcoord = 1;
-            break;
-        }
-        if (strcmp(tok,"ATOMS")==0 || strcmp(tok,"ATOMS_FRAC")==0) {
-            int frac = (strcmp(tok,"ATOMS_FRAC")==0);
-            if (frac && !*have_cell) { set_error(path,*ln,"ATOMS_FRAC before PRIMVEC"); return -1; }
-            MolEnvAtom *at = NULL; int na = 0, acap = 0;
-            while (fgets(line,sizeof(line),fp)) {
-                (*ln)++;
-                if (first_tok(line,tok,sizeof(tok))==0) continue;
-                if (tok[0]=='#') continue;
-                if (!atom_line_p(line)) { strcpy(held,line); have_held=1; break; }
-                /* First token is a Z number or element symbol; then three coords.
-                   Accept both so "Si"/"O" work in ATOMS/ATOMS_FRAC as in PRIMCOORD. */
-                double x, y, z;
-                int zi = 0;
-                char lbl[16] = {0};
-                {
-                    char Zstr[16];
-                    if (sscanf(line,"%15s %lf %lf %lf",Zstr,&x,&y,&z) < 4) continue;
-                    if (!in_float_range(x) || !in_float_range(y) || !in_float_range(z)) { free(at); set_error(path,*ln,"non-finite ATOMS coordinate"); return -1; }
-                    char *endp = NULL;
-                    long Znum = strtol(Zstr, &endp, 10);
-                    if (endp && *endp == '\0') {
-                        zi = (Znum >= 1 && Znum <= 118) ? (int)Znum : 0;
-                        snprintf(lbl,sizeof(lbl),"%ld",Znum);
-                    } else {
-                        zi = molenv_symbol_to_z(Zstr);
-                        snprintf(lbl,sizeof(lbl),"%s",Zstr);
-                    }
-                }
-                if (na>=acap) {
-                    if (acap >= 500000) { free(at); set_error(path,*ln,"too many atoms in ATOMS block"); return -1; }
-                    acap = acap?acap*2:16; if (acap>500000) acap=500000;
-                    MolEnvAtom *t=realloc(at,(size_t)acap*sizeof(MolEnvAtom)); if(!t){free(at);set_error(path,*ln,"out of memory");return -1;} at=t;
-                }
-                float fx=(float)x, fy=(float)y, fz=(float)z;
-                if (frac) {
-                    /* Compute in double: individually finite x/y/z and cell
-                       components can still overflow to ±inf when multiplied in
-                       float. Validate the derived Cartesian components before
-                       casting to float and committing the atom. */
-                    double dx = x*cell[0][0] + y*cell[1][0] + z*cell[2][0];
-                    double dy = x*cell[0][1] + y*cell[1][1] + z*cell[2][1];
-                    double dz = x*cell[0][2] + y*cell[1][2] + z*cell[2][2];
-                    if (!in_float_range(dx) || !in_float_range(dy) || !in_float_range(dz)) {
-                        free(at); set_error(path,*ln,"non-finite Cartesian coordinate"); return -1;
-                    }
-                    at[na].coord[0] = (float)dx;
-                    at[na].coord[1] = (float)dy;
-                    at[na].coord[2] = (float)dz;
-                } else {
-                    at[na].coord[0]=fx; at[na].coord[1]=fy; at[na].coord[2]=fz;
-                }
-                at[na].atomic_number=zi;
-                /* Use the parsed symbol/number label; fall back to Z for plain integers. */
-                if (lbl[0] != '\0') snprintf(at[na].label,sizeof(at[na].label),"%s",lbl);
-                else snprintf(at[na].label,sizeof(at[na].label),"%d",zi);
-                na++;
-            }
-            saw_primcoord = 1;
-            // A DATAGRID block can follow the atoms (e.g. a molecule's color-plane
-            // grid, DATAGRID_2D after ATOMS). The held line holds its opener; capture
-            // it here with the cursor on the comment line — exactly where the grid
-            // path below expects to be — so the trailing scan isn't left hunting
-            // from a mis-positioned cursor. Without this the rigid comment-then-ident
-            // read fails and the 2D grid is silently lost.
-            //
-            // Ownership rule: *atoms/*gridOut are only ever mutated on the success
-            // path, after every fallible operation has completed. On any error the
-            // caller's pointers are left untouched (caller retains ownership of its
-            // prior value, usually NULL) and every locally-allocated buffer is freed
-            // here. This keeps the contract uniform across all error sites and lets
-            // both callers treat a -1 return as "nothing to free".
-            if (have_held && is_datagrid_opener(held, tok) && gridOut && *gridOut == NULL) {
-                MolEnvGrid *g = calloc(1, sizeof(MolEnvGrid));
-                if (!g) { free(at); set_error(path,*ln,"out of memory for DATAGRID"); return -1; }
-                const char *opener = is_bare_datagrid(tok) ? tok : NULL;
-                if (read_datagrid_block_ex(fp, g, path, ln, opener) < 0) { free(at); molenv_grid_free(g); free(g); return -1; }
-                *gridOut = g;
-            }
-            free(*atoms);
-            *atoms = at; *natoms = na;
-            break;
-        }
-        if (strncmp(tok,"BEGIN_DATAGRID",14)==0 ||
-            is_bare_datagrid(tok) ||
-            strncmp(tok,"BEGIN_BLOCK_DATAGRID",20)==0) {
-            /* Capture the first DATAGRID block into the scene (subsequent ones
-               are skipped by advancing past the END_DATAGRID line). */
-            if (gridOut && *gridOut == NULL) {
-                MolEnvGrid *g = calloc(1, sizeof(MolEnvGrid));
-                if (!g) { set_error(path,*ln,"out of memory for DATAGRID"); return -1; }
-                const char *opener = is_bare_datagrid(tok) ? tok : NULL;
-                if (read_datagrid_block_ex(fp, g, path, ln, opener) < 0) { molenv_grid_free(g); free(g); return -1; }
-                *gridOut = g;
-            } else {
-                /* skip the block body so the structure scan can continue */
-                while (fgets(line,sizeof(line),fp)) {
-                    (*ln)++;
-                    if (first_tok(line,tok,sizeof(tok))>0 &&
-                        (strcmp(tok,"END_DATAGRID_3D")==0 || strcmp(tok,"END_DATAGRID_2D")==0)) break;
-                }
-            }
-            continue;
-        }
-        if (strcmp(tok,"INFO")==0 || strcmp(tok,"BEGIN_INFO")==0) {
-            while (fgets(line,sizeof(line),fp)) {
-                (*ln)++;
-                if (first_tok(line,tok,sizeof(tok))>0 &&
-                    (strcmp(tok,"END_INFO")==0 || strcmp(tok,"INFO_END")==0)) break;
-            }
-            continue;
-        }
-        /* ANIMSTEPS / DIM / RECIP-* / WIGNER / BRILLOUIN / ATOM / FRAME
-           and any other single-line keywords: ignore. */
-    }
-    if (!saw_primcoord) { set_error(path,0,"no PRIMCOORD found"); return -1; }
-    return *natoms;
+/* The start of the data of a grid: "BEGIN_DATAGRID_3D_name", also seen without
+   BEGIN_ and as "DATAGRID3D". */
+static int is_grid_header(const char *key) {
+    if (strncmp(key, "BEGIN_", 6) == 0) key += 6;
+    return strncmp(key, "DATAGRID_", 9) == 0 || strcmp(key, "DATAGRID3D") == 0 || strcmp(key, "DATAGRID2D") == 0;
 }
 
-/* Scan an XSF file for the presence of a structure section. Returns 1 if any
-    structure keyword is found, 0 otherwise. Lets parse_xsf distinguish a
-    genuinely structure-free DATAGRID file (which may fall back to a grid-only
-    parse) from a truncated/malformed one (where the real parsing error must
-    surface instead of being masked by the fallback).
+static int opens_grid(const char *key) {
+    return is_grid_header(key) || strncmp(key, "BEGIN_BLOCK_DATAGRID", 20) == 0;
+}
 
-    Structure intent is signaled by the atomic-data keywords (PRIMCOORD, ATOMS,
-    ATOMS_FRAC) but also by the lattice/crystal headers that precede them: a
-    file beginning CRYSTAL/PRIMVEC (or MOLECULE/SLAB/POLYMER) is meant to carry
-    a structure even if its atom block is missing or truncated. Without this, a
-    truncated "CRYSTAL + PRIMVEC" file falls through to the grid-only path and
-    loses the useful "no PRIMCOORD found" error behind "no DATAGRID block". */
-static int xsf_has_structure(const char *path) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) return 0;
-    char line[256], tok[64];
-    int found = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        if (first_tok(line, tok, sizeof(tok)) == 0) continue;
-        if (tok[0] == '#') continue;
-        if (strcmp(tok, "CRYSTAL") == 0 ||
-            strcmp(tok, "MOLECULE") == 0 ||
-            strcmp(tok, "SLAB") == 0 ||
-            strcmp(tok, "POLYMER") == 0 ||
-            strcmp(tok, "PRIMVEC") == 0 ||
-            strcmp(tok, "PRIMCOORD") == 0 ||
-            strcmp(tok, "ATOMS") == 0 ||
-            strcmp(tok, "ATOMS_FRAC") == 0) {
-            found = 1;
-            break;
+static int read_point(LineReader *in, float point[3], const char *problem) {
+    if (!next_data_line(in) || sscanf(in->text, "%f %f %f", &point[0], &point[1], &point[2]) < 3 ||
+        !isfinite(point[0]) || !isfinite(point[1]) || !isfinite(point[2])) return line_error(in, problem);
+    return 1;
+}
+
+static int read_grid_values(LineReader *in, MolEnvGrid *g, long count) {
+    g->minval = FLT_MAX;
+    g->maxval = -FLT_MAX;
+    long filled = 0;
+    while (filled < count) {
+        if (!next_line(in)) return line_error(in, "the file ends inside a data grid");
+        const char *p = in->text;
+        char *end;
+        float value;
+        while (filled < count && (value = strtof(p, &end), end != p)) {
+            if (!isfinite(value)) return line_error(in, "a value of the data grid is not a finite number");
+            g->values[filled++] = value;
+            if (value < g->minval) g->minval = value;
+            if (value > g->maxval) g->maxval = value;
+            p = end;
+        }
+        if (filled < count && p[strspn(p, " \t\r\n")] != '\0')
+            return line_error(in, "the data grid has fewer values than announced");
+    }
+    return 1;
+}
+
+/* Reads a data grid. `key` is the first word, in capitals, of the line before:
+
+     BEGIN_BLOCK_DATAGRID_3D
+       comment
+       BEGIN_DATAGRID_3D_name
+         nx ny nz              a 2D grid has nx ny
+         origin
+         spanning vectors      three, or two for a 2D grid
+         nx*ny*nz values, x running fastest
+       END_DATAGRID_3D
+
+   The lines around the inner block may be missing. */
+static int read_grid(LineReader *in, const char *key, MolEnvGrid *g) {
+    char header[64];
+    snprintf(header, sizeof header, "%s", key);
+    while (!is_grid_header(header)) {
+        if (!next_data_line(in)) return line_error(in, "the file ends inside a data grid");
+        first_tok(in->text, header, sizeof header);
+        if (!is_grid_header(header) && g->ident[0] == '\0')
+            snprintf(g->ident, sizeof g->ident, "%.*s", (int)strcspn(in->text, "\r\n"), in->text);
+    }
+    const char *name = strstr(header, "DATAGRID") + 8;
+    name += strspn(name, "_");
+    g->dim = *name == '2' ? 2 : 3;
+    name += strspn(name, "23D");
+    name += strspn(name, "_");
+    if (g->ident[0] == '\0') snprintf(g->ident, sizeof g->ident, "%s", name);
+
+    const long value_limit = 25000000;
+    char word[3][64];
+    long n[3] = {1, 1, 1};
+    if (!next_data_line(in) || sscanf(in->text, "%63s %63s %63s", word[0], word[1], word[2]) < g->dim)
+        return line_error(in, "a data grid needs its number of points");
+    for (int axis = 0; axis < g->dim; axis++)
+        if (!parse_bounded_long(word[axis], 1, value_limit, &n[axis]))
+            return line_error(in, "the number of points of a data grid is out of range");
+    if (n[0] * n[1] > value_limit || n[0] * n[1] * n[2] > value_limit)
+        return line_error(in, "a data grid has more than 25,000,000 points");
+    for (int axis = 0; axis < 3; axis++) g->n[axis] = (int)n[axis];
+
+    if (!read_point(in, g->orig, "malformed origin of a data grid")) return 0;
+    for (int axis = 0; axis < g->dim; axis++)
+        if (!read_point(in, g->vec[axis], "malformed spanning vector of a data grid")) return 0;
+
+    long count = n[0] * n[1] * n[2];
+    g->values = malloc((size_t)count * sizeof *g->values);
+    if (!g->values) return line_error(in, "out of memory");
+    if (!read_grid_values(in, g, count)) return 0;
+    if (!skip_past(in, "END_DATAGRID_3D", "END_DATAGRID_2D")) return line_error(in, "END_DATAGRID is missing");
+    return 1;
+}
+
+/* What the lines of an XSF file have set so far. It carries over from one frame
+   of an animation to the next: a fixed cell is given only once. */
+typedef struct {
+    LineReader in;
+    double cell[3][3];
+    int have_cell;
+    int periodic_dim;
+    int has_structure;   /* a keyword of a structure was seen */
+} XSFReader;
+
+static int open_xsf(XSFReader *r, const char *path) {
+    memset(r, 0, sizeof *r);
+    r->periodic_dim = 3;
+    return open_lines(&r->in, path);
+}
+
+/* Reads "Z x y z" or "Symbol x y z". Returns what is wrong with the line, or NULL. */
+static const char *read_xsf_atom(const char *line, MolEnvAtom *atom) {
+    char name[16];
+    double x, y, z;
+    if (sscanf(line, "%15s %lf %lf %lf", name, &x, &y, &z) < 4)
+        return "an atom needs an element and three coordinates";
+    if (!in_float_range(x) || !in_float_range(y) || !in_float_range(z))
+        return "a coordinate is not a finite number";
+    char *end = NULL;
+    long number = strtol(name, &end, 10);
+    if (*end == '\0') {
+        atom->atomic_number = (number >= 1 && number <= 118) ? (int)number : 0;
+        snprintf(atom->label, sizeof atom->label, "%ld", number);
+    } else {
+        atom->atomic_number = molenv_symbol_to_z(name);
+        snprintf(atom->label, sizeof atom->label, "%s", name);
+    }
+    atom->coord[0] = (float)x;
+    atom->coord[1] = (float)y;
+    atom->coord[2] = (float)z;
+    return NULL;
+}
+
+/* PRIMCOORD: the number of atoms, then one line for each. */
+static int read_primcoord(XSFReader *r, MolEnvScene *out) {
+    LineReader *in = &r->in;
+    char word[64];
+    long count = 0;
+    if (!next_data_line(in)) return line_error(in, "the file ends after PRIMCOORD");
+    if (sscanf(in->text, "%63s", word) != 1 || !parse_bounded_long(word, 1, 500000, &count))
+        return line_error(in, "the number of atoms is not between 1 and 500000");
+
+    MolEnvAtom *atoms = NULL;
+    if (out && !(atoms = calloc((size_t)count, sizeof *atoms))) return line_error(in, "out of memory");
+    for (long i = 0; i < count; i++) {
+        const char *problem = NULL;
+        if (!next_data_line(in)) problem = "the file ends inside a list of atoms";
+        else if (atoms) problem = read_xsf_atom(in->text, &atoms[i]);
+        else if (!is_atom_row(in->text)) problem = "the list of atoms is shorter than announced";
+        if (problem) { free(atoms); return line_error(in, problem); }
+    }
+    if (out) { out->atoms = atoms; out->natoms = (int)count; }
+    return 1;
+}
+
+/* Turns fractional coordinates into Cartesian ones. */
+static int place_in_cell(double cell[3][3], MolEnvAtom *atom, const char *line) {
+    double f[3];
+    if (sscanf(line, "%*s %lf %lf %lf", &f[0], &f[1], &f[2]) < 3) return 0;
+    for (int axis = 0; axis < 3; axis++) {
+        double x = f[0] * cell[0][axis] + f[1] * cell[1][axis] + f[2] * cell[2][axis];
+        if (!in_float_range(x)) return 0;
+        atom->coord[axis] = (float)x;
+    }
+    return 1;
+}
+
+/* ATOMS, ATOMS_FRAC: one line for each atom, up to the first line that is not one. */
+static int read_atom_list(XSFReader *r, MolEnvScene *out, int fractional) {
+    LineReader *in = &r->in;
+    if (fractional && !r->have_cell) return line_error(in, "ATOMS_FRAC before PRIMVEC");
+    MolEnvAtom *atoms = NULL;
+    int count = 0, capacity = 0;
+    const char *problem = NULL;
+    while (!problem && next_data_line(in)) {
+        if (!is_atom_row(in->text)) { unread_line(in); break; }
+        if (!out) continue;
+        if (count == capacity) {
+            capacity = capacity ? 2 * capacity : 64;
+            MolEnvAtom *grown = count < 500000 ? realloc(atoms, (size_t)capacity * sizeof *atoms) : NULL;
+            if (!grown) { problem = "too many atoms"; break; }
+            atoms = grown;
+        }
+        problem = read_xsf_atom(in->text, &atoms[count]);
+        if (!problem && fractional && !place_in_cell(r->cell, &atoms[count], in->text))
+            problem = "a coordinate is not a finite number";
+        count++;
+    }
+    if (problem) { free(atoms); return line_error(in, problem); }
+    if (out) { out->atoms = atoms; out->natoms = count; }
+    return 1;
+}
+
+static int read_primvec(XSFReader *r) {
+    for (int row = 0; row < 3; row++) {
+        double v[3];
+        if (!next_data_line(&r->in)) return line_error(&r->in, "the file ends inside PRIMVEC");
+        if (sscanf(r->in.text, "%lf %lf %lf", &v[0], &v[1], &v[2]) < 3)
+            return line_error(&r->in, "a cell vector needs three numbers");
+        for (int axis = 0; axis < 3; axis++) {
+            if (!in_float_range(v[axis])) return line_error(&r->in, "a cell vector is not finite");
+            r->cell[row][axis] = v[axis];
         }
     }
-    fclose(fp);
-    return found;
+    r->have_cell = 1;
+    return 1;
+}
+
+static int skip_lines(LineReader *in, long count) {
+    while (count-- > 0) if (!next_line(in)) return line_error(in, "the file ends too early");
+    return 1;
+}
+
+/* CONVCOORD: "atoms cells", then atoms x cells lines. They repeat the atoms of PRIMCOORD. */
+static int skip_convcoord(LineReader *in) {
+    char atoms_text[64], cells_text[64];
+    long atoms = 0, cells = 0;
+    if (!next_data_line(in)) return line_error(in, "the file ends after CONVCOORD");
+    if (sscanf(in->text, "%63s %63s", atoms_text, cells_text) != 2 ||
+        !parse_bounded_long(atoms_text, 1, 500000, &atoms) ||
+        !parse_bounded_long(cells_text, 0, 500000, &cells))
+        return line_error(in, "CONVCOORD needs the number of atoms and of cells");
+    return skip_lines(in, atoms * cells);
+}
+
+/* A scene keeps its first grid; all others are passed over. */
+static int read_or_skip_grid(LineReader *in, const char *key, MolEnvScene *out) {
+    if (!out || out->grid) {
+        skip_past(in, "END_DATAGRID_3D", "END_DATAGRID_2D");
+        return 1;
+    }
+    out->grid = calloc(1, sizeof *out->grid);
+    if (!out->grid) return line_error(in, "out of memory");
+    return read_grid(in, key, out->grid);
+}
+
+/* DIM-GROUP: the number of periodic directions and the group. */
+static int read_dimension(XSFReader *r) {
+    int dimension = -1;
+    if (next_data_line(&r->in)) sscanf(r->in.text, "%d", &dimension);
+    if (dimension < 0 || dimension > 3) return line_error(&r->in, "the dimension is not between 0 and 3");
+    r->periodic_dim = dimension;
+    return 1;
+}
+
+/* Reads up to and including the next list of atoms. `out` gets the atoms and a
+   grid that comes before them. Without `out` they are passed over, which is how
+   the frames of an animation are found. */
+static int read_xsf_atoms(XSFReader *r, MolEnvScene *out) {
+    LineReader *in = &r->in;
+    char key[64];
+    int ok = 1;
+    while (ok && next_data_line(in)) {
+        first_tok(in->text, key, sizeof key);
+        if (opens_grid(key)) { ok = read_or_skip_grid(in, key, out); continue; }
+        if (strcmp(key, "INFO") == 0 || strcmp(key, "BEGIN_INFO") == 0) {
+            skip_past(in, "END_INFO", "INFO_END");
+            continue;
+        }
+        int before = r->has_structure;
+        r->has_structure = 1;
+        if (strcmp(key, "PRIMCOORD") == 0) return read_primcoord(r, out);
+        if (strcmp(key, "ATOMS") == 0) return read_atom_list(r, out, 0);
+        if (strcmp(key, "ATOMS_FRAC") == 0) return read_atom_list(r, out, 1);
+        if (strcmp(key, "CRYSTAL") == 0) r->periodic_dim = 3;
+        else if (strcmp(key, "SLAB") == 0) r->periodic_dim = 2;
+        else if (strcmp(key, "POLYMER") == 0) r->periodic_dim = 1;
+        else if (strcmp(key, "MOLECULE") == 0) r->periodic_dim = 0;
+        else if (strcmp(key, "DIM-GROUP") == 0) ok = read_dimension(r);
+        else if (strcmp(key, "PRIMVEC") == 0) ok = read_primvec(r);
+        else if (strcmp(key, "CONVVEC") == 0) ok = skip_lines(in, 3);
+        else if (strcmp(key, "CONVCOORD") == 0) ok = skip_convcoord(in);
+        else r->has_structure = before;   /* a keyword that is of no use here */
+    }
+    if (ok) set_error(in->path, 0, "no atoms found (PRIMCOORD or ATOMS)");
+    return 0;
+}
+
+static int finish_xsf(const XSFReader *r, MolEnvScene *s) {
+    s->periodic_dim = r->periodic_dim;
+    s->is_crystal = r->have_cell;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) s->cell[i][j] = (float)r->cell[i][j];
+    if (!r->have_cell || cell_rank_usable(r->cell, r->periodic_dim)) return 1;
+    set_error(r->in.path, 0, "singular periodic cell");
+    return 0;
+}
+
+/* The grid of a structure usually follows its atoms. */
+static int read_grid_after_atoms(XSFReader *r, MolEnvScene *s) {
+    char key[64];
+    while (!s->grid && next_data_line(&r->in)) {
+        first_tok(r->in.text, key, sizeof key);
+        if (opens_grid(key) && !read_or_skip_grid(&r->in, key, s)) return 0;
+    }
+    return 1;
 }
 
 MolEnvScene* parse_xsf(const char *path) {
     last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
+    XSFReader r;
+    if (!open_xsf(&r, path)) return NULL;
     MolEnvScene *s = new_scene(path);
-    if (!s) { fclose(fp); return NULL; }
-    float cell[3][3]={{0}}; int pd=3, have_cell=0, ln=0;
-    MolEnvAtom *atoms=NULL; int natoms=0;
-    MolEnvGrid *grid=NULL;
-    int rc = read_chunk(fp, cell,&pd,&have_cell,&atoms,&natoms,&grid,path,&ln);
-    if (rc < 0) {
-        /* Only fall back to a structure-free DATAGRID parse when the file truly
-           has no structure section. A malformed PRIMCOORD/ATOMS that read_chunk
-           failed on means the file WAS meant to carry a structure — surface that
-           error instead of silently returning a grid-only scene. */
-        if (xsf_has_structure(path)) {
-            if (grid) { molenv_grid_free(grid); free(grid); }
-            fclose(fp); molenv_scene_free(s);
-            return NULL;
-        }
-        /* No structure section at all: fall back to structure-free DATAGRID.
-           read_chunk may have captured a grid before hitting EOF; free it so the
-           grid-only path re-reads it from scratch (its own grid is heap-owned). */
-        if (grid) { molenv_grid_free(grid); free(grid); grid = NULL; }
-        fclose(fp); molenv_scene_free(s);
-        return parse_xsf_gridonly(path);
+    int ok = 0;
+    if (s && read_xsf_atoms(&r, s)) {
+        ok = read_grid_after_atoms(&r, s) && finish_xsf(&r, s);
+    } else if (s && s->grid && s->grid->values && !r.has_structure) {
+        /* a data grid on its own */
+        s->periodic_dim = 0;
+        snprintf(s->title, sizeof s->title, "grid data");
+        ok = 1;
     }
-    s->atoms = atoms; s->natoms = natoms;
-    s->grid = grid;
-    memcpy(s->cell, cell, sizeof(s->cell));
-    s->periodic_dim = pd;
-    s->is_crystal = have_cell ? 1 : 0;
-
-    /* A grid that follows the structure block is not seen by read_chunk (it
-       breaks after PRIMCOORD/ATOMS). Scan the remaining lines and capture the
-       first trailing DATAGRID block. */
-    if (s->grid == NULL) {
-        char line[256], tok[64];
-        while (fgets(line, sizeof(line), fp)) {
-            ln++;
-            if (first_tok(line, tok, sizeof(tok)) == 0 || tok[0]=='#') continue;
-            if (strncmp(tok,"BEGIN_DATAGRID",14)==0 ||
-                is_bare_datagrid(tok) ||
-                strncmp(tok,"BEGIN_BLOCK_DATAGRID",20)==0) {
-                MolEnvGrid *g = calloc(1, sizeof(MolEnvGrid));
-                if (!g) { fclose(fp); set_error(path,ln,"out of memory for DATAGRID");
-                           molenv_scene_free(s); return NULL; }
-                const char *opener = is_bare_datagrid(tok) ? tok : NULL;
-                if (read_datagrid_block_ex(fp, g, path, &ln, opener) < 0) { molenv_grid_free(g); free(g);
-                    fclose(fp); molenv_scene_free(s); return NULL; }
-                s->grid = g;
-                break;
-            }
-        }
-    }
-    if (have_cell) {
-        double matrix[3][3];
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) matrix[i][j] = cell[i][j];
-        if (!cell_rank_usable(matrix, pd)) {
-            molenv_scene_free(s); set_error(path, 0, "singular periodic cell"); return NULL;
-        }
-    }
-    fclose(fp);
-    return s;
+    close_lines(&r.in);
+    if (ok) return s;
+    molenv_scene_free(s);
+    return NULL;
 }
 
-/* Parse a genuinely structure-free DATAGRID file (no atoms): a standalone
-    2D/3D grid with no structure headers (CRYSTAL/MOLECULE/SLAB/POLYMER/PRIMVEC).
-    Returns NULL with error set if no DATAGRID block is found. Used for grid-only
-    XSF files, consistent with how grid2D/scalarField scenes render without atoms.
-    Note: a grid-only file that DOES carry PRIMVEC is treated as structure intent
-    and routed to the structure path, so it never reaches here. */
-static MolEnvScene* parse_xsf_gridonly(const char *path) {
+/* ANIMSTEPS precedes the first atoms. Returns the number of frames that the file
+   announces, 0 with an error set when it is no animation. */
+static long read_animsteps(LineReader *in) {
+    char key[64], word[64];
+    long steps = 0;
+    while (next_data_line(in)) {
+        first_tok(in->text, key, sizeof key);
+        if (strcmp(key, "ANIMSTEPS") == 0) {
+            if (sscanf(in->text, "%*s %63s", word) != 1 || !parse_bounded_long(word, 1, 500000, &steps))
+                return line_error(in, "the number of frames is not between 1 and 500000");
+            return steps;
+        }
+        if (strcmp(key, "PRIMCOORD") == 0 || strncmp(key, "ATOMS", 5) == 0 || opens_grid(key)) break;
+    }
+    set_error(in->path, 0, "the file has no ANIMSTEPS line and so no frames");
+    return 0;
+}
+
+int molenv_index_axsf(const char *path, MolEnvFrames *out) {
     last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    char line[256], tok[64];
-    MolEnvGrid *grid = NULL;
-    int ln = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        ln++;
-        if (first_tok(line, tok, sizeof(tok)) == 0 || tok[0]=='#') continue;
-        if (strncmp(tok,"BEGIN_DATAGRID",14)==0 ||
-            is_bare_datagrid(tok) ||
-            strncmp(tok,"BEGIN_BLOCK_DATAGRID",20)==0) {
-            MolEnvGrid *g = calloc(1, sizeof(MolEnvGrid));
-            if (!g) { fclose(fp); set_error(path,ln,"out of memory for DATAGRID"); return NULL; }
-            const char *opener = is_bare_datagrid(tok) ? tok : NULL;
-            if (read_datagrid_block_ex(fp, g, path, &ln, opener) < 0) { molenv_grid_free(g); free(g);
-                fclose(fp); return NULL; }
-            grid = g;
-            break;
-        }
+    memset(out, 0, sizeof *out);
+    XSFReader r;
+    if (!open_xsf(&r, path)) return 0;
+    out->announced = (int)read_animsteps(&r.in);
+    close_lines(&r.in);
+    if (out->announced == 0 || !open_xsf(&r, path)) return 0;
+    while (out->count < out->announced) {
+        MolEnvFrame frame = frame_here(&r.in);
+        memcpy(frame.cell, r.cell, sizeof frame.cell);
+        frame.have_cell = r.have_cell;
+        frame.periodic_dim = r.periodic_dim;
+        if (!read_xsf_atoms(&r, NULL)) break;   /* the frames before this one are still good */
+        frame.end = r.in.next;
+        if (!add_frame(out, &frame)) { set_error(path, 0, "out of memory"); break; }
     }
-    fclose(fp);
-    if (!grid) { set_error(path,0,"no DATAGRID block found"); return NULL; }
-    MolEnvScene *s = new_scene(path);
-    if (!s) { molenv_grid_free(grid); free(grid); return NULL; }
-    s->grid = grid;
-    s->natoms = 0;
-    s->is_crystal = 0;
-    s->periodic_dim = 0;
-    snprintf(s->title,sizeof(s->title),"%s", "grid data");
-    return s;
+    close_lines(&r.in);
+    return out->count;
 }
 
-MolEnvScene* parse_axsf(const char *path, int frame_index) {
+MolEnvScene* molenv_read_axsf_frame(const char *path, const MolEnvFrame *frame) {
     last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
-    char line[256], tok[64];
-    int nframes = 0, ln = 0;
-    /* First pass: find ANIMSTEPS count. */
-    while (fgets(line,sizeof(line),fp)) {
-        ln++;
-        if (first_tok(line,tok,sizeof(tok))>0 && strcmp(tok,"ANIMSTEPS")==0) {
-            char n_tok[64] = {0};
-            if (sscanf(line, "%*63s %63s", n_tok) != 1) {
-                fclose(fp); set_error(path,0,"malformed ANIMSTEPS count"); return NULL;
-            }
-            long n = 0;
-            if (!parse_bounded_long(n_tok, 1, 500000, &n)) {
-                fclose(fp); set_error(path,0,"unreasonable ANIMSTEPS count"); return NULL;
-            }
-            nframes = (int)n;
-        }
+    XSFReader r;
+    if (!open_xsf(&r, path)) return NULL;
+    memcpy(r.cell, frame->cell, sizeof r.cell);
+    r.have_cell = frame->have_cell;
+    r.periodic_dim = frame->periodic_dim;
+    MolEnvScene *s = go_to_frame(&r.in, frame) ? new_scene(path) : NULL;
+    if (s && !(read_xsf_atoms(&r, s) && finish_xsf(&r, s))) {
+        molenv_scene_free(s);
+        s = NULL;
     }
-    if (nframes == 0) { fclose(fp); set_error(path,0,"ANIMSTEPS header not found"); return NULL; }
-    if (frame_index < 0 || frame_index >= nframes) { fclose(fp); set_error(path,0,"frame index out of range"); return NULL; }
-    rewind(fp);
-    MolEnvScene *s = new_scene(path);
-    if (!s) { fclose(fp); return NULL; }
-    float cell[3][3]={{0}}; int pd=3, have_cell=0, lnb=0;
-    MolEnvAtom *atoms=NULL; int natoms=0;
-    MolEnvGrid *grid=NULL;
-    int current = 0;
-    while (current <= frame_index) {
-        int rc = read_chunk(fp, cell,&pd,&have_cell,&atoms,&natoms,&grid,path,&lnb);
-        if (rc < 0) { molenv_grid_free(grid); free(grid); fclose(fp); molenv_scene_free(s); return NULL; }
-        if (current == frame_index) break;
-        /* discard this frame's atoms (and grid); keep cell/is_crystal */
-        free(atoms); atoms=NULL; natoms=0;
-        molenv_grid_free(grid); free(grid); grid=NULL;
-        current++;
-    }
-    fclose(fp);
-    s->atoms = atoms; s->natoms = natoms;
-    s->grid = grid;
-    memcpy(s->cell, cell, sizeof(s->cell));
-    s->periodic_dim = pd;
-    s->is_crystal = have_cell ? 1 : 0;
-    if (have_cell) {
-        double matrix[3][3];
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) matrix[i][j] = cell[i][j];
-        if (!cell_rank_usable(matrix, pd)) {
-            molenv_scene_free(s); set_error(path, 0, "singular periodic cell"); return NULL;
-        }
-    }
+    close_lines(&r.in);
     return s;
-}
-
-/// Scan only the header of an AXSF file and return its ANIMSTEPS count.
-/// Mirrors the first pass of parse_axsf so the count matches exactly what
-/// the parser will accept as valid frame indices. Returns 0 on any failure
-/// (not an AXSF, malformed, or single-frame).
-int molenv_axsf_frame_count(const char *path) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) { return 0; }
-    char line[256], tok[64];
-    int nframes = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        if (first_tok(line, tok, sizeof(tok)) > 0 && strcmp(tok, "ANIMSTEPS") == 0) {
-            char n_tok[64] = {0};
-            long n = 0;
-            if (sscanf(line, "%*63s %63s", n_tok) == 1 &&
-                parse_bounded_long(n_tok, 1, 500000, &n)) nframes = (int)n;
-        }
-    }
-    fclose(fp);
-    return nframes;
 }
 
 /* ----- PDB ----- */
@@ -1411,55 +1291,24 @@ MolEnvScene* parse_pwi(const char *path) {
     return s;
 }
 
-/* ----- Quantum Espresso PWscf output (.pwo) -----
-   XCrySDen parses .pwo via scripts/pwo2xsf_anim.awk (+ pwo_xsf2xsf.f, which
-   only adds CONVVEC). mcrysden's philosophy is native parsers (no shell filter,
-   headless-friendly), so we reproduce the awk contract directly in C. Markers:
+/* ----- Quantum Espresso PWscf output (.pwo, .out) -----
 
-     bravais-lattice index     = <n>          -> ibrav (informational only)
-     lattice parameter (alat)  = <val> a.u.   -> alat in Bohr
-     number of atoms/cell      = <n>          -> nat
-     crystal axes:  (cart. coord) ...         -> initial lattice (alat units)
-     CELL_PARAMETERS [alat|angstrom|bohr]    -> PRIMVEC (latest block wins)
-     ATOMIC_POSITIONS [alat|angstrom|bohr|crystal]  -> one block = one ionic step
-     Forces acting on atoms                   -> ignored (not rendered)
+   Every ATOMIC_POSITIONS block is a frame. Its cell comes from the latest
+   CELL_PARAMETERS block, or from the crystal axes at the top. The forces and the
+   energy of a step are read in Swift, from the same part of the file. */
 
-   Each ATOMIC_POSITIONS block is a frame; the most recent CELL_PARAMETERS (or
-   crystal axes) block supplies its cell. Units resolve to Angstroms via alat
-   (celldm(1) bohr value) exactly as parse_pwi does. */
+/* What a PWscf output has said so far about the run and the cell. */
+typedef struct {
+    LineReader in;
+    double alat;         /* lattice parameter in bohr; 0 until it is given */
+    int natoms;          /* 0 until it is given */
+    double cell[3][3];   /* in angstrom */
+    int have_cell;
+} PWOReader;
 
-/* Count ATOMIC_POSITIONS blocks (= number of ionic steps). */
-int molenv_pwo_frame_count(const char *path) {
-    FILE *fp = fopen(path, "r");
-    if (!fp) return 0;
-    char line[1024];
-    int count = 0;
-    while (fgets(line, sizeof(line), fp)) {
-        char *p = line;
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-        if (strncmp(p, "ATOMIC_POSITIONS", 16) == 0) count++;
-    }
-    fclose(fp);
-    return count;
-}
-
-/* Read the next 3 lines as a 3x3 matrix (row-major) into m[3][3]. Returns 0 on
-   success, -1 if fewer than 3 valid rows were found or any value is non-finite. */
-static int read_3x3(FILE *fp, double m[3][3], int *ln, const char *path) {
-    int r = 0;
-    char line[1024];
-    while (r < 3 && fgets(line, sizeof(line), fp)) {
-        (*ln)++;
-        double a, b, c;
-        if (sscanf(line, "%lf %lf %lf", &a, &b, &c) < 3) continue;
-        if (!isfinite(a) || !isfinite(b) || !isfinite(c)) {
-            set_error(path, *ln, "non-finite matrix value");
-            return -1;
-        }
-        m[r][0] = a; m[r][1] = b; m[r][2] = c;
-        r++;
-    }
-    return (r == 3) ? 0 : -1;
+static int open_pwo(PWOReader *r, const char *path) {
+    memset(r, 0, sizeof *r);
+    return open_lines(&r->in, path);
 }
 
 /* Dispatch a unit token (alat|angstrom|bohr|crystal). Sets *scale (multiplier to
@@ -1479,256 +1328,165 @@ static int unit_scales(const char *unit, double alat_ang, double *scale, int *fr
     return 0;
 }
 
-/* Parse frame `frame_index` (0-based) of a .pwo file. Mirrors parse_pwi's memory
-   discipline: dynamic atom arrays, frac->Cart via vectors-as-columns cell. */
-MolEnvScene* parse_pwo(const char *path, int frame_index) {
+/* The unit after a card name: "(angstrom)", "angstrom" or "(alat= 10.2)", which
+   also sets *alat. A card without one is in units of alat. */
+static void read_unit(const char *after_name, char unit[16], double *alat) {
+    const char *p = after_name + strspn(after_name, " \t({");
+    size_t length = strcspn(p, " \t=)}\r\n");
+    if (length == 0) { p = "alat"; length = 4; }
+    snprintf(unit, 16, "%.*s", (int)(length < 15 ? length : 15), p);
+    const char *equals = strchr(after_name, '=');
+    double value = equals ? atof(equals + 1) : 0;
+    if (value > 0 && isfinite(value)) *alat = value;
+}
+
+/* Reads three vectors, written as "x y z" or "a(1) = ( x y z )". */
+static int read_vectors(PWOReader *r, double scale, const char *what) {
+    double cell[3][3];
+    for (int row = 0; row < 3; row++) {
+        if (!next_line(&r->in)) return line_error(&r->in, what);
+        const char *values = strrchr(r->in.text, '(');
+        values = strchr(r->in.text, '=') && values ? values + 1 : r->in.text;
+        double *v = cell[row];
+        if (sscanf(values, "%lf %lf %lf", &v[0], &v[1], &v[2]) < 3) return line_error(&r->in, what);
+        for (int axis = 0; axis < 3; axis++) {
+            v[axis] *= scale;
+            if (!in_float_range(v[axis])) return line_error(&r->in, what);
+        }
+    }
+    memcpy(r->cell, cell, sizeof r->cell);
+    r->have_cell = 1;
+    return 1;
+}
+
+/* Takes in a line about the run or the cell and ignores any other. Returns 0
+   with an error set when such a line makes no sense. */
+static int read_run_data(PWOReader *r, const char *line) {
+    if (strncmp(line, "lattice parameter (a", 20) == 0) {
+        const char *equals = strchr(line, '=');
+        double alat = equals ? atof(equals + 1) : 0;
+        if (!isfinite(alat) || alat <= 0) return line_error(&r->in, "the lattice parameter is not a positive number");
+        r->alat = alat;
+    } else if (strncmp(line, "number of atoms/cell", 20) == 0) {
+        const char *equals = strrchr(line, '=');
+        char word[64];
+        long count = 0;
+        r->natoms = equals && sscanf(equals + 1, "%63s", word) == 1 &&
+                    parse_bounded_long(word, 1, 500000, &count) ? (int)count : 0;
+    } else if (strncmp(line, "crystal axes", 12) == 0) {
+        return r->alat <= 0 || read_vectors(r, r->alat * (double)BOHR_TO_ANG, "malformed crystal axes");
+    } else if (strncmp(line, "CELL_PARAMETERS", 15) == 0) {
+        char unit[16];
+        double alat = r->alat, scale = 1;
+        int fractional = 0;
+        read_unit(line + 15, unit, &alat);
+        if (unit_scales(unit, alat * (double)BOHR_TO_ANG, &scale, &fractional) != 0 || fractional)
+            return line_error(&r->in, "unknown unit of CELL_PARAMETERS");
+        return read_vectors(r, scale, "malformed CELL_PARAMETERS");
+    }
+    return 1;
+}
+
+static const char *after_blanks(const char *text) { return text + strspn(text, " \t"); }
+
+static int is_positions_card(const char *line) { return strncmp(line, "ATOMIC_POSITIONS", 16) == 0; }
+
+/* Passes over the atoms of a step. Returns 0 when some are missing. */
+static int skip_positions(PWOReader *r) {
+    for (int i = 0; i < r->natoms; i++) {
+        if (!next_line(&r->in)) return 0;
+        if (!is_atom_row(r->in.text)) { unread_line(&r->in); return 0; }
+    }
+    return r->natoms > 0;
+}
+
+/* Reads the atoms of a step; its ATOMIC_POSITIONS line is the current one. */
+static int read_positions(PWOReader *r, MolEnvScene *out) {
+    LineReader *in = &r->in;
+    char unit[16];
+    double alat = r->alat, scale = 1;
+    int fractional = 0;
+    read_unit(after_blanks(in->text) + 16, unit, &alat);
+    if (unit_scales(unit, alat * (double)BOHR_TO_ANG, &scale, &fractional) != 0)
+        return line_error(in, "unknown unit of ATOMIC_POSITIONS");
+    if (fractional && !r->have_cell) return line_error(in, "fractional positions without a cell");
+    if (r->natoms < 1) return line_error(in, "the number of atoms is not known");
+
+    out->atoms = calloc((size_t)r->natoms, sizeof *out->atoms);
+    if (!out->atoms) return line_error(in, "out of memory");
+    out->natoms = r->natoms;
+    for (int i = 0; i < r->natoms; i++) {
+        MolEnvAtom *atom = &out->atoms[i];
+        char name[16], element[4];
+        double p[3];
+        if (!next_line(in) || sscanf(in->text, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) < 4)
+            return line_error(in, "a step has fewer atoms than the calculation");
+        for (int axis = 0; axis < 3; axis++) {
+            double x = scale * p[axis];
+            if (fractional) x = p[0] * r->cell[0][axis] + p[1] * r->cell[1][axis] + p[2] * r->cell[2][axis];
+            if (!in_float_range(x)) return line_error(in, "a coordinate is not a finite number");
+            atom->coord[axis] = (float)x;
+        }
+        snprintf(atom->label, sizeof atom->label, "%s", name);
+        qe_element(atom->label, element);
+        atom->atomic_number = molenv_symbol_to_z(element[0] ? element : atom->label);
+    }
+    return 1;
+}
+
+int molenv_index_pwo(const char *path, MolEnvFrames *out) {
     last_error[0] = '\0';
-    FILE *fp = fopen(path, "r");
-    if (!fp) { set_error(path, 0, "cannot open file"); return NULL; }
-    molenv_skip_bom(fp);
-
-    char line[1024];
-    int ln = 0;
-    double alat_bohr = 0.0;     /* alat in Bohr; celldm(1) */
-    int nat = 0;
-    int have_alat = 0;
-
-    /* Current cell (row-major lattice vectors, Angstroms) sourced from the most
-       recent crystal-axes / CELL_PARAMETERS block. */
-    double cell[3][3] = {{0}};
-    int have_cell = 0;
-
-    int cap = 64, natoms = 0;
-    double *ax = malloc(cap * sizeof(double));
-    double *ay = malloc(cap * sizeof(double));
-    double *az = malloc(cap * sizeof(double));
-    char (*asym)[8] = malloc(cap * sizeof(*asym));
-    if (!ax || !ay || !az || !asym) {
-        free(ax); free(ay); free(az); free(asym);
-        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-    }
-
-    int step = 0;            /* ATOMIC_POSITIONS block counter */
-    int target_done = 0;     /* have we filled the requested frame? */
-
-    while (fgets(line, sizeof(line), fp)) {
-        ln++;
-        char *p = line;
-        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') p++;
-
-        /* alat (celldm(1) in Bohr). */
-        if (strncmp(p, "lattice parameter (alat)", 24) == 0) {
-            char *eq = strchr(p, '=');
-            if (eq) {
-                alat_bohr = atof(eq + 1);
-                if (!isfinite(alat_bohr) || alat_bohr <= 0.0) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "non-finite or non-positive alat in pwo"); return NULL;
-                }
-            }
-            have_alat = 1;
-            continue;
-        }
-        if (strncmp(p, "number of atoms/cell", 20) == 0) {
-            /* Strict parse: atoi on overflowed values is undefined; strtol + endp
-               rejects partial parses and caps at 500000. */
-            char *eq = strrchr(p, '=');
-            char *nat_str = eq ? eq + 1 : "0";
-            char *nat_end = NULL;
-            long nat_val = strtol(nat_str, &nat_end, 10);
-            while (nat_end && (*nat_end == ' ' || *nat_end == '\t' || *nat_end == '\r' || *nat_end == '\n')) nat_end++;
-            if (nat_end == nat_str || (nat_end && *nat_end != '\0') || nat_val < 1 || nat_val > 500000) {
-                nat = 0;
-            } else {
-                nat = (int)nat_val;
-            }
-            continue;
-        }
-
-        /* Initial lattice from crystal axes (alat units). */
-        if (strncmp(p, "crystal axes", 12) == 0) {
-            if (read_3x3(fp, cell, &ln, path) == 0 && have_alat) {
-                double alat_ang = alat_bohr * (double)BOHR_TO_ANG;
-                int cell_ok = 1;
-                for (int i = 0; i < 3; i++)
-                    for (int j = 0; j < 3; j++) {
-                        cell[i][j] *= alat_ang;
-                        if (!in_float_range(cell[i][j])) cell_ok = 0;
-                    }
-                if (!cell_ok) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "non-finite cell in pwo crystal axes"); return NULL;
-                }
-                have_cell = 1;
-            }
-            continue;
-        }
-
-        /* CELL_PARAMETERS block: latest overrides current cell. */
-        if (strncmp(p, "CELL_PARAMETERS", 15) == 0) {
-            char unit[16] = "alat";
-            double local_alat = 0;
-            char *op = strchr(p, '(');
-            if (op) {
-                char *cp = strchr(op, ')');
-                if (cp) {
-                    *cp = '\0';
-                    char *u = op + 1;
-                    while (*u == ' ') u++;
-                    char *eq = strchr(u, '=');
-                    if (eq && strncasecmp(u, "alat", 4) == 0) {
-                        snprintf(unit, sizeof(unit), "alat");
-                        char *val = eq + 1;
-                        while (*val == ' ') val++;
-                        double va = atof(val);
-                        if (va > 0) local_alat = va * (double)BOHR_TO_ANG;
-                    } else {
-                        snprintf(unit, sizeof(unit), "%s", u);
-                    }
-                    trim_in_place(unit);
-                }
-            } else {
-                char *u = p + 15;
-                while (*u == ' ' || *u == '\t') u++;
-                char *e = u;
-                while (*e && *e != ' ' && *e != '\t') e++;
-                *e = '\0';
-                if (*u) snprintf(unit, sizeof(unit), "%s", u);
-                trim_in_place(unit);
-            }
-            double raw[3][3];
-            if (read_3x3(fp, raw, &ln, path) == 0) {
-                double scale = 1.0; int frac_dummy = 0;
-                double base_alat_ang = have_alat ? alat_bohr * (double)BOHR_TO_ANG : 0.0;
-                double alat_ang = (local_alat > 0) ? local_alat : base_alat_ang;
-                if (unit_scales(unit, alat_ang, &scale, &frac_dummy) != 0) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "unknown CELL_PARAMETERS unit in pwo"); return NULL;
-                }
-                for (int i = 0; i < 3; i++)
-                    for (int j = 0; j < 3; j++) {
-                        cell[i][j] = raw[i][j] * scale;
-                        if (!in_float_range(cell[i][j])) {
-                            free(ax); free(ay); free(az); free(asym);
-                            fclose(fp); set_error(path, ln, "non-finite cell in pwo CELL_PARAMETERS"); return NULL;
-                        }
-                    }
-                have_cell = 1;
-            }
-            continue;
-        }
-
-        /* ATOMIC_POSITIONS block = one ionic step. */
-        if (strncmp(p, "ATOMIC_POSITIONS", 16) == 0) {
-            char unit[16] = "alat";
-            char *op = strchr(p, '(');
-            if (op) {
-                char *cp = strchr(op, ')');
-                if (cp) { *cp = '\0'; snprintf(unit, sizeof(unit), "%s", op + 1); trim_in_place(unit); }
-            }
-            double scale = 1.0; int frac = 0;
-            double alat_ang = have_alat ? alat_bohr * (double)BOHR_TO_ANG : 0.0;
-            if (unit_scales(unit, alat_ang, &scale, &frac) != 0) {
-                free(ax); free(ay); free(az); free(asym);
-                fclose(fp); set_error(path, ln, "unknown ATOMIC_POSITIONS unit in pwo"); return NULL;
-            }
-
-            const int is_target = (step == frame_index);
-            int got = 0;
-            while (got < nat && fgets(line, sizeof(line), fp)) {
-                ln++;
-                char *q = line;
-                while (*q == ' ' || *q == '\t') q++;
-                if (*q == '\0' || *q == '#') break;
-                char sym[16]; double px, py, pz;
-                if (sscanf(q, "%15s %lf %lf %lf", sym, &px, &py, &pz) < 4) break;
-                if (!is_target) { got++; continue; }   /* skip non-target frames */
-                if (!isfinite(px) || !isfinite(py) || !isfinite(pz)) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "non-finite atom coordinate in target pwo frame"); return NULL;
-                }
-                if (frac && !have_cell) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "fractional target frame requires a cell in pwo"); return NULL;
-                }
-                if (got >= cap) {
-                    if (cap > 1 << 29) {
-                        if (ax) { free(ax); } if (ay) { free(ay); }
-                        if (az) { free(az); } if (asym) { free(asym); }
-                        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-                    }
-                    int ncap = cap * 2;
-                    if (ncap < cap) ncap = cap + (1 << 28); /* overflow-safe growth */
-                    if (!grow4(&ax, &ay, &az, &asym, ncap)) {
-                        fclose(fp); set_error(path, 0, "out of memory"); return NULL;
-                    }
-                    cap = ncap;
-                }
-                snprintf(asym[got], sizeof(asym[0]), "%s", sym);
-                if (frac) {
-                    /* crystal: fractional -> Cartesian, vectors-as-columns (cell[i][j]). */
-                    double cx = px*cell[0][0] + py*cell[1][0] + pz*cell[2][0];
-                    double cy = px*cell[0][1] + py*cell[1][1] + pz*cell[2][1];
-                    double cz = px*cell[0][2] + py*cell[1][2] + pz*cell[2][2];
-                    ax[got] = cx; ay[got] = cy; az[got] = cz;
-                } else {
-                    ax[got] = px * scale; ay[got] = py * scale; az[got] = pz * scale;
-                }
-                if (!in_float_range(ax[got]) || !in_float_range(ay[got]) || !in_float_range(az[got])) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, ln, "non-finite atom coordinate in target pwo frame"); return NULL;
-                }
-                got++;
-            }
-            if (is_target) {
-                /* The block declares nat atoms; an early EOF / malformed line
-                   would otherwise yield a truncated frame. Reject it. */
-                if (nat > 0 && got != nat) {
-                    free(ax); free(ay); free(az); free(asym);
-                    fclose(fp); set_error(path, 0, "truncated ATOMIC_POSITIONS in target frame"); return NULL;
-                }
-                natoms = got; target_done = 1; break;
-            }
-            step++;
-            continue;
-        }
-        /* Everything else (Forces, energies, Dynamics...) is skipped. */
-    }
-    fclose(fp);
-
-    if (!target_done || natoms == 0) {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "no (target) ATOMIC_POSITIONS found");
-        return NULL;
-    }
-
-    MolEnvScene *s = new_scene(path);
-    if (!s) { free(ax); free(ay); free(az); free(asym); return NULL; }
-    s->atoms = calloc(natoms, sizeof(MolEnvAtom));
-    if (!s->atoms) {
-        free(ax); free(ay); free(az); free(asym);
-        set_error(path, 0, "out of memory"); molenv_scene_free(s); return NULL;
-    }
-    for (int i = 0; i < natoms; i++) {
-        MolEnvAtom *a = &s->atoms[i];
-        a->coord[0] = (float)ax[i]; a->coord[1] = (float)ay[i]; a->coord[2] = (float)az[i];
-        snprintf(a->label, sizeof(a->label), "%s", asym[i]);
-        char el[4]; qe_element(asym[i], el);
-        a->atomic_number = molenv_symbol_to_z(el[0] ? el : asym[i]);
-    }
-    free(ax); free(ay); free(az); free(asym);
-
-    s->natoms = natoms;
-    if (have_cell) {
-        for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++)
-            s->cell[i][j] = (float)cell[i][j];
-        if (!cell_rank_usable(cell, 3)) {
-            molenv_scene_free(s); set_error(path, 0, "singular cell in pwo"); return NULL;
+    memset(out, 0, sizeof *out);
+    PWOReader r;
+    if (!open_pwo(&r, path)) return 0;
+    int ok = 1;
+    while (ok && next_line(&r.in)) {
+        const char *line = after_blanks(r.in.text);
+        if (is_positions_card(line)) {
+            end_last_frame(out, r.in.start);
+            unread_line(&r.in);
+            MolEnvFrame frame = frame_here(&r.in);
+            memcpy(frame.cell, r.cell, sizeof frame.cell);
+            frame.have_cell = r.have_cell;
+            frame.alat = r.alat;
+            frame.natoms = r.natoms;
+            /* A step that is being written, or was cut off, is no frame yet. */
+            ok = next_line(&r.in) && (!skip_positions(&r) || add_frame(out, &frame));
+        } else if (strstr(line, "Forces acting on atoms")) {
+            out->force_blocks++;
+        } else if (strstr(line, "bands (ev)")) {
+            out->has_bands = 1;
+        } else {
+            ok = read_run_data(&r, line);
         }
     }
-    s->is_crystal = have_cell;
-    s->periodic_dim = 3;
-    snprintf(s->title, sizeof(s->title), "%s", "QE PWscf output");
+    end_last_frame(out, r.in.next);
+    close_lines(&r.in);
+    return out->count;
+}
+
+MolEnvScene* molenv_read_pwo_frame(const char *path, const MolEnvFrame *frame) {
+    last_error[0] = '\0';
+    PWOReader r;
+    if (!open_pwo(&r, path)) return NULL;
+    memcpy(r.cell, frame->cell, sizeof r.cell);
+    r.have_cell = frame->have_cell;
+    r.alat = frame->alat;
+    r.natoms = frame->natoms;
+    MolEnvScene *s = NULL;
+    if (go_to_frame(&r.in, frame) && next_line(&r.in) && (s = new_scene(path))) {
+        s->is_crystal = r.have_cell;
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++) s->cell[i][j] = (float)r.cell[i][j];
+        snprintf(s->title, sizeof s->title, "QE PWscf output");
+        int ok = read_positions(&r, s);
+        if (ok && r.have_cell && !cell_rank_usable(r.cell, 3)) {
+            set_error(path, 0, "singular cell");
+            ok = 0;
+        }
+        if (!ok) { molenv_scene_free(s); s = NULL; }
+    }
+    close_lines(&r.in);
     return s;
 }
 
