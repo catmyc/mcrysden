@@ -43,6 +43,15 @@ final class RenderAppearanceTests: XCTestCase {
         XCTAssertEqual(vector.color(at: SIMD3(1.2, 0, 0)), blue)
     }
 
+    /// Zooming in with an orthographic camera moves the eye into the structure.
+    func testZoomKeepsWhatIsInFrontOfTheEye() throws {
+        var scene = twoAtoms()
+        scene.atoms[0].coord = SIMD3(0, 0, 30)
+        scene.elementOverrides = [6: ElementOverride(colorHex: "#FF0000")]
+        XCTAssertFalse(camera.perspective)
+        XCTAssertEqual(try render(scene).color(at: .zero), red)
+    }
+
     // MARK: Helpers
 
     /// Looks along the z axis at the origin.
