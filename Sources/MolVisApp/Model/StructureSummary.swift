@@ -102,7 +102,8 @@ struct StructureSummary: Equatable {
     /// The formula for the number of atoms of each element, in the usual order: Hill's
     /// for a molecule with carbon (C2H6O), otherwise electropositive elements first (ZnS).
     static func formula(counts: [Int: Int], isMolecule: Bool) -> String {
-        let usesHillOrder = isMolecule && counts[6] != nil
+        let isOrganic = counts[1] != nil && counts.keys.allSatisfy(organicElements.contains)
+        let usesHillOrder = counts[6] != nil && (isMolecule || isOrganic)
         func rank(_ atomicNumber: Int) -> Int {
             guard usesHillOrder else { return electropositiveFirst[atomicNumber] ?? Int.max }
             switch atomicNumber {
@@ -115,6 +116,9 @@ struct StructureSummary: Equatable {
             .sorted { ($0.rank, $0.symbol) < ($1.rank, $1.symbol) }
         return elements.map { $0.count == 1 ? $0.symbol : "\($0.symbol)\($0.count)" }.joined()
     }
+
+    /// H, C, N, O, F, P, S, Cl, Br and I. Crystals of these with carbon and hydrogen are organic.
+    private static let organicElements: Set<Int> = [1, 6, 7, 8, 9, 15, 16, 17, 35, 53]
 
     /// The position of each atomic number in IUPAC's element sequence for formulas (Red
     /// Book 2005, table VI). It follows the groups of the periodic table, because

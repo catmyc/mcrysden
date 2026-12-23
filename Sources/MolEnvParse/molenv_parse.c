@@ -856,7 +856,7 @@ static void read_pdb_cell(const char *line, MolEnvFrame *frame) {
         pdb_field(line, 7 + 9 * i, 15 + 9 * i, text);
         edge[i] = atof(text);
         pdb_field(line, 34 + 7 * i, 40 + 7 * i, text);
-        angle[i] = atof(text) * PI / 180;
+        angle[i] = atof(text) * M_PI / 180;
     }
     pdb_field(line, 56, 66, group);
     frame->have_cell = 0;

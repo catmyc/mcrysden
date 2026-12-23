@@ -73,6 +73,9 @@ final class InspectorTests: XCTestCase {
         for text in ["H2O", "NH3", "SF6", "C2H6O", "CHCl3", "C2H5NO2"] {
             XCTAssertEqual(formula(text, isMolecule: true), text)
         }
+        for text in ["CH4N2O", "C6H6"] {   // molecular crystals
+            XCTAssertEqual(formula(text, isMolecule: false), text)
+        }
         let crystal = try state(of: "Assets/ZnS.xsf")
         XCTAssertEqual(DocumentSubtitle.text(for: crystal.structureSummary), "ZnS · 2 atoms · F-43m (216)")
     }
