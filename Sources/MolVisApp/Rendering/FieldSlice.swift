@@ -124,9 +124,12 @@ enum FieldSlice {
     /// numerical stability.
     private static func planeBasis(_ n: SIMD3<Float>) -> (u: SIMD3<Float>, v: SIMD3<Float>) {
         let ax = abs(n.x), ay = abs(n.y), az = abs(n.z)
-        var ref = SIMD3<Float>(1, 0, 0)
-        if ay < ax && ay < az { ref = SIMD3<Float>(0, 1, 0) }
-        else if az < ax && az < ay { ref = SIMD3<Float>(0, 0, 1) }
+        let ref: SIMD3<Float>
+        if ax <= ay && ax <= az {
+            ref = SIMD3(1, 0, 0)
+        } else {
+            ref = ay <= az ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1)
+        }
         let u = simd_normalize(simd_cross(ref, n))
         let v = simd_cross(n, u)
         return (u, v)

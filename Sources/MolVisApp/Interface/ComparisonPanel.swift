@@ -2,17 +2,13 @@ import Foundation
 import simd
 import AppKit
 
-/// A small panel showing the two-structure comparison summary: reference name,
-/// RMS/mean/max displacement, matched/unmatched counts, and a per-element RMS
-/// table. The sidebar hosts the Compare/Clear/Export actions and the arrow
-/// toggle; this panel is a read-only detail view.
+/// How far the atoms moved between two structures, in total and per element.
 final class ComparisonPanelView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     let titleField: NSTextField
     let summaryField: NSTextField
     let tableView: NSTableView
-    /// Invoked by the "Choose Reference…" button; the controller re-presents
-    /// the open panel and updates this view on success.
+    /// Asks the controller to open another file to compare with.
     var onChooseReference: (() -> Void)?
 
     private let scrollView: NSScrollView
@@ -49,7 +45,7 @@ final class ComparisonPanelView: NSView, NSTableViewDataSource, NSTableViewDeleg
         summaryField.maximumNumberOfLines = 0
         summaryField.lineBreakMode = .byWordWrapping
 
-        let chooseButton = NSButton(title: "Choose Reference…", target: self,
+        let chooseButton = NSButton(title: "Compare with another file…", target: self,
                                     action: #selector(chooseReference(_:)))
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
         chooseButton.bezelStyle = .rounded
@@ -77,17 +73,11 @@ final class ComparisonPanelView: NSView, NSTableViewDataSource, NSTableViewDeleg
         scrollView.hasVerticalScroller = true
         scrollView.borderType = .bezelBorder
 
-        for (id, title, width) in [
-            (Self.colElement, "Element", CGFloat(90)),
-            (Self.colMatched, "Matched", CGFloat(80)),
-            (Self.colRMS, "RMS (Å)", CGFloat(90)),
-        ] {
-            let col = NSTableColumn(identifier: id)
-            col.title = title
-            col.width = width
-            col.isEditable = false
-            tableView.addTableColumn(col)
-        }
+        tableView.addColumn(DataColumn(id: Self.colElement, title: "Element", width: 90, isText: true))
+        tableView.addColumn(DataColumn(id: Self.colMatched, title: "Matched atoms", width: 100))
+        tableView.addColumn(DataColumn(id: Self.colRMS, title: "RMS displacement (Å)", width: 150))
+        // A handful of rows in alphabetical order needs no sorting.
+        tableView.tableColumns.forEach { $0.sortDescriptorPrototype = nil }
         tableView.usesAlternatingRowBackgroundColors = true
         tableView.allowsMultipleSelection = false
         tableView.dataSource = self
@@ -105,26 +95,21 @@ final class ComparisonPanelView: NSView, NSTableViewDataSource, NSTableViewDeleg
         perElement = result.perElement
         tableView.reloadData()
 
-        var lines: [String] = []
-        if let rms = result.rmsDisplacement {
-            lines.append(String(format: "RMS displacement: %.4f Å", rms))
-        } else {
-            lines.append("RMS displacement: —")
+        summaryField.stringValue = Self.summary(of: result)
+    }
+
+    private static func summary(of result: StructureComparisonResult) -> String {
+        guard result.isComplete else { return "The structures are too large to compare." }
+        let limit = DecimalFormat.fixed(2).string(result.maxMatchDistance)
+        guard let rms = result.rmsDisplacement, let mean = result.meanDisplacement, let max = result.maxDisplacement else {
+            return "No atom has a partner of the same element within \(limit) Å."
         }
-        if let mean = result.meanDisplacement {
-            lines.append(String(format: "Mean displacement: %.4f Å", mean))
-        }
-        if let max = result.maxDisplacement {
-            lines.append(String(format: "Max displacement: %.4f Å", max))
-        }
-        lines.append("Matched pairs: \(result.matchedPairCount) "
-            + "(cutoff \(String(format: "%.2f", result.maxMatchDistance)) Å)")
-        lines.append("Unmatched source atoms: \(result.unmatchedSourceIndices.count)")
-        lines.append("Unmatched reference atoms: \(result.unmatchedTargetIndices.count)")
-        if !result.isComplete {
-            lines.append("Analysis incomplete: safety cap exceeded.")
-        }
-        summaryField.stringValue = lines.joined(separator: "\n")
+        let format = DecimalFormat.fixed(4)
+        return """
+            Displacement: RMS \(format.string(rms)) Å, mean \(format.string(mean)) Å, largest \(format.string(max)) Å
+            Matched atoms: \(result.matchedPairCount), each at most \(limit) Å from its partner
+            Without a partner: \(result.unmatchedSourceIndices.count) here, \(result.unmatchedTargetIndices.count) in the other file
+            """
     }
 
     // MARK: - NSTableViewDataSource
@@ -143,7 +128,7 @@ final class ComparisonPanelView: NSView, NSTableViewDataSource, NSTableViewDeleg
         case Self.colMatched:
             return "\(entry.matchedCount)"
         case Self.colRMS:
-            return entry.rmsDisplacement.map { String(format: "%.4f", $0) } ?? "—"
+            return entry.rmsDisplacement.map { DecimalFormat.fixed(4).string($0) } ?? "\u{2014}"
         default:
             return nil
         }

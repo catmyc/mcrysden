@@ -25,6 +25,16 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
     }
 
     @objc func toggleOrthographicCommand(_ sender: Any?) { state.orthographic.toggle() }
+
+    /// Sent by the two-part toolbar item: perspective is first, orthographic second.
+    @objc func setProjectionCommand(_ sender: Any?) {
+        guard let group = sender as? NSToolbarItemGroup else { return }
+        state.orthographic = group.selectedIndex == 1
+    }
+
+    /// The split view handles this itself while something inside it has the focus.
+    @objc func toggleSidebar(_ sender: Any?) { shell.toggleSidebar(sender) }
+
     @objc func toggleElementLabelsCommand(_ sender: Any?) { state.showLabels.toggle() }
     @objc func toggleBondDistancesCommand(_ sender: Any?) { state.showBondDistances.toggle() }
     @objc func toggleCellFrameCommand(_ sender: Any?) { state.showCellFrame.toggle() }
@@ -47,6 +57,8 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
     }
 
     static let measurementModes: [MeasurementMode] = [.none, .distance, .angle, .dihedral]
+
+    @objc func showAtomTableCommand(_ sender: Any?) { showAtomTable() }
 
     // MARK: Animation
 
@@ -99,7 +111,8 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
         case #selector(alignViewCommand(_:)): return state.standardCrystalViewAvailable
         case #selector(toggleCellFrameCommand(_:)): return scene.cell != nil
         case #selector(toggleElementLabelsCommand(_:)), #selector(toggleBondDistancesCommand(_:)),
-             #selector(setDisplayModeCommand(_:)), #selector(setMeasurementModeCommand(_:)):
+             #selector(setDisplayModeCommand(_:)), #selector(setMeasurementModeCommand(_:)),
+             #selector(showAtomTableCommand(_:)):
             return hasAtoms
         case #selector(togglePlaybackCommand(_:)): return state.frameCount > 1
         case #selector(previousFrameCommand(_:)): return state.frameCount > 1 && state.frameIndex > 0

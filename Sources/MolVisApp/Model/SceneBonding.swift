@@ -2,6 +2,13 @@ import Foundation
 import simd
 import MolEnvParse
 
+/// The bonds of a structure, or the reason why they could not be worked out.
+struct BondSearch {
+    var bonds: [Bond] = []
+    /// A sentence for the user; nil after a complete search.
+    var problem: String?
+}
+
 /// Covalent-radius bond detection for displayed structures.
 extension Scene {
     /// XCrySDen's default chemical connectivity factor.
@@ -14,16 +21,23 @@ extension Scene {
         guard factor.isFinite else { return self }
         var out = self
         out.bondFactor = min(max(factor, Self.bondFactorRange.lowerBound), Self.bondFactorRange.upperBound)
-        out.baseBonds = Self.rebond(baseAtoms, cell: cell, isCrystal: isCrystal,
-                                    periodicDim: periodicDim, factor: out.bondFactor)
+        let base = Self.findBonds(baseAtoms, cell: cell, isCrystal: isCrystal,
+                                  periodicDim: periodicDim, factor: out.bondFactor)
+        out.baseBonds = base.bonds
         if superCell.total == 1, slab == nil {
-            out.bonds = out.baseBonds
+            out.setBonds(base)
         } else {
             let active = cell.map { Self.bondCell($0, superCell: superCell, periodicDim: periodicDim) }
-            out.bonds = Self.rebond(atoms, cell: active, isCrystal: isCrystal,
-                                    periodicDim: periodicDim, factor: out.bondFactor)
+            out.setBonds(Self.findBonds(atoms, cell: active, isCrystal: isCrystal,
+                                        periodicDim: periodicDim, factor: out.bondFactor))
         }
         return out
+    }
+
+    /// Shows the bonds of a finished search, or records why there are none.
+    mutating func setBonds(_ search: BondSearch) {
+        bonds = search.bonds
+        bondProblem = search.problem
     }
 
     /// Cell basis used by the bond pass for an explicitly displayed supercell.
@@ -51,85 +65,50 @@ extension Scene {
         return displacement.isFinite ? displacement : nil
     }
 
-    /// Recompute bonds for the given atom set using the C covalent-radii
-    /// heuristic (the same `make_bonds` that parsers call).
-    ///
-    /// `cell` may be nil for molecules (non-periodic structures); the C
-    /// heuristic then uses `is_crystal = 0` so no minimum-image wrapping is
-    /// applied. `isCrystal` and `periodicDim` select the correct bonding
-    /// mode: crystals bond across periodic images (up to `periodicDim`
-    /// dimensions); molecules bond purely by distance in free space.
-    ///
-    /// Two atoms are bonded when they are closer than `factor` times the sum of
+    /// Finds the pairs of atoms that are closer than `factor` times the sum of
     /// their covalent radii (XCrySDen's "chemical connectivity factor").
-    static func rebond(_ atoms: [Atom], cell: Cell?, isCrystal: Bool, periodicDim: Int,
-                       factor: Float) -> [Bond] {
-        let nat = atoms.count
-        guard nat > 0 else { return [] }
-
-        // The C covalent-radii bond heuristic (make_bonds) is O(n^2) and refuses
-        // structures above MOLENV_BOND_MAX_ATOMS (8000) — it returns no bonds and
-        // sets a thread-local error. For big supercells/slabs this would silently
-        // drop ALL bonds. Keep that degradation analytic: skip the expensive pass
-        // above the cap, leave bonds empty (atoms and cell are untouched, so the
-        // scene still renders), and warn rather than render a legal large
-        // structure with zero bonds and no explanation.
-        if nat > 8000 {
-            print("[mcrysden] warning: \(nat)-atom structure exceeds the 8000-atom bond-heuristic cap; bonds omitted")
-            return []
-        }
-
-        // Build a temporary MolEnvScene so we can call the C bond heuristic.
-        let cAtoms = UnsafeMutablePointer<MolEnvAtom>.allocate(capacity: nat)
-        for (i, a) in atoms.enumerated() {
-            cAtoms[i].coord = (a.coord.x, a.coord.y, a.coord.z)
-            cAtoms[i].atomic_number = Int32(a.atomicNumber)
-            // label is char[8]; copy via pointer rebind
-            withUnsafeMutablePointer(to: &cAtoms[i].label) { ptr in
-                let raw = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: CChar.self)
-                memset(raw, 0, 8)
-                let len = min(7, a.label.utf8.count)
-                for (j, byte) in a.label.utf8.prefix(len).enumerated() { raw[j] = CChar(byte) }
-            }
+    ///
+    /// Crystals bond along the first `periodicDim` vectors of `cell`; molecules
+    /// bond by distance alone. The time grows linearly with the number of atoms.
+    static func findBonds(_ atoms: [Atom], cell: Cell?, isCrystal: Bool, periodicDim: Int,
+                          factor: Float) -> BondSearch {
+        guard !atoms.isEmpty else { return BondSearch() }
+        let cAtoms = UnsafeMutablePointer<MolEnvAtom>.allocate(capacity: atoms.count)
+        defer { cAtoms.deallocate() }
+        cAtoms.initialize(repeating: MolEnvAtom(), count: atoms.count)
+        for index in atoms.indices {
+            let coord = atoms[index].coord
+            cAtoms[index].coord = (coord.x, coord.y, coord.z)
+            cAtoms[index].atomic_number = Int32(clamping: atoms[index].atomicNumber)
         }
         var scene = MolEnvScene()
-        scene.natoms = Int32(nat)
+        scene.natoms = Int32(clamping: atoms.count)
         scene.atoms = cAtoms
         if let cell {
             scene.cell = ((cell.a.x, cell.a.y, cell.a.z),
                           (cell.b.x, cell.b.y, cell.b.z),
                           (cell.c.x, cell.c.y, cell.c.z))
-        } else {
-            scene.cell = ((0, 0, 0), (0, 0, 0), (0, 0, 0))
         }
         scene.is_crystal = isCrystal ? 1 : 0
-        scene.periodic_dim = Int32(periodicDim)
+        scene.periodic_dim = Int32(clamping: periodicDim)
 
-        var nb: Int32 = 0
-        var bondPtr: UnsafeMutablePointer<MolEnvBond>? = nil
-        // The C radii table already includes the default factor.
-        bondPtr = molenv_make_bonds(&scene, factor / Scene.defaultBondFactor, &nb)
-        defer {
-            if let bp = bondPtr { molenv_free_bonds(bp) }
-            cAtoms.deallocate()
+        var count: Int32 = 0
+        var reason: UnsafePointer<CChar>?
+        let found = molenv_make_bonds(&scene, factor, &count, &reason)
+        defer { molenv_free_bonds(found) }
+        if let reason {
+            return BondSearch(problem: "Bonds are not shown: \(String(cString: reason)).")
         }
+        let bonds = UnsafeBufferPointer(start: found, count: Int(count)).map { bond in
+            Bond(i: Int(bond.i), j: Int(bond.j),
+                 image: SIMD3<Int64>(bond.image.0, bond.image.1, bond.image.2))
+        }
+        return BondSearch(bonds: bonds)
+    }
 
-        guard nb > 0, let bp = bondPtr else { return [] }
-        let rawBonds = (0..<Int(nb)).map { index in
-            let bond = bp[index]
-            return Bond(i: Int(bond.i), j: Int(bond.j),
-                        image: SIMD3<Int64>(bond.image.0, bond.image.1, bond.image.2))
-        }
-        // Keep the defensive coincidence filter for malformed/manual atom sets.
-        // Normal supercell expansion uses the scaled bond cell above, so translated
-        // copies are no longer mistaken for zero-distance primitive images.
-        guard isCrystal, periodicDim >= 1, let cell else { return rawBonds }
-        return rawBonds.filter { bond in
-            guard bond.i >= 0, bond.i < atoms.count, bond.j >= 0, bond.j < atoms.count else { return false }
-            guard let d = PeriodicGeometry.minimumImageDistance(
-                from: atoms[bond.i].coord, to: atoms[bond.j].coord,
-                cell: cell, periodicDim: periodicDim) else { return true }
-            return d >= 0.05
-        }
+    /// The bonds alone, for callers that do not show why there are none.
+    static func rebond(_ atoms: [Atom], cell: Cell?, isCrystal: Bool, periodicDim: Int,
+                       factor: Float) -> [Bond] {
+        findBonds(atoms, cell: cell, isCrystal: isCrystal, periodicDim: periodicDim, factor: factor).bonds
     }
 }

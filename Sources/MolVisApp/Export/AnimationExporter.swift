@@ -3,13 +3,31 @@ import AVFoundation
 import ImageIO
 import Compression
 import simd
+import UniformTypeIdentifiers
 
 enum AnimationExportFormat: String {
     case gif, apng, mp4
 }
 
-enum AnimationExportError: Error {
+enum AnimationExportError: LocalizedError {
     case noFrames, invalidSize, renderFailed(Error?), encodeFailed, avFoundationFailed(Error?)
+
+    var errorDescription: String? {
+        switch self {
+        case .noFrames:
+            return "There are no frames to export."
+        case .invalidSize:
+            return "The animation is too large. It can have up to \(AnimationExporter.maxFrameCount) frames, "
+                + "\(AnimationExporter.maxTotalPixels / 1_000_000) million pixels in each frame, "
+                + "and 1 to 600 frames per second."
+        case .renderFailed(let cause):
+            return cause?.localizedDescription ?? "A frame could not be drawn."
+        case .encodeFailed:
+            return "The animation could not be written."
+        case .avFoundationFailed(let cause):
+            return cause?.localizedDescription ?? "The movie could not be written."
+        }
+    }
 }
 
 enum AnimationExporter {
@@ -40,9 +58,19 @@ enum AnimationExporter {
 
     static func export(frames: [Scene], camera: Camera?, size: CGSize, fps: Int,
                        format: AnimationExportFormat, to url: URL) throws {
-        guard !frames.isEmpty else { throw AnimationExportError.noFrames }
+        try export(frameCount: frames.count, camera: camera, size: size, fps: fps, format: format, to: url) {
+            frames[$0]
+        }
+    }
+
+    /// Writes an animation. `scene` is asked for one frame at a time, in order, so that a long
+    /// trajectory never has to be in memory as a whole.
+    static func export(frameCount: Int, camera: Camera?, size: CGSize, fps: Int,
+                       format: AnimationExportFormat, to url: URL,
+                       scene: @escaping (Int) throws -> Scene) throws {
+        guard frameCount > 0 else { throw AnimationExportError.noFrames }
         guard fps >= 1, fps <= 600 else { throw AnimationExportError.invalidSize }
-        guard frames.count <= maxFrameCount else { throw AnimationExportError.invalidSize }
+        guard frameCount <= maxFrameCount else { throw AnimationExportError.invalidSize }
         let rw = size.width.rounded(), rh = size.height.rounded()
         guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
               rw <= CGFloat(maxDimension), rh <= CGFloat(maxDimension),
@@ -54,23 +82,29 @@ enum AnimationExporter {
         guard !pixels.overflow, pixels.partialValue <= maxTotalPixels else {
             throw AnimationExportError.invalidSize
         }
+        var renderer: Renderer?
+        let image: (Int) throws -> CGImage = { index in
+            try PngExporter.render(scene: try scene(index), camera: camera, size: size, reusing: &renderer)
+        }
         switch format {
-        case .gif: try exportGIF(frames: frames, camera: camera, size: size, fps: fps, to: url)
-        case .apng: try exportAPNG(frames: frames, camera: camera, size: size, fps: fps, to: url)
-        case .mp4: try exportMP4(frames: frames, camera: camera, size: size, fps: fps, to: url)
+        case .gif: try exportGIF(frameCount: frameCount, fps: fps, to: url, image: image)
+        case .apng: try ApngWriter.write(frameCount: frameCount, width: width, height: height, fps: fps,
+                                         to: url, render: image)
+        case .mp4: try exportMP4(frameCount: frameCount, width: width, height: height, fps: fps, to: url, image: image)
         }
     }
 
     // MARK: - GIF (ImageIO)
 
-    private static func exportGIF(frames: [Scene], camera: Camera?, size: CGSize, fps: Int,
-                                  to url: URL) throws {
+    private static func exportGIF(frameCount: Int, fps: Int, to url: URL,
+                                  image: (Int) throws -> CGImage) throws {
         // Write to a temp file first; only on successful finalize do we atomically
         // move temp→final so a failed encode leaves any pre-existing file intact.
         let tempURL = temporarySibling(of: url, tag: "gif")
         var moved = false
         defer { if moved == false { try? FileManager.default.removeItem(at: tempURL) } }
-        guard let dest = CGImageDestinationCreateWithURL(tempURL as CFURL, kUTTypeGIF, frames.count, nil) else {
+        guard let dest = CGImageDestinationCreateWithURL(tempURL as CFURL, UTType.gif.identifier as CFString,
+                                                         frameCount, nil) else {
             throw AnimationExportError.encodeFailed
         }
         // GIF-specific properties MUST be nested under kCGImagePropertyGIFDictionary
@@ -80,42 +114,18 @@ enum AnimationExporter {
         CGImageDestinationSetProperties(dest, gifProps as CFDictionary)
         let delay = Double(fps > 0 ? fps : 10)
         let frameProps: [CFString: Any] = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / delay]]
-        for frame in frames {
-            let cg = try PngExporter.render(scene: frame, camera: camera, size: size)
-            CGImageDestinationAddImage(dest, cg, frameProps as CFDictionary)
+        for index in 0..<frameCount {
+            CGImageDestinationAddImage(dest, try image(index), frameProps as CFDictionary)
         }
         guard CGImageDestinationFinalize(dest) else { throw AnimationExportError.encodeFailed }
         try installTemporaryFile(tempURL, at: url)
         moved = true
     }
 
-    // MARK: - APNG (manual chunk writer)
-
-    private static func exportAPNG(frames: [Scene], camera: Camera?, size: CGSize, fps: Int,
-                                   to url: URL) throws {
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw AnimationExportError.invalidSize
-        }
-        let w = Int(rw), h = Int(rh)
-        // Stream frames one at a time: render + deflate + append per frame so a
-        // long trajectory never materializes every CGImage in memory at once.
-        try ApngWriter.write(frameCount: frames.count, width: w, height: h, fps: fps, to: url) { index in
-            try PngExporter.render(scene: frames[index], camera: camera, size: size)
-        }
-    }
-
     // MARK: - MP4 (AVFoundation)
 
-    private static func exportMP4(frames: [Scene], camera: Camera?, size: CGSize, fps: Int,
-                                  to url: URL) throws {
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw AnimationExportError.invalidSize
-        }
-        let w = Int(rw), h = Int(rh)
+    private static func exportMP4(frameCount: Int, width w: Int, height h: Int, fps: Int, to url: URL,
+                                  image: @escaping (Int) throws -> CGImage) throws {
         // Write to a temp file first; only on successful finishWriting do we
         // atomically move temp→final so a failed encode leaves any pre-existing
         // file intact. (Previously the final URL was deleted BEFORE encoding,
@@ -141,37 +151,13 @@ enum AnimationExporter {
         writer.add(input)
         guard writer.startWriting() else { throw AnimationExportError.encodeFailed }
         writer.startSession(atSourceTime: .zero)
-        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
-        var index = 0
-        var encodeError: Error?
-        let finished = DispatchSemaphore(value: 0)
-        // requestMediaDataWhenReady fires its block repeatedly until the input
-        // stops accepting data. Each firing appends as many queued frames as the
-        // input will take; when the queue is exhausted we signal completion.
-        // We never re-register the handler from inside the block.
-        input.requestMediaDataWhenReady(on: DispatchQueue.global()) {
-            while input.isReadyForMoreMediaData && index < frames.count {
-                let presentation = CMTimeMultiply(frameDuration, multiplier: Int32(index))
-                do {
-                    let cg = try PngExporter.render(scene: frames[index], camera: camera, size: size)
-                    guard let buffer = MP4PixelBuffer.from(cg: cg, width: w, height: h) else {
-                        throw AnimationExportError.encodeFailed
-                    }
-                    if !adaptor.append(buffer, withPresentationTime: presentation) {
-                        if let error = writer.error { throw AnimationExportError.avFoundationFailed(error) }
-                        throw AnimationExportError.encodeFailed
-                    }
-                } catch {
-                    encodeError = error
-                }
-                index += 1
-            }
-            if index >= frames.count { finished.signal() }
+        do {
+            try append(frameCount: frameCount, width: w, height: h, fps: fps,
+                       to: input, adaptor: adaptor, writer: writer, image: image)
+        } catch {
+            writer.cancelWriting()
+            throw error
         }
-        finished.wait()
-        if let encodeError { throw AnimationExportError.avFoundationFailed(encodeError) }
-        input.markAsFinished()
-        if let encodeError { throw AnimationExportError.avFoundationFailed(encodeError) }
         let done = DispatchSemaphore(value: 0)
         var finishError: Error?
         writer.finishWriting {
@@ -183,6 +169,40 @@ enum AnimationExporter {
         guard writer.status == .completed else { throw AnimationExportError.encodeFailed }
         try installTemporaryFile(tempURL, at: url)
         moved = true
+    }
+
+    /// Draws the frames and hands them to the encoder as fast as it takes them. Stops at the first
+    /// frame that fails.
+    private static func append(frameCount: Int, width: Int, height: Int, fps: Int, to input: AVAssetWriterInput,
+                               adaptor: AVAssetWriterInputPixelBufferAdaptor, writer: AVAssetWriter,
+                               image: @escaping (Int) throws -> CGImage) throws {
+        let frameDuration = CMTime(value: 1, timescale: CMTimeScale(fps))
+        var index = 0
+        var failure: Error?
+        let finished = DispatchSemaphore(value: 0)
+        // AVFoundation calls the block again whenever it can take more, until the input is
+        // marked as finished.
+        input.requestMediaDataWhenReady(on: DispatchQueue(label: "mcrysden.movie-export")) {
+            while input.isReadyForMoreMediaData {
+                guard index < frameCount, failure == nil else {
+                    input.markAsFinished()
+                    finished.signal()
+                    return
+                }
+                do {
+                    let time = CMTimeMultiply(frameDuration, multiplier: Int32(index))
+                    guard let buffer = MP4PixelBuffer.from(cg: try image(index), width: width, height: height),
+                          adaptor.append(buffer, withPresentationTime: time) else {
+                        throw AnimationExportError.avFoundationFailed(writer.error)
+                    }
+                } catch {
+                    failure = error
+                }
+                index += 1
+            }
+        }
+        finished.wait()
+        if let failure { throw failure }
     }
 }
 
@@ -207,9 +227,7 @@ enum MP4PixelBuffer {
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else {
             return nil
         }
-        // CGImage is top-left origin; CVPixelBuffer is bottom-left. Flip vertically.
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
+        // Both a bitmap context and a pixel buffer start with the top row, so nothing is flipped.
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
         return buffer
     }
@@ -266,7 +284,7 @@ enum ApngWriter {
                 let isFirst = i == 0
                 let cg = try render(i)
                 let frameData = try frameRowData(cg: cg, width: width, height: height)
-                let deflated = deflate(frameData)
+                let deflated = try deflate(frameData)
                 try writeChunk(to: handle, type: "fcTL", data: Data(fcTLBytes(
                     sequenceNumber: UInt32(seq),
                     width: UInt32(width), height: UInt32(height),
@@ -381,22 +399,33 @@ enum ApngWriter {
 
     // MARK: - Compression
 
-    private static func deflate(_ input: Data) -> Data {
-        let dstBufferSize = max(input.count + 64, 4096)
-        let dst = UnsafeMutablePointer<UInt8>.allocate(capacity: dstBufferSize)
-        defer { dst.deallocate() }
-        let written = input.withUnsafeBytes { src -> Int in
-            guard let base = src.baseAddress else { return 0 }
-            return compression_encode_buffer(
-                dst, dstBufferSize,
-                base.assumingMemoryBound(to: UInt8.self), input.count,
-                nil, COMPRESSION_ZLIB)
+    /// Compresses to the zlib format that PNG requires. Apple's encoder writes only the compressed
+    /// blocks, without the header and the checksum around them.
+    private static func deflate(_ input: Data) throws -> Data {
+        // Data that cannot be compressed is stored in blocks of up to 64 kB with 5 bytes added to each.
+        let capacity = input.count + input.count / 4096 + 1024
+        var blocks = [UInt8](repeating: 0, count: capacity)
+        let written = input.withUnsafeBytes { source -> Int in
+            guard let base = source.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+            return compression_encode_buffer(&blocks, capacity, base, input.count, nil, COMPRESSION_ZLIB)
         }
-        guard written > 0 else {
-            // Fallback: return raw input wrapped minimally. Should not happen.
-            return input
+        guard written > 0 else { throw AnimationExportError.encodeFailed }
+        var result = Data([0x78, 0x9C])
+        result.append(contentsOf: blocks[0..<written])
+        result.append(contentsOf: be32(adler32(input)))
+        return result
+    }
+
+    private static func adler32(_ data: Data) -> UInt32 {
+        var low: UInt32 = 1
+        var high: UInt32 = 0
+        data.withUnsafeBytes { bytes in
+            for byte in bytes {
+                low = (low + UInt32(byte)) % 65521
+                high = (high + low) % 65521
+            }
         }
-        return Data(bytes: dst, count: written)
+        return (high << 16) | low
     }
 
     // MARK: - CRC32 (table-based)
@@ -413,9 +442,11 @@ enum ApngWriter {
 
     private static func crc32Continue(_ seed: UInt32, _ data: Data) -> UInt32 {
         var crc = seed
-        for byte in data {
-            let idx = Int((crc ^ UInt32(byte)) & 0xFF)
-            crc = crcTable[idx] ^ (crc >> 8)
+        data.withUnsafeBytes { bytes in
+            for byte in bytes {
+                let idx = Int((crc ^ UInt32(byte)) & 0xFF)
+                crc = crcTable[idx] ^ (crc >> 8)
+            }
         }
         return crc
     }

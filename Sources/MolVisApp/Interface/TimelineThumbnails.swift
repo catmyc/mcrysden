@@ -1,22 +1,30 @@
 import AppKit
 import Metal
 
+/// Small pictures of frames spread evenly over an animation.
 enum TimelineThumbnails {
     static let maxCount = 24
 
+    /// Frames that get a picture: all of them, or every nth one of a long animation.
+    static func frameIndices(count: Int) -> [Int] {
+        guard count > 0 else { return [] }
+        let step = max(1, (count + maxCount - 1) / maxCount)
+        return Array(stride(from: 0, to: count, by: step))
+    }
+
     static func render(frames: [Scene], camera: Camera?, size: CGSize) throws -> [CGImage] {
-        guard !frames.isEmpty else { return [] }
-        let count = frames.count
-        if count <= maxCount {
-            return try frames.map { try PngExporter.render(scene: $0, camera: camera, size: size) }
-        }
-        let stride = Int((Double(count) / Double(maxCount)).rounded(.up))
+        try render(count: frames.count, camera: camera, size: size) { frames[$0] } ?? []
+    }
+
+    /// Asks `scene` only for the frames that get a picture, one at a time. Returns nil when cancelled.
+    static func render(count: Int, camera: Camera?, size: CGSize, isCancelled: () -> Bool = { false },
+                       scene: (Int) throws -> Scene) throws -> [CGImage]? {
         var images: [CGImage] = []
-        images.reserveCapacity(maxCount)
-        var index = 0
-        while index < count && images.count < maxCount {
-            images.append(try PngExporter.render(scene: frames[index], camera: camera, size: size))
-            index += stride
+        var renderer: Renderer?
+        for index in frameIndices(count: count) {
+            guard !isCancelled() else { return nil }
+            images.append(try PngExporter.render(scene: try scene(index), camera: camera, size: size,
+                                                 reusing: &renderer))
         }
         return images
     }
