@@ -83,8 +83,13 @@ enum AnimationExporter {
             throw AnimationExportError.invalidSize
         }
         var renderer: Renderer?
+        var fixedCamera = camera
         let image: (Int) throws -> CGImage = { index in
-            try PngExporter.render(scene: try scene(index), camera: camera, size: size, reusing: &renderer)
+            let frame = try scene(index)
+            // The first frame decides for all, or the picture would jump when the structure changes its size.
+            let camera = fixedCamera ?? frame.defaultCamera()
+            fixedCamera = camera
+            return try PngExporter.render(scene: frame, camera: camera, size: size, reusing: &renderer)
         }
         switch format {
         case .gif: try exportGIF(frameCount: frameCount, fps: fps, to: url, image: image)

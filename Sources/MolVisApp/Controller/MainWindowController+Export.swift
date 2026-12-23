@@ -209,9 +209,16 @@ extension MainWindowController {
         }
         // App.validatedExportSize bounds the dimensions before these conversions;
         // the resulting Int values are finite and safely representable as Float.
-        let viewport = SIMD2<Float>(Float(validated.width), Float(validated.height))
+        let size = CGSize(width: validated.width, height: validated.height)
+        // In a large image, text and lines are as large next to the structure as in the window. In a
+        // small one they keep their size, or nobody could read them.
+        let shown = min(canvas.bounds.width, canvas.bounds.height)
+        let scale = shown > 1 ? max(1, min(size.width, size.height) / shown) : 1
+        let viewport = SIMD2<Float>(Float(size.width / scale), Float(size.height / scale))
         let labels = persistentLabels(viewport: viewport, camera: renderCamera())
-        return makeRenderExportOptions(labels: labels, metalCanvasVisible: true)
+        var options = makeRenderExportOptions(labels: labels, metalCanvasVisible: true)
+        options.scale = scale
+        return options
     }
 
     /// Export the layer currently displayed in the viewport. Graph and color-plane

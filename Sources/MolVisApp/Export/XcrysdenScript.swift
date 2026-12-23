@@ -193,7 +193,7 @@ private extension XcrysdenScript {
             if names("unicol", "unibon") { return change { $0.unicolorBonds = on } }
             if names("force") { return change { $0.showForces = on } }
             if names("molec", "molsurf") { return change { $0.molecularSurfaceSettings.enabled = on } }
-            if names("persp") { return change { $0.setPerspective(on) } }
+            if names("persp") { return change { $0.camera.setPerspective(on) } }
         }
         skipped.append("display \(arguments.joined(separator: " ")) (line \(line))")
     }
@@ -381,15 +381,21 @@ private extension XcrysdenScript {
 }
 
 private extension Scene {
-    /// Fills the picture with the structure, seen from the given direction.
     mutating func fitCamera(rotation: simd_quatf) {
-        var fitted = defaultCamera()
-        fitted.perspective = camera.perspective
-        fitted.rotation = rotation
-        camera = fitted
+        camera = xcrysdenCamera(perspective: camera.perspective)
+        camera.rotation = rotation
     }
 
-    mutating func setPerspective(_ isOn: Bool) { camera.perspective = isOn }
+    /// The first view in XCrySDen, from which the zoom of a script counts. It leaves more room
+    /// than ours, for spheres of the full size, and does not depend on the display mode.
+    func xcrysdenCamera(perspective: Bool) -> Camera {
+        var frame = self
+        (frame.displayMode, frame.atomScale, frame.showCellFrame, frame.showStructure) = (.ballStick, 0, true, true)
+        var camera = frame.defaultCamera(perspective: perspective)
+        let largest = Set(atoms.map(\.atomicNumber)).map { AtomSchemeMetrics.elementCovalentRadius(z: $0, overrides: [:]) }.max()
+        camera.fit(radius: frame.framingSphere().radius + 2 * (largest ?? 0))
+        return camera
+    }
 }
 
 // MARK: - Writing
@@ -420,7 +426,7 @@ extension XcrysdenScript {
         for (axis, degrees) in [("x", -angles.x), ("y", angles.y), ("z", angles.z)] where abs(degrees) > 0.005 {
             lines.append("scripting::rotate \(axis) \(number(degrees))")
         }
-        let zoom = scene.defaultCamera().distance / camera.distance
+        let zoom = scene.xcrysdenCamera(perspective: camera.perspective).distance / camera.distance
         if zoom.isFinite, abs(zoom - 1) > 0.005 { lines.append("scripting::zoom \(number(zoom - 1))") }
         return lines.joined(separator: "\n") + "\n"
     }

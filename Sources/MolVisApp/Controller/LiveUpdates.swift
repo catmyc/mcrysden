@@ -6,6 +6,8 @@ import simd
 final class LiveUpdates {
     let redraw = RedrawScheduler()
     var labelSizes = LabelSizes()
+    /// Radius of what the camera was last fitted to. The zoom goes from a part of it to a multiple.
+    var framedRadius: Float = 10
 
     // MARK: - Animation
 

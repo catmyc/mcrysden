@@ -118,11 +118,9 @@ final class XcrysdenScriptTests: XCTestCase {
             let text = XcrysdenScript.text(for: scene, camera: scene.camera, file: file, format: .xsf)
             guard case .open(file, .xsf)? = try script(text).steps.first else { return XCTFail(text) }
 
-            var other = try crystal()
-            other.camera = other.defaultCamera()
-            other.camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-            let settings = text.split(separator: "\n").filter { !$0.hasPrefix("scripting::open") }.joined(separator: "\n")
-            let restored = try run(settings, on: other)
+            let source = "scripting::open --crystal_inp \(TclReader.quoted(fixtures.path))/crystal_ZnS.r1"
+            let lines = text.split(separator: "\n").map { $0.hasPrefix("scripting::open") ? source : String($0) }
+            let restored = try run(lines.joined(separator: "\n"))
             for axis in [SIMD3<Float>(1, 0, 0), SIMD3(0, 1, 0)] {
                 XCTAssertLessThan(simd_distance(seen(axis, restored), seen(axis, scene)), 1e-3, text)
             }

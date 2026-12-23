@@ -137,12 +137,7 @@ final class Renderer: NSObject {
     func encode(to commandBuffer: MTLCommandBuffer, target: MTLTexture,
                 viewport: MTLViewport, camera: Camera) -> Bool {
         problem = nil
-        var camera = camera
-        if scene.displayMode.is2D {
-            // The flat modes look straight down the z axis.
-            camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-            camera.perspective = false
-        }
+        let camera = camera.drawn(as: scene.displayMode)
         do {
             if scene.anaglyphMode != .off, !scene.atoms.isEmpty {
                 try encodeAnaglyph(to: commandBuffer, target: target, viewport: viewport, camera: camera)

@@ -166,8 +166,8 @@ extension MainWindowController {
     }
 
     /// Position a scale label at the bottom-left while keeping its complete
-    /// text/bar/tick rectangle inside the viewport. The orientation gizmo's
-    /// bottom-right footprint gets a small exclusion gap when axes are shown.
+    /// text/bar/tick rectangle inside the viewport. The orientation gizmo is
+    /// drawn in the same corner, so the label goes above it when axes are shown.
     func positionedScaleIndicatorLabel(
         _ label: LabelOverlayView.Label,
         in bounds: NSRect,
@@ -193,7 +193,7 @@ extension MainWindowController {
         if avoidOrientationGizmo {
             let gizmoSize = max(72, min(bounds.width, bounds.height) * 0.16)
             let gizmoMargin: CGFloat = 14
-            let gizmo = NSRect(x: bounds.maxX - gizmoSize - gizmoMargin,
+            let gizmo = NSRect(x: bounds.minX + gizmoMargin,
                                y: bounds.maxY - gizmoSize - gizmoMargin,
                                width: gizmoSize,
                                height: gizmoSize)
