@@ -4,284 +4,306 @@ import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Frame loading, playback, trails, metrics and animation export.
+/// Animations: showing a frame, playback, the timeline, trails and export.
 extension MainWindowController {
-    /// Decode AXSF frame `index` and swap it into the current scene, preserving
-    /// the camera and all UI-controllable state (display mode, scales, lighting,
-    /// background, supercell, slab, show flags). Each frame is parsed fresh
-    /// from sourceURL via Parser.load(frameIndex:).
+    // MARK: - Showing a frame
+
+    /// Shows frame `index` of the open file. The view stays as it is: camera, supercell, slab and
+    /// every setting of the sidebar.
     func reloadFrame(_ index: Int) {
-        guard let url = sourceURL else { return }
-        let wasReciprocalEditing = state.editKPathOnBZ || lastEditKPathOnBZ
-        guard index >= 0, index < state.frameCount else {
-            isReloadingFrame = true
-            state.isPlaying = false
-            state.frameIndex = scene.currentFrame
-            isReloadingFrame = false
-            stopPlayback()
+        guard sourceURL != nil else { return }
+        guard (0..<state.frameCount).contains(index) else {
+            rejectFrame()
             return
         }
-        guard let loaded = try? Parser.load(url, frameIndex: index, as: forcedFormat) else {
-            print("[mcrysden] failed to load frame \(index)")
-            // Roll back the requested index and STOP playback so a corrupt tail
-            // frame doesn't spin the timer retrying a frame that never loads.
-            // Raise isReloadingFrame BEFORE mutating state so the synchronous
-            // onChange -> syncFromState early-returns instead of reloading again.
-            isReloadingFrame = true
-            state.isPlaying = false
-            state.frameIndex = scene.currentFrame
-            isReloadingFrame = false
-            stopPlayback()
+        do {
+            let frames = try openFrames()
+            frames.use(frameRecipe())
+            install(try frames.frame(at: index), at: index)
+            if live.playback == nil { frames.prefetch([index + 1, index - 1, index + 2]) }
+        } catch {
+            rejectFrame()
+            reportProblem(error, title: "Frame \(index + 1) could not be read")
             return
         }
-        // Start from the freshly parsed frame but carry the LIVE UI state over
-        // (not state.*, which lags by one onChange) so scrolling frames never
-        // resets the view, supercell, slab, or appearance settings.
-        var next = Scene(loaded: loaded)
-        // When trajectory alignment is on, substitute the centroid-aligned atom
-        // coordinates for this frame (applied before supercell/slab so the
-        // expanded structure stays aligned). Other Scene fields come from the
-        // freshly parsed frame below.
-        if state.alignTrajectory, let aligned = alignedFrames, aligned.indices.contains(index) {
-            next.atoms = aligned[index].atoms
+        // After a jump during playback, continue from the chosen frame.
+        restartPlaybackClock()
+        analyzeSymmetryWhenSettled()
+    }
+
+    /// Goes back to the frame on screen and stops playback, so that a damaged frame is not
+    /// requested over and over.
+    private func rejectFrame() {
+        holdingSync {
+            state.isPlaying = false
+            state.frameIndex = scene.currentFrame
         }
-        let restoredDisplayMode = wasReciprocalEditing
-            ? (reciprocalStructureDisplayMode ?? scene.displayMode)
-            : scene.displayMode
-        let restoredShowBZ = wasReciprocalEditing
-            ? (reciprocalStructureShowBZ ?? scene.showBrillouinZone)
-            : scene.showBrillouinZone
-        let restoredOrthographic = wasReciprocalEditing
-            ? (reciprocalStructureOrthographic ?? state.orthographic)
-            : state.orthographic
-        // Carry every appearance/display/quality setting from the previous
-        // frame so scrubbing never silently resets the view. This replaces a
-        // hand-maintained field list that silently drifted out of sync with
-        // Scene. hbondPairs are NOT carried — they index the previous frame's
-        // atoms — they are re-derived after install via hbondGeometryDidChange.
-        next.adoptAppearance(from: scene)
-        // adoptAppearance copies displayMode/showBrillouinZone from the old
-        // frame; restore the reciprocal-editing overrides on top when active.
-        next.displayMode = restoredDisplayMode
-        next.showBrillouinZone = restoredShowBZ
-        // Lighting + background are read from the live sidebar (the source of
-        // truth), not the old frame the adopt call just copied.
-        next.lighting = state.lighting
-        next.backgroundType = state.backgroundType
-        next.background = state.backgroundHex
-        next.backgroundBottom = state.backgroundBottomHex
-        // The freshly parsed scene already owns the right generated route for
-        // its current structure/input reciprocal basis.  Transfer only a user
-        // route, remapping fractional coordinates through Cartesian reciprocal
-        // space when this frame changed that basis.  (Supercell/slab are applied
-        // later and intentionally do not affect this base-cell decision.)
-        next.transferKPathAcrossGeometryChange(from: scene)
-        // Re-apply the CLI electronic-structure display flags (--bands/--dos/--band-surf)
-        // to the freshly parsed frame so derived data survives frame changes.
-        applyElectronicStructureFlags(to: &next)
-        // The freshly parsed frame may carry a scalar field whose value range differs
-        // from the frame we carried the level over (e.g. animated XSF). Clamp the
-        // carried level into the new field's range so it stays meaningful; when the
-        // level already fits, its value and iso-surface visibility both pass through
-        // unchanged. With a no-field frame the level is inert (the renderer gates on
-        // scalarField), so leave it untouched.
-        if let field = next.scalarField {
-            next.isoLevel = min(field.maxValue, max(field.minValue, next.isoLevel))
+        stopPlayback()
+    }
+
+    /// The frames of the open file. Normally they are indexed in the background after opening; if
+    /// they are needed earlier, that happens now.
+    private func openFrames() throws -> FrameStore {
+        if let frames = live.frames { return frames }
+        guard let url = sourceURL else { throw ParseError.io(path: "", reason: "no file is open") }
+        guard let reader = TrajectoryReader(url: url, format: forcedFormat) else {
+            throw ParseError.io(path: url.path, reason: "the file no longer contains several frames")
         }
-        next.selectedAtoms = []                 // selection is per-frame
-        next.measurementResult = nil
-        next.measurementMode = state.measurementMode  // mode survives frame changes
-        // Re-apply the current supercell and slab so the new frame matches the
-        // framing the user had before the reload.
-        next = next.widenSuperCell(SuperCell(n1: state.n1, n2: state.n2, n3: state.n3))
-        if state.slabEnabled {
-            let slab = Slab(planeA: Plane(h: state.slabA_h, k: state.slabA_k, l: state.slabA_l, distance: state.slabA_dist),
-                            planeB: Plane(h: state.slabB_h, k: state.slabB_k, l: state.slabB_l, distance: state.slabB_dist))
-            next = next.applySlab(slab)
-        }
-        next.currentFrame = index
-        // Apply the live sidebar's preserved orbital selection and clamp the carried
-        // isoLevel to the new field's range. Note: the multi-orbital branch below is
-        // unreachable for AXSF animations (which yield no multi-orbital frames) but is the
-        // source of truth for Gaussian-style multi-orbital cubes; it's covered by a
-        // focused unit test (testMultiOrbitalSelectionAppliedDuringReload).
-        let nOrbitals = next.multiOrbitalFields.count
-        applySelectedOrbitalAndClampIso(scene: &next, currentOrbital: state.currentOrbital)
-        if wasReciprocalEditing {
-            // A reciprocal editor camera is tied to the old frame's BZ. Leave the
-            // replacement in its normal structure framing instead of carrying it.
-            next.camera = next.defaultCamera()
-            next.camera.perspective = !restoredOrthographic
-        } else {
+        let frames = FrameStore(reader: reader)
+        live.frames = frames
+        return frames
+    }
+
+    /// How frames have to be built to match the window.
+    private func frameRecipe() -> FrameRecipe {
+        var recipe = FrameRecipe()
+        recipe.superCell = SuperCell(n1: state.n1, n2: state.n2, n3: state.n3)
+        recipe.slab = requestedSlab
+        recipe.bondFactor = state.bondFactor
+        recipe.hbondSettings = state.hbondSettings
+        recipe.alignedCenter = live.alignedCenter
+        // The path that --bands plots follows from the symmetry.
+        recipe.includesSymmetry = electronicStructureFlags != ElectronicStructureFlags()
+        return recipe
+    }
+
+    /// Replaces the shown frame. Everything that takes long was done when the frame was built.
+    private func install(_ frame: AnimationFrame, at index: Int) {
+        // Held until the end: the sidebar is written before the scene, and a sync in between would
+        // push the old frame's values into the new one, or load the old frame again.
+        holdingSync {
+            var previous = scene
+            let editorWasOpen = state.editKPathOnBZ || lastEditKPathOnBZ
+            if editorWasOpen {
+                // The k-path editor shows the Brillouin zone of the old frame. Close it.
+                previous.displayMode = reciprocalStructureDisplayMode ?? scene.displayMode
+                previous.showBrillouinZone = reciprocalStructureShowBZ ?? scene.showBrillouinZone
+            }
+            var next = frame.scene
+            next.continueView(of: previous, orbital: state.currentOrbital)
+            applyElectronicStructureFlags(to: &next)
             next.camera = camera
+            if editorWasOpen { closeKPathEditor(for: &next) }
+
+            showInSidebar(next)
+            live.symmetryInput = frame.symmetryInput
+            scene = next
+            if editorWasOpen { camera = next.camera }
+            showGraphs(of: next, after: previous)
+            if editorWasOpen || previous.cell != next.cell { refreshStandardCrystalViewAvailability() }
+            refreshBasisTransformAvailability()
+            updateContentVisibility()
+            // The comparison was matched against the previous frame. The render follows below.
+            invalidateComparisonRequest(render: false)
+            coordinationGeometryDidChange()
+            // The frame came with its hydrogen bonds.
+            lastHbondFingerprint = Self.hbondFingerprint(for: next)
+            updatePowderXRD()
+            refreshAtomTable()
         }
-        // ---- Side-bar per-frame metadata transaction ----
-        // Hold BOTH isSyncingState AND isReloadingFrame true for the metadata writes
-        // below so (a) the @Published didSet -> onChange -> syncFromState short-circuits
-        // at the isSyncingState guard there, and (b) syncFromState's frame-recursion
-        // branch (state.frameIndex != scene.currentFrame) does not re-enter reloadFrame
-        // with the OLD scene still in place. We have not yet assigned self.scene = next,
-        // so that branch WOULD otherwise loop until the stack overflows. Save/restore
-        // both flags — isReloadingFrame is initialized true to fence the
-        // frameIndex = index assignment below; isSyncingState is what we add on top.
-        let outerSyncingState = isSyncingState
+        setNeedsRender()
+        documentDidChange()
+    }
+
+    /// Runs `body` without pushing the sidebar into the scene for each value that `body` shows there.
+    private func holdingSync(_ body: () -> Void) {
+        let wasSyncing = isSyncingState
+        let wasReloading = isReloadingFrame
         isSyncingState = true
         isReloadingFrame = true
-        defer {
-            isReloadingFrame = false
-            isSyncingState = outerSyncingState
-        }
-        state.frameIndex = index     // keep the two in sync; guarded from re-entry
-        if wasReciprocalEditing {
-            state.editKPathOnBZ = false
-            state.displayMode = restoredDisplayMode
-            state.showBrillouinZone = restoredShowBZ
-            state.orthographic = restoredOrthographic
-        }
-        state.clearReciprocalEditorStatus()
-        // Presence gates (no @Published, but harmlessly inside the held guard).
-        state.hasScalarField = (next.scalarField != nil)
-        state.hasFermiSurface = (next.fermiSurface != nil)
-        state.hasGrid2D = (next.grid2D != nil)
-        // Grid presence controls whether the plane can be shown, not the user's
-        // preference. Carry the live scene's preference so it survives frames
-        // without a grid, then mirror into state so the two agree.
-        let resolvedShowColorPlane = scene.showColorPlane
-        next.showColorPlane = resolvedShowColorPlane
-        state.showColorPlane = resolvedShowColorPlane
-        state.hasForceSet = (next.forceSet != nil)
-        state.isCrystal = next.isCrystal
-        state.crystalSymmetry = next.crystalSymmetry
-        state.structureSummary = StructureSummary(next, symmetry: next.crystalSymmetry)
-        // The route can have been regenerated (generated provenance) or
-        // reciprocal-basis-remapped (user provenance). Mirror BOTH pieces while
-        // the synchronous @Published callbacks are fenced; otherwise a later
-        // unrelated sidebar change would push the old fractional coordinates
-        // back into the newly installed frame and misclassify its provenance.
-        state.replaceKPath(points: next.kPathPoints, breaks: next.kPathBreaks,
-                           provenance: next.kPathProvenance, signature: next.kPathSignature)
-        state.refreshKPathMetrics(for: next.cell)
-        // The frame's route replaced the previous one wholesale; clear any stale
-        // node highlight (the held isSyncingState guard fences syncFromState from
-        // detecting the generation bump here, so clear directly and resync the token).
-        renderer?.selectedKPathNode = nil
-        renderer2D?.selectedKPathNode = nil
-        selectedRouteNodeIndex = nil
-        lastRouteGeneration = state.routeGeneration
-        // Orbital picker: mirror the preserved & validated scene selection exactly
-        // (applySelectedOrbitalAndClampIso already clamped + bounded it) so the
-        // sidebar always agrees with the rendered frame, even for negative injected
-        // state that has not yet been sanitized by syncFromState.
-        state.orbitalCount = nOrbitals
-        state.currentOrbital = next.currentOrbital
-        // iso level: the just-carried next.isoLevel (already field-range-clamped above)
-        // is mirrored so the slider matches the rendered frame's level.
-        state.isoLevel = next.isoLevel
-        // Slider range: use the field's actual bounds when present, otherwise clear
-        // stale slider bounds back to the neutral default so they don't leak across.
-        if let field = next.scalarField {
-            state.isoRange = field.minValue...field.maxValue
-        } else {
-            state.isoRange = 0...1
-        }
-        // ---- end of held-guard transaction ----
+        body()
+        isSyncingState = wasSyncing
+        isReloadingFrame = wasReloading
+    }
+
+    /// Restores the view from before the k-path editor was opened. Its camera belongs to the
+    /// Brillouin zone of the old frame, so the new frame gets the default camera.
+    private func closeKPathEditor(for next: inout Scene) {
+        let orthographic = reciprocalStructureOrthographic ?? state.orthographic
+        next.camera = next.defaultCamera()
+        next.camera.perspective = !orthographic
+        state.editKPathOnBZ = false
+        state.show(next.displayMode, in: \.displayMode)
+        state.show(next.showBrillouinZone, in: \.showBrillouinZone)
+        state.show(orthographic, in: \.orthographic)
         reciprocalStructureCamera = nil
         reciprocalStructureDisplayMode = nil
         reciprocalStructureShowBZ = nil
         reciprocalStructureOrthographic = nil
         reciprocalHoverCandidate = nil
         reciprocalHoverCursor = nil
-        selectedRouteNodeIndex = nil
         lastEditKPathOnBZ = false
         renderer?.showBZLandmarks = false
         canvas.invalidateReciprocalAccessibilityFocus()
-        loadGeneration += 1   // cancel any pending background drop loads
-        self.scene = next
-        // Refresh the graph views so the reloaded frame reflects the electronic-structure
-        // flags (bands/DOS/band-surface) carried over from the previous frame.
-        bandGrapher.bandStructure = next.bandStructure
-        bandGrapher.highSymmetryIndices = next.bandStructure.map { bs in
-            bs.kPoints.indices.filter { !bs.kPoints[$0].label.isEmpty }
-        } ?? []
-        dosGrapher.densityOfStates = next.densityOfStates
-        linkedGraphs.bandView.bandStructure = next.bandStructure
-        linkedGraphs.dosView.densityOfStates = next.densityOfStates
-        bandSurfaceView.bandSurface = next.bandSurface
-        state.electronicStructureEnabled = next.bandStructure != nil || next.densityOfStates != nil || next.bandSurface != nil
-        if let mesh = next.bandStructure, mesh.isMesh, next.bandSurface != nil {
-            state.bandSurfaceCandidates = BandSurfaceBuilder.bandInfos(mesh,
-                                                                       bandOffset: next.bandSurface?.bandOffset ?? 0)
+    }
+
+    /// Shows what the file says about this frame. Runs for every frame of a playback, so it writes
+    /// only what changed.
+    private func showInSidebar(_ next: Scene) {
+        state.show(next.currentFrame, in: \.frameIndex)
+        if state.reciprocalEditorStatusText != nil { state.clearReciprocalEditorStatus() }
+        state.show(next.isCrystal, in: \.isCrystal)
+        state.show(next.fermiSurface != nil, in: \.hasFermiSurface)
+        state.show(next.grid2D != nil, in: \.hasGrid2D)
+        state.show(next.showColorPlane, in: \.showColorPlane)
+        state.show(next.forceSet != nil, in: \.hasForceSet)
+        state.show(next.scalarField != nil, in: \.hasScalarField)
+        state.show(next.multiOrbitalFields.count, in: \.orbitalCount)
+        state.show(next.currentOrbital, in: \.currentOrbital)
+        state.show(next.isoLevel, in: \.isoLevel)
+        var isoRange: ClosedRange<Float> = 0...1
+        if let field = next.scalarField { isoRange = field.minValue...field.maxValue }
+        state.show(isoRange, in: \.isoRange)
+        // A supercell can have too many atoms for one frame and not for another.
+        state.show(next.superCell.n1, in: \.n1)
+        state.show(next.superCell.n2, in: \.n2)
+        state.show(next.superCell.n3, in: \.n3)
+        showSymmetryInSidebar(next)
+    }
+
+    private func showSymmetryInSidebar(_ next: Scene) {
+        if state.crystalSymmetry != nil || next.crystalSymmetry != nil {
+            state.crystalSymmetry = next.crystalSymmetry
         }
-        lastBandSurfaceBuildKey = nil
-        rebuildBandSurface()
-        bzEpoch += 1   // freshly parsed frame: cell/baseAtoms may differ, rebuild the editor BZ
-        if wasReciprocalEditing {
-            camera = scene.defaultCamera()
-            camera.perspective = !restoredOrthographic
-            scene.camera = camera
+        state.show(StructureSummary(next, symmetry: next.crystalSymmetry), in: \.structureSummary)
+        let routeChanged = state.kPathPoints != next.kPathPoints || state.kPathBreaks != next.kPathBreaks
+            || state.kPathProvenance != next.kPathProvenance || state.kPathSignature != next.kPathSignature
+        if routeChanged {
+            state.replaceKPath(points: next.kPathPoints, breaks: next.kPathBreaks,
+                               provenance: next.kPathProvenance, signature: next.kPathSignature)
+            clearRouteSelectionAfterReplacement()
         }
-        refreshStandardCrystalViewAvailability()
-        // The color-plane is now drawn by the renderer in the Metal scene; frame
-        // reloads update scene.grid2D which the renderer reads directly.
-        updateContentVisibility()
-        // A frame reload replaces the displayed atom ordering, invalidating any
-        // installed two-structure comparison. This path renders later, so
-        // suppress the invalidation render.
-        invalidateComparisonRequest(render: false)
-        coordinationGeometryDidChange()
-        // The frame's atom set replaced the previous one: the carried settings are
-        // already in `scene`, so mirror them back to the sidebar (a no-op in the
-        // steady state) and re-derive the H-bond pairs for the new coordinates.
-        mirrorTier1AppearanceToState(from: scene)
-        hbondGeometryDidChange()
-        refreshAtomTable()
+        if routeChanged || scene.cell != next.cell { state.refreshKPathMetrics(for: next.cell) }
+    }
+
+    // MARK: - Symmetry
+
+    /// Searches the symmetry of the shown frame once the user has stayed on it for a moment. While
+    /// the animation plays no frame stays, and the sidebar shows no symmetry rather than an old one.
+    func analyzeSymmetryWhenSettled() {
+        live.symmetry.cancel()
+        guard live.playback == nil, state.frameCount > 1, scene.crystalSymmetry == nil else { return }
+        let shown = scene
+        let input = live.symmetryInput
+        live.symmetry.start(after: 0.15, work: { _ -> Scene in
+            var analyzed = shown
+            analyzed.findSymmetry(input: input)
+            return analyzed
+        }, deliver: { [weak self] analyzed in
+            self?.installSymmetry(of: analyzed)
+        })
+    }
+
+    private func installSymmetry(of analyzed: Scene) {
+        // An edit can have changed the atoms, and found the symmetry itself, in the meantime.
+        guard scene.currentFrame == analyzed.currentFrame, scene.crystalSymmetry == nil,
+              scene.baseAtoms == analyzed.baseAtoms, scene.cell == analyzed.cell else { return }
+        func adopt(_ target: inout Scene) {
+            target.crystalSymmetry = analyzed.crystalSymmetry
+            guard target.kPathProvenance == .generated else { return }
+            target.kPathPoints = analyzed.kPathPoints
+            target.kPathBreaks = analyzed.kPathBreaks
+            target.kPathSignature = analyzed.kPathSignature
+        }
+        live.frames?.update(analyzed.currentFrame, with: adopt)
+        var next = scene
+        adopt(&next)
+        holdingSync { showSymmetryInSidebar(next) }
+        scene = next
+        refreshBasisTransformAvailability()
+        updatePowderXRD()
         setNeedsRender()
-        documentDidChange()
     }
 
-    /// Apply a sidebar's preserved orbital selection to a freshly reloaded frame, and
-    /// clamp the carried isoLevel into the selected field's range. Mirrors the logic
-    /// `syncFromState()` uses for a multi-orbital scene but operates on the new frame
-    /// before it is installed, so the renderer and the slider agree on which orbital
-    /// is shown. Called from `reloadFrame` just before the metadata transaction.
-    internal func applySelectedOrbitalAndClampIso(scene: inout Scene, currentOrbital: Int) {
-        let nOrbitals = scene.multiOrbitalFields.count
-        if nOrbitals > 0 {
-            let idx = min(max(0, currentOrbital), nOrbitals - 1)
-            scene.currentOrbital = idx
-            scene.scalarField = scene.multiOrbitalFields[idx]
-        }
-        if let field = scene.scalarField {
-            scene.isoLevel = min(field.maxValue, max(field.minValue, scene.isoLevel))
-        }
-    }
+    // MARK: - Playback
 
-    /// Begin (or restart) the playback timer. Repeating at ~10 Hz; each tick
-    /// advances frameIndex by one, wrapping to 0 at the end (or stopping — here
-    /// we stop at the end and clear isPlaying for predictability).
+    /// Starts playback at the shown frame, or at the first one when the last frame is shown.
     func startPlayback() {
+        let isRestart = live.playback != nil
         stopPlayback()
-        let clamped = min(20.0, max(0.1, state.playbackSpeed))
-        playTimer = Timer.scheduledTimer(withTimeInterval: 0.1 / Double(clamped), repeats: true) { [weak self] _ in
-            guard let self else { return }
-            if let next = SideBarState.nextFrame(after: self.state.frameIndex,
-                                                count: self.state.frameCount,
-                                                loop: self.state.loopPlayback) {
-                self.state.frameIndex = next
-            } else {
-                self.state.isPlaying = false
-            }
+        if !isRestart, !state.loopPlayback, state.frameCount > 1, scene.currentFrame == state.frameCount - 1 {
+            reloadFrame(0)
         }
+        let duration = Self.playbackInterval(speed: state.playbackSpeed)
+        // No display shows much more than this, so skip frames instead of drawing them unseen. The
+        // timer fires a little late, so that the next frame is due for certain.
+        let tick = max(duration, 1.0 / 60)
+        let timer = Timer(fire: Date(timeIntervalSinceNow: tick + 0.002), interval: tick, repeats: true) { [weak self] _ in
+            self?.showDueFrame()
+        }
+        let clock = PlaybackClock(startFrame: scene.currentFrame, startTime: ProcessInfo.processInfo.systemUptime,
+                                  frameDuration: duration, frameCount: state.frameCount, loops: state.loopPlayback)
+        live.playback = LiveUpdates.Playback(clock: clock, timer: timer)
+        live.symmetry.cancel()
+        // The common modes keep playback running while the user drags a slider or opens a menu.
+        RunLoop.main.add(timer, forMode: .common)
+        if let frames = live.frames { prefetchUpcomingFrames(of: frames) }
     }
 
     func stopPlayback() {
-        playTimer?.invalidate()
-        playTimer = nil
+        live.playback?.timer.invalidate()
+        live.playback = nil
+        live.frames?.cancelPrefetch()
     }
 
-    /// True while a playback timer is installed and not yet invalidated. Test
-    /// seam for playback-lifecycle assertions.
-    var hasActivePlayTimer: Bool { playTimer != nil }
+    /// True while the animation plays. For tests.
+    var hasActivePlayTimer: Bool { live.playback != nil }
+
+    /// Called by the playback timer. Shows the frame that is due if it is ready, or the closest one
+    /// before it. It never waits for a frame, so a slow file skips frames and stays on time.
+    private func showDueFrame() {
+        guard let clock = live.playback?.clock else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard !clock.isFinished(at: now), let frames = try? openFrames() else {
+            // The last frame can have been skipped. Playback always ends on it.
+            if state.frameCount > 1, scene.currentFrame != state.frameCount - 1 { reloadFrame(state.frameCount - 1) }
+            state.isPlaying = false
+            return
+        }
+        frames.use(frameRecipe())
+        let due = clock.frame(at: now)
+        if due != scene.currentFrame {
+            if let error = frames.failure(at: due) {
+                rejectFrame()
+                reportProblem(error, title: "Frame \(due + 1) could not be read")
+                return
+            }
+            if let ready = frames.newestReadyFrame(due: due, shown: scene.currentFrame) {
+                install(ready.frame, at: ready.index)
+            }
+        }
+        prefetchUpcomingFrames(of: frames)
+    }
+
+    private func prefetchUpcomingFrames(of frames: FrameStore) {
+        guard let playback = live.playback else { return }
+        // Start with the frame that is due when the first build ends, and leave enough time between
+        // the frames for two builds running side by side.
+        let buildTime = frames.buildTime
+        let interval = max(playback.timer.timeInterval, buildTime / 2)
+        let start = ProcessInfo.processInfo.systemUptime + buildTime
+        frames.prefetch(playback.clock.upcoming(from: start, every: interval, count: frames.prefetchLimit))
+    }
+
+    private func restartPlaybackClock() {
+        guard let clock = live.playback?.clock else { return }
+        live.playback?.clock = PlaybackClock(startFrame: scene.currentFrame,
+                                             startTime: ProcessInfo.processInfo.systemUptime,
+                                             frameDuration: clock.frameDuration,
+                                             frameCount: clock.frameCount, loops: clock.loops)
+    }
+
+    /// Follows the play button, the speed and the loop switch of the sidebar.
+    func syncPlayback() {
+        if state.isPlaying {
+            let duration = Self.playbackInterval(speed: state.playbackSpeed)
+            let clock = live.playback?.clock
+            if clock?.frameDuration != duration || clock?.loops != state.loopPlayback { startPlayback() }
+        } else if live.playback != nil {
+            stopPlayback()
+            analyzeSymmetryWhenSettled()
+        }
+    }
 
     /// Clamp `index` into the valid frame range and jump to it. Mirrors the
     /// sidebar Prev/Next buttons, which simply assign `state.frameIndex`; the
@@ -299,193 +321,124 @@ extension MainWindowController {
         return 0.1 / clamped
     }
 
-    // MARK: - Animation timeline + per-frame metrics
+    // MARK: - Timeline, alignment and trails
 
-    /// Decode every frame of the current animation from sourceURL via Parser.
-    /// Returns nil when there is no multi-frame source or any frame fails to load.
-    func loadAllFrames() -> [Scene]? {
-        guard let url = sourceURL, state.frameCount > 1 else { return nil }
-        let count = state.frameCount
-        guard count <= AnimationExporter.maxFrameCount else { return nil }
-        var frames: [Scene] = []
-        frames.reserveCapacity(count)
-        for i in 0..<count {
-            guard let loaded = try? Parser.load(url, frameIndex: i, as: forcedFormat) else {
-                return nil
-            }
-            frames.append(Scene(loaded: loaded))
+    /// Forgets the animation that was open before and prepares the new one. A structure without
+    /// frames has a `frameCount` of 0 or 1.
+    func animationSourceDidChange(frameIndex: Int, frameCount: Int) {
+        live.cancelAll()
+        live.frames = nil
+        live.alignedCenter = nil
+        live.trailRequest = nil
+        renderer?.trajectoryTrails = []
+        renderer?.showTrajectoryTrails = false
+        holdingSync {
+            state.frameIndex = frameIndex
+            state.frameCount = frameCount
+            state.isPlaying = false
+            state.alignTrajectory = false
+            state.trajectoryTrailsAvailable = false
+            showTimeline(thumbnails: [], metrics: [])
         }
-        return frames
-    }
-
-    /// Pure snapshot-based frame decode for background use. Takes the source
-    /// URL, frame count, and format as explicit parameters so the caller can
-    /// snapshot them on the main thread before dispatching — never reads
-    /// instance state (sourceURL / state.frameCount / forcedFormat) directly.
-    static func loadAllFrames(from url: URL, count: Int, format: ParseFormat?) -> [Scene]? {
-        guard count > 1, count <= AnimationExporter.maxFrameCount else { return nil }
-        var frames: [Scene] = []
-        frames.reserveCapacity(count)
-        for i in 0..<count {
-            guard let loaded = try? Parser.load(url, frameIndex: i, as: format) else {
-                return nil
-            }
-            frames.append(Scene(loaded: loaded))
-        }
-        return frames
-    }
-
-    /// Flatten each atom's per-frame coordinates into a line-strip vertex array:
-    /// for atom k the strip is [frame0.coord, frame1.coord, ...], concatenated
-    /// for every atom index. Empty when frames have differing atom counts.
-    /// Pure function of `frames` — safe to call from any thread.
-    static func trajectoryTrailVertices(frames: [Scene]) -> [SIMD3<Float>] {
-        guard let atomCount = frames.first?.atoms.count, atomCount > 0,
-              frames.allSatisfy({ $0.atoms.count == atomCount }) else { return [] }
-        var verts: [SIMD3<Float>] = []
-        verts.reserveCapacity(atomCount * frames.count)
-        for k in 0..<atomCount {
-            for frame in frames {
-                verts.append(frame.atoms[k].coord)
-            }
-        }
-        return verts
-    }
-
-    /// Build timeline thumbnails and per-frame metrics for the current
-    /// multi-frame source on a background queue, then publish on main. Cached by
-    /// sourceURL + frameCount; stale generations are discarded by token.
-    func refreshAnimationData() {
-        guard let url = sourceURL, state.frameCount > 1 else {
-            cancelAnimationDataRequest()
-            let generation = animationDataGeneration
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.animationDataGeneration == generation,
-                      (!self.state.timelineThumbnails.isEmpty || !self.state.frameMetrics.isEmpty) else { return }
-                self.state.setTimelineThumbnails([])
-                self.state.frameMetrics = []
-                self.state.trajectoryTrailsAvailable = false
-            }
-            return
-        }
-        let key = (url: url, count: state.frameCount)
-        if let existing = lastAnimationDataKey, existing == key { return }
-        lastAnimationDataKey = key
-
-        cancelAnimationDataRequest()
-        let token = animationDataGeneration
-        let cancellationToken = CoordinationCancellationToken()
-        animationDataCancellationToken = cancellationToken
-        let thumbSize = CGSize(width: 128, height: 96)
-        // Snapshot ALL main-thread inputs before dispatch so the background
-        // closure never touches self.state / self.camera off the main thread.
-        let cam = camera
-        let showTrails = state.showTrajectoryTrails
-        let count = state.frameCount
+        guard let url = sourceURL, frameCount > 1 else { return }
         let format = forcedFormat
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard !cancellationToken.isCancelled() else { return }
-            guard let frames = Self.loadAllFrames(from: url, count: count, format: format) else {
+        live.indexing.start(work: { _ in TrajectoryReader(url: url, format: format) }, deliver: { [weak self] reader in
+            guard let self, let reader else { return }
+            if self.live.frames == nil { self.live.frames = FrameStore(reader: reader) }
+            self.loadTimeline(from: reader)
+            self.syncTrails()
+        })
+    }
+
+    /// Draws the thumbnails, then reads all frames for the plots.
+    private func loadTimeline(from reader: TrajectoryReader) {
+        let camera = self.camera
+        let size = CGSize(width: 128, height: 96)
+        live.thumbnails.start(work: { isCancelled -> [CGImage]? in
+            let images = try? TimelineThumbnails.render(count: reader.frameCount, camera: camera, size: size,
+                                                        isCancelled: isCancelled) { index in
+                Scene(loaded: try reader.frame(at: index), analyzeSymmetry: false)
+            }
+            return images ?? nil
+        }, deliver: { [weak self] images in
+            if let images { self?.state.setTimelineThumbnails(images) }
+        })
+        live.metrics.start(work: { isCancelled in
+            TrajectoryScan.metrics(of: reader, isCancelled: isCancelled)
+        }, deliver: { [weak self] metrics in
+            guard let self, let metrics else { return }
+            self.showTimeline(thumbnails: nil, metrics: metrics)
+        })
+    }
+
+    private func showTimeline(thumbnails: [CGImage]?, metrics: [FrameMetric]) {
+        if let thumbnails { state.setTimelineThumbnails(thumbnails) }
+        state.show(metrics, in: \.frameMetrics)
+        framePlotsView?.metrics = metrics
+        framePlotsView?.needsDisplay = true
+    }
+
+    /// Follows the alignment switch: with alignment, the centroid of every frame stays where it is
+    /// in the first one.
+    func syncAlignment() {
+        guard state.alignTrajectory != (live.alignedCenter != nil) else { return }
+        live.alignedCenter = nil
+        if state.alignTrajectory {
+            if let first = try? openFrames().reader.frame(at: 0) {
+                live.alignedCenter = FrameMetrics.centroid(first.atoms.map(\.coord))
+            }
+            if live.alignedCenter == nil {
+                state.alignTrajectory = false
                 return
             }
-            var images: [CGImage] = []
-            var metrics: [FrameMetric] = []
-            var trails: [SIMD3<Float>] = []
-            var ok = true
-            do {
-                images = try TimelineThumbnails.render(frames: frames, camera: cam, size: thumbSize)
-            } catch {
-                ok = false
-            }
-            if ok {
-                metrics = FrameMetrics.compute(frames: frames)
-                if showTrails && !cancellationToken.isCancelled() {
-                    trails = Self.trajectoryTrailVertices(frames: frames)
-                }
-            }
-            guard !cancellationToken.isCancelled() else { return }
-            DispatchQueue.main.async { [weak self] in
-                // Re-check the token ON THE MAIN THREAD: a generation bump between
-                // the background read and this block must discard stale data.
-                guard let self, !cancellationToken.isCancelled(),
-                      self.animationDataGeneration == token,
-                      self.animationDataCancellationToken === cancellationToken else { return }
-                self.state.setTimelineThumbnails(images)
-                self.state.frameMetrics = metrics
-                if self.state.showTrajectoryTrails {
-                    self.state.trajectoryTrailsAvailable = true
-                    self.renderer?.trajectoryTrails = trails
-                }
-                self.animationDataCancellationToken = nil
-            }
         }
+        reloadFrame(scene.currentFrame)
     }
 
-    /// Load all frames, centroid-align them to frame 0, and cache the result in
-    /// `alignedFrames`. Then reload the currently-displayed frame so the aligned
-    /// coordinates take effect immediately. No-op (leaving the cache nil) when
-    /// there is no multi-frame source.
-    func refreshAlignedFrames() {
-        guard let url = sourceURL, state.frameCount > 1 else {
-            alignedFrames = nil
-            return
-        }
-        guard let frames = loadAllFrames() else {
-            alignedFrames = nil
-            return
-        }
-        alignedFrames = FrameMetrics.alignCentroid(frames: frames, to: 0)
-        // Take effect on the currently displayed frame without disturbing playback.
-        reloadFrame(state.frameIndex)
-    }
-
-    /// Recompute the trajectory-trail strip and push it to the renderer. Called
-    /// when the user toggles the trail overlay on. Uses the centroid-aligned
-    /// frames when alignment is on, so trails and alignment compose.
-    func refreshTrajectoryTrails() {
-        guard state.showTrajectoryTrails else {
+    /// Follows the trail switch. The paths are read once and kept until the document or the
+    /// alignment changes.
+    func syncTrails() {
+        guard state.showTrajectoryTrails, state.frameCount > 1 else {
+            if live.trails.isRunning {
+                live.trails.cancel()
+                live.trailRequest = nil
+            }
             renderer?.showTrajectoryTrails = false
             return
         }
-        guard let url = sourceURL, state.frameCount > 1 else { return }
-        if state.trajectoryTrailsAvailable {
-            renderer?.showTrajectoryTrails = true
+        let request = LiveUpdates.TrailRequest(alignedCenter: live.alignedCenter)
+        guard live.trailRequest != request else {
+            renderer?.showTrajectoryTrails = state.trajectoryTrailsAvailable
             return
         }
-        cancelAnimationDataRequest()
-        let token = animationDataGeneration
-        let cancellationToken = CoordinationCancellationToken()
-        animationDataCancellationToken = cancellationToken
-        // Snapshot ALL main-thread inputs before dispatch. alignedFrames is
-        // main-thread-owned; reading it off-main is a race, so capture it (or
-        // nil) here. When nil, the background path decodes from the snapshots.
-        let prealigned = state.alignTrajectory ? alignedFrames : nil
-        let count = state.frameCount
-        let format = forcedFormat
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard !cancellationToken.isCancelled() else { return }
-            guard let frames = prealigned ?? Self.loadAllFrames(from: url, count: count, format: format) else {
-                return
-            }
-            let trails = Self.trajectoryTrailVertices(frames: frames)
-            guard !cancellationToken.isCancelled() else { return }
-            DispatchQueue.main.async { [weak self] in
-                // Re-check the token ON THE MAIN THREAD: a generation bump between
-                // the background read and this block must discard stale data.
-                guard let self, !cancellationToken.isCancelled(),
-                      self.animationDataGeneration == token,
-                      self.animationDataCancellationToken === cancellationToken else { return }
-                guard self.state.showTrajectoryTrails else {
-                    self.animationDataCancellationToken = nil
-                    return
-                }
-                self.state.trajectoryTrailsAvailable = true
-                self.renderer?.trajectoryTrails = trails
-                self.renderer?.showTrajectoryTrails = true
-                self.animationDataCancellationToken = nil
-            }
-        }
+        guard let reader = try? openFrames().reader else { return }
+        live.trailRequest = request
+        // Paths of another alignment must not stay on screen.
+        renderer?.showTrajectoryTrails = false
+        state.show(false, in: \.trajectoryTrailsAvailable)
+        live.trails.start(work: { isCancelled in
+            TrajectoryScan.trails(of: reader, alignedCenter: request.alignedCenter, isCancelled: isCancelled)
+        }, deliver: { [weak self] points in
+            guard let self, let points else { return }
+            self.showTrails(points)
+        })
     }
+
+    private func showTrails(_ points: [SIMD3<Float>]) {
+        guard !points.isEmpty else {
+            state.showTrajectoryTrails = false
+            let reason = "Trails need the same atoms in every frame, and at most "
+                + "\(TrajectoryScan.maxTrailPoints / 3) of them."
+            reportProblem(ParseError.io(path: sourceURL?.path ?? "", reason: reason), title: "Trails are not available")
+            return
+        }
+        renderer?.trajectoryTrails = points
+        renderer?.showTrajectoryTrails = true
+        state.show(true, in: \.trajectoryTrailsAvailable)
+        setNeedsRender()
+    }
+
+    // MARK: - Export
 
     func exportFrameMetricsCSV(_ csv: String) {
         let panel = NSSavePanel()
@@ -494,52 +447,41 @@ extension MainWindowController {
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url else { return }
             do { try csv.write(to: url, atomically: true, encoding: .utf8) }
-            catch { print("[mcrysden] frame metrics CSV export failed: \(error)") }
+            catch { self.presentExportError(error, title: "Frame metrics export failed") }
         }
     }
 
     func exportAnimation(to url: URL) {
-        let ext = url.pathExtension.lowercased()
         let format: AnimationExportFormat
-        switch ext {
-        case "apng": format = .apng
+        switch url.pathExtension.lowercased() {
+        case "apng", "png": format = .apng
         case "mp4": format = .mp4
         default: format = .gif
         }
-        // Guard against overwriting the loaded source BEFORE dispatching: a
-        // successful background export would otherwise destroy the scene source.
+        let reader: TrajectoryReader
         do {
+            // Writing onto the open file would destroy it.
             try App.validateGUIWriteDestination(url, source: sourceURL)
+            reader = try openFrames().reader
         } catch {
             presentExportError(error, title: "Animation export failed")
             return
         }
-        cancelAnimationDataRequest()
-        let token = animationDataGeneration
-        let cancellationToken = CoordinationCancellationToken()
-        animationDataCancellationToken = cancellationToken
-        // Snapshot main-thread inputs for the background closure.
-        let cam = camera
-        let count = state.frameCount
-        let forced = forcedFormat
-        DispatchQueue.global(qos: .userInitiated).async {
-            guard !cancellationToken.isCancelled() else { return }
+        // The movie shows what the window shows now, whatever the user changes while it is written.
+        let recipe = frameRecipe()
+        let shown = scene
+        let camera = self.camera
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
-                guard let frames = Self.loadAllFrames(from: url, count: count, format: forced) else {
-                    throw ParseError.io(path: url.path, reason: "failed to load animation frames")
+                try AnimationExporter.export(frameCount: reader.frameCount, camera: camera,
+                                             size: CGSize(width: 640, height: 480), fps: 10,
+                                             format: format, to: url) { index in
+                    var frame = recipe.build(try reader.frame(at: index), frame: index).scene
+                    frame.continueView(of: shown, orbital: shown.currentOrbital)
+                    return frame
                 }
-                guard !cancellationToken.isCancelled() else { return }
-                try AnimationExporter.export(frames: frames, camera: cam,
-                                             size: CGSize(width: 640, height: 480),
-                                             fps: 10, format: format, to: url)
             } catch {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, !cancellationToken.isCancelled(),
-                          self.animationDataGeneration == token,
-                          self.animationDataCancellationToken === cancellationToken else { return }
-                    self.animationDataCancellationToken = nil
-                    self.presentExportError(error, title: "Animation export failed")
-                }
+                DispatchQueue.main.async { self?.presentExportError(error, title: "Animation export failed") }
             }
         }
     }

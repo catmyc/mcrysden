@@ -273,22 +273,8 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     var forcedFormat: ParseFormat?
 
-    /// Monotonic token gating async timeline-thumbnail and frame-metric
-    /// generation. A new request bumps the token so a stale background
-    /// completion (after a scene/frame reload) can never publish into the
-    /// freshly-installed state.
-    var animationDataGeneration = 0
-
-    var animationDataCancellationToken: CoordinationCancellationToken?
-
-    /// Cache key (sourceURL + frameCount) for the last thumbnail/metric build,
-    /// so re-entrant installScene calls for the same document don't re-decode.
-    var lastAnimationDataKey: (url: URL, count: Int)?
-
-    /// Centroid-aligned copy of the loaded frames, cached while
-    /// `state.alignTrajectory` is on. nil when alignment is off. Invalidated on
-    /// scene/frame reload by `installScene`.
-    var alignedFrames: [Scene]?
+    /// Frames of the open animation, playback, and background work for the shown scene.
+    let live = LiveUpdates()
 
     /// Window hosting the per-frame metrics plot; nil until first shown.
     var framePlotsWindow: NSWindow?
@@ -385,25 +371,19 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     /// beyond a beep.
     var lastEditRejectionReason: String?
 
-    /// Repeating timer driving AXSF playback. Held weakly by the runloop; we
-    /// recreate it on Play and invalidate on Pause/stop in `syncFromState`.
-    var playTimer: Timer?
-
     deinit {
         cancelCoordinationRequest()
         cancelPolyhedronRequest()
         cancelXRDRequest()
-        cancelAnimationDataRequest()
         // Cancellation-only teardown: do not mutate published UI state or the
         // installed result from deinit (no alive view/window to render into).
         cancelComparisonRequestOnly()
-        // Tear down the repeating playback timer and the file watcher (DispatchSource
-        // + its POSIX fd + debounce timer). Both helpers are cancellation-only
-        // (invalidate/cancel + nil) and touch no published state, so they are safe
-        // here; without this, a controller released without a window close (tests with
-        // showWindow:false, rapid window replacement) leaks the timer, the source,
-        // the fd and the debounce timer forever.
-        stopPlayback()
+        // Tear down playback and the file watcher (DispatchSource + its POSIX fd +
+        // debounce timer). Both helpers only cancel and touch no published state, so
+        // they are safe here; without this, a controller released without a window
+        // close (tests with showWindow:false, rapid window replacement) leaks the
+        // timer, the source, the fd and the debounce timer forever.
+        live.cancelAll()
         stopFileWatching()
     }
 
