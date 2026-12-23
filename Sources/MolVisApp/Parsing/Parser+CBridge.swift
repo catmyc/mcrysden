@@ -15,7 +15,6 @@ extension Parser {
             String(cString: UnsafeRawPointer(ptr).assumingMemoryBound(to: CChar.self))
         }
         out.atoms = readAtoms(s)
-        out.bonds = readBonds(s)
         // A DATAGRID block is either 3D (a volumetric ScalarField) or 2D (a flat
         // color-plane grid). The C parser records which in g.dim; bridge each to
         // its own field so the right renderer/overlay wins.
@@ -60,20 +59,8 @@ extension Parser {
     /// stopping at the first NUL. The C parsers always NUL-terminate via
     /// `snprintf(..., sizeof-1)`, so at least the final byte is `\0`.
     static func labelString(_ label: (CChar, CChar, CChar, CChar, CChar, CChar, CChar, CChar)) -> String {
-        let all = [label.0, label.1, label.2, label.3, label.4, label.5, label.6, label.7]
-        let end = all.firstIndex(of: 0) ?? all.count
-        var chars = Array(all[0..<end])
-        chars.append(0)
-        return chars.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
-    }
-
-    static func readBonds(_ s: MolEnvScene) -> [Bond] {
-        let nbonds = Int(s.nbonds)
-        guard nbonds > 0, let bondsPtr = s.bonds else { return [] }
-        let buf = UnsafeBufferPointer(start: bondsPtr, count: nbonds)
-        return buf.map {
-            Bond(i: Int($0.i), j: Int($0.j),
-                 image: SIMD3<Int64>($0.image.0, $0.image.1, $0.image.2))
+        withUnsafeBytes(of: label) { bytes in
+            String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)
         }
     }
 

@@ -279,8 +279,8 @@ extension Scene {
         var out = self
         out.atoms = newAtoms
         out.cell = newCell
-        out.bonds = Scene.rebond(newAtoms, cell: newCell, isCrystal: isCrystal, periodicDim: periodicDim,
-                                 factor: bondFactor)
+        out.setBonds(Scene.findBonds(newAtoms, cell: newCell, isCrystal: isCrystal, periodicDim: periodicDim,
+                                     factor: bondFactor))
         out.baseAtoms = newAtoms
         out.baseBonds = out.bonds
         out.preslabAtoms = newAtoms

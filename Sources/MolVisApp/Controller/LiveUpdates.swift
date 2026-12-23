@@ -34,6 +34,9 @@ final class LiveUpdates {
 
     // MARK: - Analysis of the shown scene
 
+    /// The atoms and criteria behind `scene.hbondPairs`.
+    var hbondInputs: HbondInputs?
+
     // Each pair is a job and what its latest result was worked out from.
     let xrd = LatestJob()
     var xrdInputs: PowderXRDInputs?
@@ -58,5 +61,21 @@ struct FieldSamples: Equatable {
     static func == (a: FieldSamples, b: FieldSamples) -> Bool {
         a.field.nx == b.field.nx && a.field.ny == b.field.ny && a.field.nz == b.field.nz
             && a.field.origin == b.field.origin && a.field.vec == b.field.vec && a.field.values == b.field.values
+    }
+}
+
+/// What hydrogen bonds are worked out from. Comparing two of these is quick as long as the atoms did
+/// not change, because both then share one array.
+struct HbondInputs: Equatable {
+    let settings: HbondSettings
+    let atoms: [Atom]
+    let cell: Cell?
+    let periodicDim: Int
+
+    init(_ scene: Scene) {
+        settings = scene.hbondSettings
+        atoms = scene.atoms
+        cell = scene.cell
+        periodicDim = scene.periodicDim
     }
 }

@@ -237,7 +237,7 @@ enum TrueVectorExporter {
                     ctx.saveGState()
                     ctx.setStrokeColor(red: 0.85, green: 0.30, blue: 0.95, alpha: 1)
                     ctx.setLineWidth(lw)
-                    var path = CGMutablePath()
+                    let path = CGMutablePath()
                     for face in bz.faces {
                         let mapped = face.map { pres.world(cartesian: $0) }
                         var first = true
@@ -270,7 +270,7 @@ enum TrueVectorExporter {
                     ctx.saveGState()
                     ctx.setStrokeColor(red: 1.0, green: 0.55, blue: 0.1, alpha: 1)
                     ctx.setLineWidth(lw)
-                    var path = CGMutablePath()
+                    let path = CGMutablePath()
                     for i in 0..<mapped.count {
                         guard valid[i], let p = project(mapped[i], view: view, proj: proj, w: w, h: h) else { continue }
                         if i + 1 < mapped.count, valid[i + 1], !breaks.contains(i),
@@ -307,7 +307,7 @@ enum TrueVectorExporter {
             ctx.saveGState()
             ctx.setStrokeColor(red: 0.75, green: 0.75, blue: 0.75, alpha: 1)
             ctx.setLineWidth(lw)
-            var path = CGMutablePath()
+            let path = CGMutablePath()
             for i in 0..<sc.n1 {
                 for j in 0..<sc.n2 {
                     for k in 0..<sc.n3 {
@@ -381,7 +381,7 @@ enum TrueVectorExporter {
         ctx.setLineWidth(lw)
         let headFrac: Float = 0.18
         let headSpread: Float = 0.5
-        var path = CGMutablePath()
+        let path = CGMutablePath()
         for arrow in arrows {
             let start = arrow.start
             let vector = arrow.vector

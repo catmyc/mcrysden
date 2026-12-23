@@ -2,15 +2,6 @@ import AppKit
 import Foundation
 import Observation
 
-/// A point-in-time snapshot of the full k-path identity captured before a mutation,
-/// so the "Undo" control can restore geometry AND provenance/signature exactly.
-private struct KPathUndoSnapshot {
-    let points: [KPoint]
-    let breaks: Set<Int>
-    let provenance: KPathProvenance
-    let signature: String?
-}
-
 /// The sidebar's editable copy of the document settings.
 ///
 /// `@Observable` tracks reads per property, so a view is re-evaluated only when
@@ -68,6 +59,10 @@ final class SideBarState {
     /// formula, space group, ...). Nil when the viewer is empty. Never
     /// participates in view-state persistence.
     var structureSummary: StructureSummary? = nil
+    /// Sections that act on atoms are hidden without any.
+    var hasAtoms: Bool { (structureSummary?.atomCount ?? 0) > 0 }
+    /// Number of periodic directions of the open structure, 0 for a molecule.
+    private(set) var periodicDimensions = 0
     /// Overlay the Brillouin-zone wireframe (crystal only). Synced to
     /// scene.showBrillouinZone in syncFromState().
     var showBrillouinZone: Bool = false { didSet { onChange?() } }
@@ -202,6 +197,11 @@ final class SideBarState {
     /// when neither graph is available. Not a scene field.
     var electronicAnalysisReport: ElectronicAnalysisReport?
     var measurementMode: MeasurementMode = .none { didSet { onChange?() } }
+    /// The last measured distance or angle as text. Set by the controller.
+    var measurementSummary = ""
+    /// Start measuring, or stop with `.none`. Also clears the atom selection, which
+    /// setting `measurementMode` alone does not.
+    @ObservationIgnored var onSelectMeasurementMode: ((MeasurementMode) -> Void)?
     /// k-path state (crystal only). points carry fractional coords + labels; when
     /// empty the editor offers the default high-symmetry path for the structure.
     var kPathPoints: [KPoint] = [] { didSet { kPathDidChange() } }
@@ -210,12 +210,9 @@ final class SideBarState {
     var kPathBreaks: Set<Int> = [] { didSet { kPathDidChange() } }
     /// Runtime-only physical reciprocal-space readouts aligned with kPathPoints.
     /// These are derived from the loaded scene cell and are not persisted.
-    private(set) var kPathDistanceReadouts: [KPathDistanceReadout] = []
-    /// The final cumulative connected route distance, when the route is valid.
-    /// A nil value means the route or reciprocal basis contains invalid data.
-    var kPathTotalDistance: Float? {
-        kPathDistanceReadouts.last?.cumulativeDistance
-    }
+    var kPathDistanceReadouts: [KPathDistanceReadout] = []
+    /// The route point open in the editor; the viewport highlights it.
+    var selectedKPathIndex: Int?
     /// UI-only: when true the user is editing the k-path by clicking BZ landmarks.
     /// Forces Brillouin-zone visibility on (handled in syncFromState). Exiting
     /// this mode does not itself change the route.
@@ -238,32 +235,15 @@ final class SideBarState {
     /// Structure signature for generated routes; nil when user-edited. Mirrored
     /// from the scene and restored by undo exactly like kPathProvenance.
     var kPathSignature: String? = nil
-    /// UI-only undo stack of prior routes (snapshots before each mutation), so the
-    /// "Undo" control can step back. Bounded to 1024 entries. Each entry captures
-    /// the points, break set, provenance, and signature so undo can restore the
-    /// route's full identity, not just its geometry.
-    private var kPathUndo: [KPathUndoSnapshot] = []
-    /// `kPathPoints` and `kPathBreaks` must reach the controller as one route
-    /// snapshot. Their `didSet`s synchronously invoke `onChange`, so compound
-    /// editor operations batch the notification until both values agree.
-    private var kPathMutationDepth = 0
-    private var pendingKPathChange = false
-    /// Runtime-only cell used to derive the physical k-path readouts. It is
-    /// refreshed by syncFromScene and deliberately has no persistence path.
-    private var kPathCell: Cell?
-    /// Bumped once per whole-route replacement (replaceKPath) so the controller can
-    /// clear a stale node selection and the SideBar can drop its local editor draft.
-    /// Single-node edits (updateLabel, updateKPathPoint, move, remove, append, ...)
-    /// leave it untouched, so editing a selected node keeps its highlight.
-    private(set) var routeGeneration = 0
-    /// Bumped once per view reset so the SideBar clears its local selected node/editor
-    /// (a view reset is a natural clearing point for the transient highlight, but it
-    /// does NOT replace the route, so routeGeneration must stay untouched).
-    private(set) var viewResetGeneration = 0
-    /// Whether an undo is available. Drives the "Undo" control's disabled state so it
-    /// stays enabled after a Clear (the pre-clear route is restorable) and is cleared
-    /// whenever the route is reset/loaded.
-    var canUndo: Bool { !kPathUndo.isEmpty }
+    /// Routes to return to with Undo, oldest first.
+    var kPathUndo: [KPathSnapshot] = []
+    @ObservationIgnored var kPathBatchDepth = 0
+    @ObservationIgnored var hasPendingKPathChange = false
+    /// The cell behind `kPathDistanceReadouts`.
+    @ObservationIgnored var kPathCell: Cell?
+    /// Counts whole-route replacements, so that the controller can drop its node
+    /// highlight. Edits of single points leave it alone and keep the highlight.
+    var routeGeneration = 0
     /// Isosurface controls (only meaningful when the scene carries a scalarField).
     /// sliderRange is set by the controller from the field's [minValue, maxValue].
     var showIsoSurface: Bool = true { didSet { onChange?() } }
@@ -598,6 +578,7 @@ final class SideBarState {
         // init and loadFile populate it through syncFromScene — a controller
         // constructed directly with a non-empty scene must show its summary too.
         structureSummary = StructureSummary(scene, symmetry: crystalSymmetry)
+        periodicDimensions = scene.cell == nil ? 0 : scene.periodicDim
         // Mirror the scene's route: for a freshly-loaded crystal this is the
         // generated high-symmetry default; once the user edits it, the edited
         // route lives in the scene and must be copied back, never regenerated.
@@ -635,18 +616,17 @@ final class SideBarState {
         // source of truth, mirrored here so the toggle reflects the loaded view.
         orthographic = !scene.camera.perspective
         showStructure = scene.showStructure
-        // Isosurface: the slider range follows the loaded field; default the iso
-        // level to the field's midpoint so a surface is visible on first load.
+        // Isosurface: the slider range follows the loaded field.
         if let field = scene.scalarField {
             hasScalarField = true
             isoRange = field.minValue...field.maxValue
-            isoLevel = scene.isoLevel != 0 ? scene.isoLevel : (field.minValue + field.maxValue) * 0.5
+            isoLevel = scene.isoLevel != 0 ? scene.isoLevel : Self.firstIsoLevel(in: isoRange)
             showIsoSurface = scene.showIsoSurface
         } else {
             hasScalarField = false
         }
-        // Cap the spec list at 8 on load; the renderer enforces the same cap.
-        isoSurfaces = Array(scene.isoSurfaces.prefix(8))
+        // The renderer draws no more than this many.
+        isoSurfaces = Array(scene.isoSurfaces.prefix(Self.maxIsoSurfaces))
         nextIsoPaletteIndex = isoSurfaces.count % SideBarState.isoPalette.count
         // Clipping plane: nil when absent or when there is no cell to filter against.
         clipPlane = scene.cell != nil ? scene.clipPlane : nil
@@ -876,253 +856,29 @@ final class SideBarState {
         reciprocalEditorStatusText = nil
     }
 
-    // MARK: - k-path editing (UI-only mutations; each fires onChange → sync)
-
-    /// Record the current route on the undo stack before mutating it. The snapshot
-    /// captures the full identity — points, breaks, provenance, and signature — so
-    /// undo restores exactly what the route was, not just its geometry. Bounded so a
-    /// long editing session cannot grow the stack without limit.
-    private func pushUndo() {
-        if kPathUndo.count >= 1024 { kPathUndo.removeFirst() }
-        kPathUndo.append(KPathUndoSnapshot(points: kPathPoints, breaks: kPathBreaks,
-                                           provenance: kPathProvenance, signature: kPathSignature))
-    }
-
-    /// Mark the route as user-edited, clearing any generated signature. Every
-    /// user-initiated mutation calls this after pushUndo() so the edit is recorded
-    /// as deliberate and never mistaken for the canonical generated path.
-    private func markUserEdited() {
-        kPathProvenance = .userEdited
-        kPathSignature = nil
-    }
-
-    /// Run a compound k-path change while deferring its synchronous state
-    /// callback. Nested calls are supported so helper methods remain safe.
-    private func mutateKPath(_ mutation: () -> Void) {
-        kPathMutationDepth += 1
-        defer {
-            kPathMutationDepth -= 1
-            if kPathMutationDepth == 0, pendingKPathChange {
-                pendingKPathChange = false
-                refreshKPathDistanceReadouts()
-                onChange?()
-            }
-        }
-        mutation()
-    }
-
-    private func kPathDidChange() {
-        if kPathMutationDepth > 0 {
-            pendingKPathChange = true
-        } else {
-            refreshKPathDistanceReadouts()
-            onChange?()
-        }
-    }
-
-    private func refreshKPathDistanceReadouts() {
-        guard let cell = kPathCell else {
-            kPathDistanceReadouts = []
-            return
-        }
-        let route = KPath(points: kPathPoints, breaks: kPathBreaks)
-        kPathDistanceReadouts = route.reciprocalDistanceReadouts(cell: cell)
-    }
-
-    /// Refresh the runtime reciprocal metric after a frame or scene geometry
-    /// replacement. This deliberately does not invoke onChange: the route is
-    /// unchanged and callers may use it while holding the controller's sync guard.
-    func refreshKPathMetrics(for cell: Cell?) {
-        kPathCell = cell
-        refreshKPathDistanceReadouts()
-    }
-
-    /// Replace the whole route atomically from the controller (for example when
-    /// restoring or regenerating the canonical path). Restores the full route
-    /// identity — points, breaks, provenance, and signature — so a wholesale
-    /// replacement never desyncs geometry from its provenance. Its one notification
-    /// never exposes a new point list paired with old break indices.
-    func replaceKPath(points: [KPoint], breaks: Set<Int>, provenance: KPathProvenance, signature: String?) {
-        mutateKPath {
-            kPathProvenance = provenance
-            kPathSignature = signature
-            kPathPoints = points
-            kPathBreaks = breaks
-            // Bump inside the mutation so the generation is advanced before
-            // mutateKPath's deferred onChange -> syncFromState runs; otherwise the
-            // controller would observe the pre-bump value and not clear the selection.
-            routeGeneration += 1
-        }
-    }
-
-    /// Bound a single node's label to 64 chars. No-op for an out-of-range index or when
-    /// the bounded value is unchanged (no undo entry pushed in that case).
-    func updateLabel(at index: Int, to label: String) {
-        guard kPathPoints.indices.contains(index) else { return }
-        let bounded = String(label.prefix(64))
-        guard kPathPoints[index].label != bounded else { return }
-        pushUndo()
-        markUserEdited()
-        kPathPoints[index].label = bounded
-    }
-
-    /// Update a single node's fractional coordinate and label. No-op for an
-    /// out-of-range index, a non-finite coordinate, or when both values are
-    /// unchanged (no undo entry pushed in that case). Records exactly one undo
-    /// snapshot and emits one state change transactionally.
-    func updateKPathPoint(at index: Int, fractionalCoordinate: SIMD3<Float>, label: String) {
-        guard kPathPoints.indices.contains(index) else { return }
-        guard fractionalCoordinate.x.isFinite && fractionalCoordinate.y.isFinite && fractionalCoordinate.z.isFinite else { return }
-        let bounded = String(label.prefix(64))
-        guard kPathPoints[index].frac != fractionalCoordinate || kPathPoints[index].label != bounded else { return }
-        pushUndo()
-        markUserEdited()
-        // Assign a whole new KPoint in one shot so observers never see an
-        // intermediate (new-coordinate, old-label) value.
-        mutateKPath {
-            kPathPoints[index] = KPoint(fractionalCoordinate, bounded)
-        }
-    }
-
-    /// Swap a node with its predecessor. No-op at the top or out of range.
-    /// Breaks describe positions between adjacent list entries, so an adjacent
-    /// swap deliberately leaves the break-index set unchanged.
-    func moveUp(at index: Int) {
-        guard index > 0, index < kPathPoints.count else { return }
-        pushUndo()
-        markUserEdited()
-        kPathPoints.swapAt(index, index - 1)
-    }
-
-    /// Swap a node with its successor. No-op at the bottom or out of range.
-    /// Breaks describe positions between adjacent list entries, so an adjacent
-    /// swap deliberately leaves the break-index set unchanged.
-    func moveDown(at index: Int) {
-        guard index >= 0, index < kPathPoints.count - 1 else { return }
-        pushUndo()
-        markUserEdited()
-        kPathPoints.swapAt(index, index + 1)
-    }
-
-    /// Remove a node. No-op for an out-of-range index.
-    /// The two gaps bordering an interior deletion collapse into one; that new
-    /// gap is broken if either original gap was broken. Boundary deletions drop
-    /// the vanished outer gap and never leave an invalid -1/last break behind.
-    func remove(at index: Int) {
-        guard kPathPoints.indices.contains(index) else { return }
-        pushUndo()
-        markUserEdited()
-        let oldBreaks = kPathBreaks
-        mutateKPath {
-            kPathPoints.remove(at: index)
-            remapBreaksForRemoval(at: index, oldBreaks: oldBreaks)
-        }
-    }
-
-    /// Remap break indices after removing the point at `index`.
-    /// For each remaining gap, look up its predecessor gap(s) before removal.
-    /// This naturally handles first/last removals and discards malformed old
-    /// break indices instead of shifting them into another invalid position.
-    private func remapBreaksForRemoval(at index: Int, oldBreaks: Set<Int>) {
-        let remainingPointCount = kPathPoints.count
-        guard remainingPointCount >= 2 else {
-            kPathBreaks = []
-            return
-        }
-        var newBreaks = Set<Int>()
-        for newGap in 0..<(remainingPointCount - 1) {
-            let isBroken: Bool
-            if index > 0, index < remainingPointCount, newGap == index - 1 {
-                // The deleted point was interior: old gaps index-1 and index
-                // both contributed to the new direct connection.
-                isBroken = oldBreaks.contains(index - 1) || oldBreaks.contains(index)
-            } else {
-                // Gaps before the deletion retain their index; gaps after it
-                // shift one slot down in the new point list.
-                let oldGap = newGap < index ? newGap : newGap + 1
-                isBroken = oldBreaks.contains(oldGap)
-            }
-            if isBroken { newBreaks.insert(newGap) }
-        }
-        kPathBreaks = newBreaks
-    }
-
-    /// Undo the last mutation, restoring the route snapshot taken beforehand.
-    /// No-op when there is nothing to undo.
-    func undoLast() {
-        guard let snap = kPathUndo.popLast() else { return }
-        replaceKPath(points: snap.points, breaks: snap.breaks,
-                     provenance: snap.provenance, signature: snap.signature)
-    }
-
-    /// Clear the whole route. No-op (no undo entry) when already empty.
-    func clear() {
-        guard !kPathPoints.isEmpty else { return }
-        pushUndo()
-        markUserEdited()
-        replaceKPath(points: [], breaks: [], provenance: .userEdited, signature: nil)
-    }
-
-    /// Import a route from a file. Records the current route on the undo stack
-    /// (so Undo restores the pre-import route), then replaces it with the imported
-    /// one marked as user-edited — imported routes must NOT be auto-regenerated
-    /// when the structure changes, exactly like other user edits.
-    func importKPath(points: [KPoint], breaks: Set<Int>) {
-        guard !points.isEmpty else { return }
-        pushUndo()
-        replaceKPath(points: points, breaks: breaks, provenance: .userEdited, signature: nil)
-    }
-
-    /// Toggle a break at the given index. A break at i means no segment joins
-    /// kPathPoints[i] and kPathPoints[i+1]. No-op for an out-of-range index.
-    /// When inserting a break, remaps existing break indices that are >= the
-    /// insertion point (none, since the break is between existing points).
-    func toggleBreak(at index: Int) {
-        guard index >= 0, index < kPathPoints.count - 1 else { return }
-        pushUndo()
-        markUserEdited()
-        if kPathBreaks.contains(index) {
-            kPathBreaks.remove(index)
-        } else {
-            kPathBreaks.insert(index)
-        }
-    }
-
-    /// Insert a break at the given index. No-op if already present or out of range.
-    func insertBreak(at index: Int) {
-        guard index >= 0, index < kPathPoints.count - 1 else { return }
-        guard !kPathBreaks.contains(index) else { return }
-        pushUndo()
-        markUserEdited()
-        kPathBreaks.insert(index)
-    }
-
-    /// Remove a break at the given index. No-op if not present or out of range.
-    func removeBreak(at index: Int) {
-        guard kPathBreaks.contains(index) else { return }
-        pushUndo()
-        markUserEdited()
-        kPathBreaks.remove(index)
-    }
-
-    /// Reset to the generated default for the current scene. The controller owns
-    /// the scene, so it recomputes the route via `onResetKPath`. No-op when no reset
-    /// callback is wired.
-    func resetToDefault() {
-        guard onResetKPath != nil else { return }
-        pushUndo()
-        onResetKPath?()
-    }
-
     // MARK: - Isosurface spec list helpers
 
-    /// Add a new iso spec seeded at the current isoLevel, sign +1, with the next
-    /// palette color. No-op when already at the 8-spec cap.
+    static let maxIsoSurfaces = 8
+
+    /// Add a level that differs from the ones already there, as two equal ones
+    /// would hide each other. The first ones replace the single level, with both
+    /// signs where the data has them; each later one is half of the last.
     func addIsoSurfaceSpec() {
-        guard isoSurfaces.count < 8 else { return }
+        if let last = isoSurfaces.last {
+            appendIsoSurface(level: last.signedLevel / 2)
+        } else {
+            appendIsoSurface(level: isoLevel)
+            if isoLevel != 0, isoRange.contains(-isoLevel) { appendIsoSurface(level: -isoLevel) }
+        }
+    }
+
+    private func appendIsoSurface(level: Float) {
+        guard isoSurfaces.count < Self.maxIsoSurfaces else { return }
         let color = SideBarState.isoPalette[nextIsoPaletteIndex % SideBarState.isoPalette.count]
         nextIsoPaletteIndex += 1
-        isoSurfaces.append(IsoSurfaceSpec(level: isoLevel, colorHex: color, sign: 1, enabled: true))
+        var surface = IsoSurfaceSpec(level: 0, colorHex: color, sign: 1, enabled: true)
+        surface.signedLevel = min(isoRange.upperBound, max(isoRange.lowerBound, level))
+        isoSurfaces.append(surface)
     }
 
     /// Remove the spec at `index`. No-op for an out-of-range index.
@@ -1131,10 +887,12 @@ final class SideBarState {
         isoSurfaces.remove(at: index)
     }
 
-    /// Toggle a spec's enabled flag. No-op for an out-of-range index.
-    func toggleIsoSurface(at index: Int) {
-        guard isoSurfaces.indices.contains(index) else { return }
-        isoSurfaces[index].enabled.toggle()
+    /// The level to show first. The middle of the range suits a density. For an
+    /// orbital, whose values lie on both sides of zero, the middle is close to zero
+    /// and would show noise, so that a tenth of the largest value is used.
+    static func firstIsoLevel(in range: ClosedRange<Float>) -> Float {
+        guard range.lowerBound < 0, range.upperBound > 0 else { return (range.lowerBound + range.upperBound) / 2 }
+        return min(range.upperBound, max(-range.lowerBound, range.upperBound) / 10)
     }
 
     /// Clear the spec list back to the legacy ±pair behavior.
@@ -1156,61 +914,18 @@ final class SideBarState {
         guard volumeSlices.indices.contains(index) else { return }
         volumeSlices.remove(at: index)
     }
-
-    /// Bump `viewResetGeneration` so the SideBar clears its local selected
-    /// node/editor and the controller clears the renderer highlight. A view reset
-    /// does not replace the route, so `routeGeneration` is intentionally untouched.
-    func notifyViewReset() {
-        viewResetGeneration += 1
-    }
-
-    /// Append a picked BZ landmark, capping the route at 1024 nodes and suppressing
-    /// an exact fractional-coordinate repeat of the current last node (renaming a node
-    /// must not defeat the duplicate check). Non-consecutive repeats (Gamma-X-Gamma)
-    /// remain allowed.
-    func append(_ point: KPoint) {
-        if let last = kPathPoints.last, last.frac == point.frac { return }
-        guard kPathPoints.count < 1024 else { return }
-        pushUndo()
-        markUserEdited()
-        kPathPoints.append(point)
-    }
 }
 
-/// Identifiers for sidebar sections whose collapsed state is persisted in
-/// UserDefaults. Each case's rawValue IS the UserDefaults key; a missing key
-/// defaults to expanded (false). The rawValue is the single source of truth —
-/// `@AppStorage` declarations in `SideBar` reference these, so the key strings
-/// live in exactly one place.
-enum CollapsibleSidebarSection: String, CaseIterable {
-    case isosurface = "SideBarCollapsed.isosurface"
-    case fermiSurface = "SideBarCollapsed.fermiSurface"
-    case symmetry = "SideBarCollapsed.symmetry"
-    case display = "SideBarCollapsed.display"
-    case appearance = "SideBarCollapsed.appearance"
-    case structureSummary = "SideBarCollapsed.structureSummary"
-    case colorPlane = "SideBarCollapsed.colorPlane"
-    case forces = "SideBarCollapsed.forces"
-    case kPath = "SideBarCollapsed.kPath"
-    case supercell = "SideBarCollapsed.supercell"
-    case slab = "SideBarCollapsed.slab"
-    case structureTools = "SideBarCollapsed.structureTools"
-    case animation = "SideBarCollapsed.animation"
-    case coordination = "SideBarCollapsed.coordination"
-    case electronicStructure = "SideBarCollapsed.electronicStructure"
-    case clipping = "SideBarCollapsed.clipping"
-    case region = "SideBarCollapsed.region"
-    case volumeSlices = "SideBarCollapsed.volumeSlices"
-    case stereo = "SideBarCollapsed.stereo"
-    case xrd = "SideBarCollapsed.xrd"
-    case hBonds = "SideBarCollapsed.hBonds"
-    case molecularSurface = "SideBarCollapsed.molecularSurface"
-    case elementOverrides = "SideBarCollapsed.elementOverrides"
-    case repetition = "SideBarCollapsed.repetition"
-    case rendering = "SideBarCollapsed.rendering"
-    case lighting = "SideBarCollapsed.lighting"
-
-    var defaultsKey: String { rawValue }
+extension IsoSurfaceSpec {
+    /// The data value on the surface. It is stored as a magnitude and a sign, and
+    /// the sign makes the side with the larger magnitudes the inside.
+    var signedLevel: Float {
+        get { sign * level }
+        set {
+            level = abs(newValue)
+            sign = newValue < 0 ? -1 : 1
+        }
+    }
 }
 
 extension Cell {

@@ -14,9 +14,9 @@ enum ExportOptionsError: Error, LocalizedError {
         case .invalidHeight(let h):
             return "Height \(h) is out of range (\(ExportOptions.minDimension)–\(ExportOptions.maxDimension))"
         case .invalidMSAA(let v):
-            return "MSAA \(v)x is not supported; choose Off, 2x, 4x, or 8x"
-        case .tooManyPixels(let count):
-            return "Export dimensions exceed the maximum pixel count (\(count.formatted()))"
+            return "Antialiasing \(v)x is not supported; choose Off, 2x, 4x or 8x"
+        case .tooManyPixels:
+            return "The image is larger than \(ExportOptions.maxPixelCount / 1_000_000) million pixels"
         }
     }
 }
@@ -24,6 +24,7 @@ enum ExportOptionsError: Error, LocalizedError {
 final class ExportOptions: ObservableObject {
     static let minDimension = 64
     static let maxDimension = 16_384
+    static let maxPixelCount = 16_000_000
     static let defaultDimension = 800
 
     /// Valid MSAA export-override values for the picker, in display order.
@@ -57,7 +58,7 @@ final class ExportOptions: ObservableObject {
             throw ExportOptionsError.invalidHeight(height)
         }
         // Total pixel count must not exceed the exporter ceiling.
-        guard pixelCount <= 16_000_000 else {
+        guard pixelCount <= Self.maxPixelCount else {
             throw ExportOptionsError.tooManyPixels(pixelCount)
         }
         // Only validate when an explicit override is set; nil = Use Document (no

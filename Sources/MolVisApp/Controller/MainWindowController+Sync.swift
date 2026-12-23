@@ -326,32 +326,18 @@ extension MainWindowController {
 
     // MARK: - Hydrogen bonds
 
-    /// What hydrogen bonds are worked out from. Comparing two of these is quick as long as the atoms
-    /// did not change, because both then share one array.
-    struct HbondFingerprint: Equatable {
-        var settings: HbondSettings
-        var atoms: [Atom]
-        var cell: Cell?
-        var periodicDim: Int
-    }
-
-    static func hbondFingerprint(for scene: Scene) -> HbondFingerprint {
-        HbondFingerprint(settings: scene.hbondSettings, atoms: scene.atoms, cell: scene.cell,
-                         periodicDim: scene.periodicDim)
-    }
-
     /// Brings the hydrogen bonds of `next` in line with its atoms and with the criteria from the
     /// sidebar. Returns whether they changed. The search takes a few milliseconds for the largest
     /// structure that it accepts.
     private func updateHbonds(in next: inout Scene) -> Bool {
         var pairs: [HbondPair] = []
         if next.hbondSettings.enabled {
-            let fingerprint = Self.hbondFingerprint(for: next)
-            guard fingerprint != lastHbondFingerprint else { return false }
-            lastHbondFingerprint = fingerprint
+            let inputs = HbondInputs(next)
+            guard inputs != live.hbondInputs else { return false }
+            live.hbondInputs = inputs
             pairs = HbondAnalysis.detect(scene: next)
         } else {
-            lastHbondFingerprint = nil
+            live.hbondInputs = nil
         }
         guard pairs != next.hbondPairs else { return false }
         next.hbondPairs = pairs
@@ -360,7 +346,7 @@ extension MainWindowController {
 
     /// Call after the scene was replaced outside the sync.
     func hbondGeometryDidChange() {
-        lastHbondFingerprint = nil
+        live.hbondInputs = nil
         var next = scene
         if updateHbonds(in: &next) { scene = next }
     }

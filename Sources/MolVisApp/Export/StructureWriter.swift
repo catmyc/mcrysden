@@ -264,31 +264,45 @@ enum StructureWriter {
 
     // MARK: - WIEN2k .struct
 
-    /// WIEN2k `.struct` crystal structure. Emits the dialect `loadWIEN2kStruct`
-    /// reads back: title, primitive lattice line, RELA mode line, cell params
-    /// (Bohr for lengths, degrees for angles), then per-atom ATOM/MULT/element
-    /// records in fractional coordinates. Lengths are divided by the Bohr->Angstrom
-    /// factor so the reader's multiplication round-trips exactly.
+    /// WIEN2k `.struct` file in the fixed columns that WIEN2k reads, see
+    /// `loadWIEN2kStruct`. Every atom is a site of its own, without symmetry
+    /// operations: WIEN2k's `sgroup` and `symmetry` find them. The muffin-tin
+    /// radii are placeholders for `setrmt`.
     private static func writeWIEN2kStruct(_ atoms: [Atom], cell: Cell, title: String) -> String {
-        let b2a = 0.52917721067
+        let bohr = 0.52917721067
         let (a, b, c) = cellLengths(cell)
         let (alpha, beta, gamma) = cellAngles(cell)
+        // Hexagonal cells have a letter of their own.
+        let isHexagonal = abs(a - b) < 1e-4 * a && abs(alpha - 90) < 1e-3 && abs(beta - 90) < 1e-3
+            && abs(gamma - 120) < 1e-3
         var out = "\(sanitizeTitle(title))\n"
-        out += "P        LATTICE,NONEQUIV. ATOMS  \(atoms.count)\n"
-        out += "MODE OF CALC=RELA\n"
-        out += "\(fmt(a / b2a)) \(fmt(b / b2a)) \(fmt(c / b2a)) \(fmt(alpha)) \(fmt(beta)) \(fmt(gamma))\n"
-        let inv = cellInverse(cell)
-        for (i, atom) in atoms.enumerated() {
-            let f = inv * SIMD3(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
-            let fx = String(format: "%.8f", f.x)
-            let fy = String(format: "%.8f", f.y)
-            let fz = String(format: "%.8f", f.z)
-            out += "ATOM= \(i + 1): X=\(fx) Y=\(fy) Z=\(fz)\n"
-            out += "       MULT= 1  ISPLIT= 8\n"
-            let sym = atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
-            out += "\(sym)    NPT=  781  R0=0.0000500000 RMT= 0.00005     Z: \(atom.atomicNumber)\n"
+        out += (isHexagonal ? "H" : "P") + "   LATTICE,NONEQUIV.ATOMS:" + column(atoms.count, 3) + "\n"
+        out += "MODE OF CALC=RELA unit=bohr\n"
+        out += [a / bohr, b / bohr, c / bohr, alpha, beta, gamma].map { column($0, 10, 6) }.joined() + "\n"
+        let inverse = cellInverse(cell)
+        for (index, atom) in atoms.enumerated() {
+            let point = SIMD3(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
+            let f = inverse * point
+            let position = [f.x, f.y, f.z].map { column($0 - $0.rounded(.down), 10, 8) }
+            out += "ATOM" + column(-(index + 1), 4) + ": X=\(position[0]) Y=\(position[1]) Z=\(position[2])\n"
+            out += "          MULT= 1          ISPLIT= 8\n"
+            let name = atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
+            out += name.prefix(10).padding(toLength: 10, withPad: " ", startingAt: 0)
+            out += " NPT=  781  R0=0.00005000 RMT=   2.00000   Z:" + column(Double(atom.atomicNumber), 10, 5) + "\n"
+            out += "LOCAL ROT MATRIX:   \(column(1, 10, 7))\(column(0, 10, 7))\(column(0, 10, 7))\n"
+            out += "                    \(column(0, 10, 7))\(column(1, 10, 7))\(column(0, 10, 7))\n"
+            out += "                    \(column(0, 10, 7))\(column(0, 10, 7))\(column(1, 10, 7))\n"
         }
+        out += "   0      NUMBER OF SYMMETRY OPERATIONS\n"
         return out
+    }
+
+    private static func column(_ value: Int, _ width: Int) -> String {
+        String(format: "%*d", width, value)
+    }
+
+    private static func column(_ value: Double, _ width: Int, _ decimals: Int) -> String {
+        String(format: "%*.*f", width, decimals, value)
     }
 
     // MARK: - CRYSTAL input

@@ -97,7 +97,7 @@ extension MainWindowController {
             invalidateComparisonRequest(render: false)
             coordinationGeometryDidChange()
             // The frame came with its hydrogen bonds.
-            lastHbondFingerprint = Self.hbondFingerprint(for: next)
+            live.hbondInputs = HbondInputs(next)
             updatePowderXRD()
             refreshRegionIntegrals()
             refreshAtomTable()

@@ -42,8 +42,6 @@ typedef struct {
 typedef struct {
     int        natoms;
     MolEnvAtom *atoms;
-    int        nbonds;
-    MolEnvBond *bonds;
     float      cell[3][3];   // row-major; all zeros for molecules
     int        is_crystal;   // 1 if cell is set
     int        periodic_dim; // 0..3
@@ -53,24 +51,57 @@ typedef struct {
 } MolEnvScene;
 
 MolEnvScene* parse_xsf   (const char *path);
-MolEnvScene* parse_axsf  (const char *path, int frame_index);
-/// Read the ANIMSTEPS count from an AXSF file's header WITHOUT loading a frame.
-/// Returns the frame count, or 0 if the file is not a valid/animated AXSF.
-/// Used by the GUI to size the animation scrubber and by --frame validation.
-int         molenv_axsf_frame_count(const char *path);
 MolEnvScene* parse_xyz   (const char *path);
 MolEnvScene* parse_pdb   (const char *path);
 MolEnvScene* parse_pwi   (const char *path);
-/// Read a single ionic step (0-based `frame_index`) from a QE PWscf .pwo output.
-/// Each ATOMIC_POSITIONS block is one frame; the latest CELL_PARAMETERS/crystal
-/// axes block supplies its cell. Returns NULL on failure (see molenv_last_error).
-MolEnvScene* parse_pwo   (const char *path, int frame_index);
-/// Number of ionic steps (ATOMIC_POSITIONS blocks) in a .pwo file, or 0 if the
-/// file is not a valid/parseable PWscf output. Sizes the animation scrubber.
-int          molenv_pwo_frame_count(const char *path);
 MolEnvScene* parse_cif   (const char *path);
 MolEnvScene* parse_poscar(const char *path);
-MolEnvBond*  molenv_make_bonds(const MolEnvScene *scene, float factor, int *out_nbonds);
+
+/// Where one frame of an animated file starts, with all that the lines before it
+/// have set.
+typedef struct {
+    int64_t offset;          // of the first line of the frame
+    int64_t end;             // of its text; a QE step has its forces and energy there
+    double  cell[3][3];      // angstrom
+    double  alat;            // QE: lattice parameter in bohr, 0 if not given
+    int     have_cell;
+    int     periodic_dim;    // AXSF
+    int     natoms;          // QE: number of atoms
+    int     lines_before;    // for error messages
+    unsigned check;          // of the first line: tells that the file was rewritten
+} MolEnvFrame;
+
+typedef struct {
+    MolEnvFrame *frames;
+    int count, capacity;
+    int announced;           // AXSF: number of frames that the file claims to hold
+    int force_blocks;        // QE: number of "Forces acting on atoms" blocks
+    int has_bands;           // QE: band energies were printed
+} MolEnvFrames;
+
+/// List the frames of an animated file in one pass, so that each can be read on
+/// its own, however far into the file it is. They return the number of frames;
+/// `molenv_last_error` then says what kept further ones from being read, and is
+/// empty when all is well. Free the list with `molenv_frames_free`.
+int molenv_index_axsf(const char *path, MolEnvFrames *out);
+/// One frame for every ATOMIC_POSITIONS block of a QE PWscf output.
+int molenv_index_pwo(const char *path, MolEnvFrames *out);
+/// One frame for every line that contains `marker`.
+int molenv_index_marker(const char *path, const char *marker, MolEnvFrames *out);
+void molenv_frames_free(MolEnvFrames *frames);
+MolEnvScene* molenv_read_axsf_frame(const char *path, const MolEnvFrame *frame);
+MolEnvScene* molenv_read_pwo_frame(const char *path, const MolEnvFrame *frame);
+
+/// Largest structure whose bonds are worked out.
+#define MOLENV_BOND_ATOM_LIMIT 500000
+/// Bonds between atoms that are closer than `factor` times the sum of their
+/// covalent radii, in ascending (i, j) order. A crystal bonds along its first
+/// `periodic_dim` cell vectors: the pair as displayed wins when it is close
+/// enough, otherwise the closest image of atom j counts. Free the result with
+/// `molenv_free_bonds`. When the bonds cannot be worked out the result is NULL
+/// and `*out_problem` says why, as a clause in a static string.
+MolEnvBond*  molenv_make_bonds(const MolEnvScene *scene, float factor, int *out_nbonds,
+                               const char **out_problem);
 void         molenv_free_bonds(MolEnvBond *bonds);
 void         molenv_grid_free(MolEnvGrid *g);
 void         molenv_scene_free(MolEnvScene*);

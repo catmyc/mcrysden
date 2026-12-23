@@ -1,449 +1,152 @@
-import Foundation
-import simd
 import AppKit
+import simd
 
-/// Sort keys for the neighbor table.
-enum NeighborTableSortKey: CaseIterable {
-    case distance
-    case sourceIndex
-    case targetIndex
-    case imageX
-    case imageY
-    case imageZ
-
-    var label: String {
-        switch self {
-        case .distance: return "Distance"
-        case .sourceIndex: return "Source"
-        case .targetIndex: return "Target"
-        case .imageX: return "ix"
-        case .imageY: return "iy"
-        case .imageZ: return "iz"
-        }
-    }
-
-    /// The key string used in NSSortDescriptor and table column identifiers.
-    var descriptorKey: String {
-        switch self {
-        case .distance: return "dist"
-        case .sourceIndex: return "srcIdx"
-        case .targetIndex: return "tgtIdx"
-        case .imageX: return "ix"
-        case .imageY: return "iy"
-        case .imageZ: return "iz"
-        }
-    }
-
-    init?(descriptorKey: String) {
-        switch descriptorKey {
-        case "dist": self = .distance
-        case "srcIdx": self = .sourceIndex
-        case "tgtIdx": self = .targetIndex
-        case "ix": self = .imageX
-        case "iy": self = .imageY
-        case "iz": self = .imageZ
-        default: return nil
-        }
-    }
-}
-
-/// A flat index into the coordination analysis neighbor records.
-struct NeighborTableEntry {
-    let offset: Int
-    let sourceIndex: Int
-}
-
-/// A virtualized neighbor table: an NSSearchField above a scrolling NSTableView
-/// showing one row per directed neighbor record. Data-source backed — never
-/// builds one view per row.
-///
-/// The table holds a flat index array into the CoordinationAnalysis rather than
-/// duplicating records. A practical display cap keeps the index array bounded;
-/// the total and omitted counts are reported via `rawTotalCount` and
-/// `omittedCount`. A compact status field shows displayed/total and omitted.
-final class NeighborTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-
-    /// Maximum number of entries retained from the analysis.
-    static let displayCap = 100_000
-
-    let searchField: NSSearchField
-    let tableView: NSTableView
-    let statusField: NSTextField
-    private let scrollView: NSScrollView
-
-    private var atoms: [Atom] = []
-    private var entries: [NeighborTableEntry] = []
-    private var displayIndices: [Int] = []
-    /// Raw total number of directed neighbor records in the analysis.
-    private var rawTotalCount = 0
-
-    private var sortKey: NeighborTableSortKey = .distance
-    private var sortAscending = true
-    private var filterSourceIndex: Int?
-    private var filterTargetElement: String?
-    private var filterMinDistance: Float?
-    private var filterMaxDistance: Float?
-
-    private var resolvedAnalysis: CoordinationAnalysis?
-
-    internal private(set) var filterRebuildCount = 0
-
-    private var isProgrammaticSelection = false
-
-    // MARK: - Column identifiers
-
+/// Every neighbor of every atom, as found by the coordination analysis.
+final class NeighborTableView: DataTableView {
     static let colSourceIndex = NSUserInterfaceItemIdentifier("srcIdx")
     static let colSourceElement = NSUserInterfaceItemIdentifier("srcElem")
     static let colTargetIndex = NSUserInterfaceItemIdentifier("tgtIdx")
     static let colTargetElement = NSUserInterfaceItemIdentifier("tgtElem")
-    static let colImageX = NSUserInterfaceItemIdentifier("ix")
-    static let colImageY = NSUserInterfaceItemIdentifier("iy")
-    static let colImageZ = NSUserInterfaceItemIdentifier("iz")
+    static let colDistance = NSUserInterfaceItemIdentifier("dist")
     static let colDX = NSUserInterfaceItemIdentifier("dx")
     static let colDY = NSUserInterfaceItemIdentifier("dy")
     static let colDZ = NSUserInterfaceItemIdentifier("dz")
-    static let colDistance = NSUserInterfaceItemIdentifier("dist")
+    static let colImageX = NSUserInterfaceItemIdentifier("ix")
+    static let colImageY = NSUserInterfaceItemIdentifier("iy")
+    static let colImageZ = NSUserInterfaceItemIdentifier("iz")
+    private static let displacementColumns = [colDX, colDY, colDZ]
+    private static let imageColumns = [colImageX, colImageY, colImageZ]
 
-    // MARK: - Init
+    private var atoms: [Atom] = []
+    private var neighbors: [CoordinationNeighbor] = []
+    /// The atom that each neighbor belongs to.
+    private var sources: [Int] = []
+    private var filter = NeighborFilter("")
 
-    override init(frame frameRect: NSRect) {
-        searchField = NSSearchField()
-        scrollView = NSScrollView()
-        tableView = NSTableView()
-        statusField = NSTextField(labelWithString: "")
-        super.init(frame: frameRect)
-        setup()
+    var recordCount: Int { neighbors.count }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        // The closest pairs first, as those are the ones people look for.
+        tableView.sortDescriptors = [NSSortDescriptor(key: Self.colDistance.rawValue, ascending: true)]
     }
 
-    required init?(coder: NSCoder) {
-        searchField = NSSearchField()
-        scrollView = NSScrollView()
-        tableView = NSTableView()
-        statusField = NSTextField(labelWithString: "")
-        super.init(coder: coder)
-        setup()
-    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
 
-    private func setup() {
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        statusField.translatesAutoresizingMaskIntoConstraints = false
-        statusField.font = NSFont.systemFont(ofSize: 11)
-        statusField.textColor = NSColor.secondaryLabelColor
-        searchField.placeholderString = "src:N, elem:X, d>0.5, d<3.0"
-
-        searchField.target = self
-        searchField.action = #selector(searchChanged(_:))
-
-        addSubview(searchField)
-        addSubview(statusField)
-        addSubview(scrollView)
-
-        NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: topAnchor),
-            searchField.leadingAnchor.constraint(equalTo: leadingAnchor),
-            searchField.trailingAnchor.constraint(equalTo: trailingAnchor),
-            statusField.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 2),
-            statusField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            statusField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            scrollView.topAnchor.constraint(equalTo: statusField.bottomAnchor, constant: 2),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .bezelBorder
-
-        for (id, title, sortKey, width) in [
-            (Self.colSourceIndex, "Src#", NeighborTableSortKey.sourceIndex, CGFloat(44)),
-            (Self.colSourceElement, "Src", nil, CGFloat(48)),
-            (Self.colTargetIndex, "Tgt#", NeighborTableSortKey.targetIndex, CGFloat(44)),
-            (Self.colTargetElement, "Tgt", nil, CGFloat(48)),
-            (Self.colImageX, "ix", NeighborTableSortKey.imageX, CGFloat(36)),
-            (Self.colImageY, "iy", NeighborTableSortKey.imageY, CGFloat(36)),
-            (Self.colImageZ, "iz", NeighborTableSortKey.imageZ, CGFloat(36)),
-            (Self.colDX, "dx", nil, CGFloat(64)),
-            (Self.colDY, "dy", nil, CGFloat(64)),
-            (Self.colDZ, "dz", nil, CGFloat(64)),
-            (Self.colDistance, "d (Å)", NeighborTableSortKey.distance, CGFloat(72)),
-        ] {
-            let col = NSTableColumn(identifier: id)
-            col.title = title
-            col.width = width
-            col.minWidth = 36
-            if let sk = sortKey {
-                col.sortDescriptorPrototype = NSSortDescriptor(key: sk.descriptorKey, ascending: true)
-            }
-            tableView.addTableColumn(col)
-        }
-
-        tableView.usesAlternatingRowBackgroundColors = true
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.allowsMultipleSelection = true
-        tableView.dataSource = self
-        tableView.delegate = self
-
-        scrollView.documentView = tableView
-
-        // Start sorted by distance ascending.
-        tableView.sortDescriptors = [NSSortDescriptor(key: NeighborTableSortKey.distance.descriptorKey, ascending: true)]
-
-        updateStatus()
-    }
-
-    // MARK: - Public API
-
-    /// Raw total number of directed neighbor records in the analysis.
-    var recordCount: Int { rawTotalCount }
-
-    /// Number of records omitted by the display cap.
-    var omittedCount: Int { max(0, rawTotalCount - entries.count) }
-
-    /// Whether the display was truncated by the cap.
-    var isTruncated: Bool { rawTotalCount > entries.count }
-
-    /// Rebuild the table from a coordination analysis. Caps entries at
-    /// displayCap during construction to bound memory. Self-contained: sets
-    /// the analysis reference and rebuilds the filter/sort/status.
     func update(analysis: CoordinationAnalysis, atoms: [Atom]) {
         self.atoms = atoms
-        self.resolvedAnalysis = analysis
-        self.entries = Self.buildEntries(from: analysis, atoms: atoms, cap: Self.displayCap)
-        self.rawTotalCount = analysis.neighbors.count
-        rebuildFilterAndSort()
-    }
-
-    /// Update the filter from the search field text.
-    @objc func searchChanged(_ sender: NSSearchField) {
-        parseFilter(from: searchField.stringValue)
-        rebuildFilterAndSort()
-    }
-
-    // MARK: - Entry construction
-
-    /// Build flat entries from the analysis, resolving source indices from the
-    /// offsets array. Validates every index against the atom array bounds.
-    /// Stops after `cap` valid entries to bound memory.
-    static func buildEntries(from analysis: CoordinationAnalysis, atoms: [Atom], cap: Int = Int.max) -> [NeighborTableEntry] {
-        var result: [NeighborTableEntry] = []
-        result.reserveCapacity(min(analysis.neighbors.count, cap))
-
-        outer: for sourceIndex in analysis.offsets.dropLast().indices {
-            let start = analysis.offsets[sourceIndex]
-            let end = analysis.offsets[sourceIndex + 1]
-            for i in start..<end {
-                if result.count >= cap { break outer }
-                let neighbor = analysis.neighbors[i]
-                guard neighbor.atomIndex >= 0, neighbor.atomIndex < atoms.count,
-                      neighbor.distance.isFinite, neighbor.distance > 0,
-                      neighbor.displacement.isFinite else { continue }
-                result.append(NeighborTableEntry(offset: i, sourceIndex: sourceIndex))
-            }
+        neighbors = analysis.neighbors
+        // `offsets[i]..<offsets[i + 1]` are the neighbors of atom i.
+        sources = zip(analysis.offsets, analysis.offsets.dropFirst()).enumerated().flatMap { atom, range in
+            repeatElement(atom, count: max(0, range.1 - range.0))
         }
-        return result
+        updateRows()
     }
 
-    // MARK: - Filtering and sorting
-
-    private func parseFilter(from text: String) {
-        let terms = text.split(whereSeparator: { $0.isWhitespace }).map { String($0) }
-        filterSourceIndex = nil
-        filterTargetElement = nil
-        filterMinDistance = nil
-        filterMaxDistance = nil
-
-        for term in terms {
-            let lower = term.lowercased()
-            if lower.hasPrefix("src:") {
-                filterSourceIndex = Int(lower.dropFirst(4))
-            } else if lower.hasPrefix("elem:") {
-                filterTargetElement = String(lower.dropFirst(5))
-            } else if lower.hasPrefix("d>") {
-                filterMinDistance = Float(lower.dropFirst(2))
-            } else if lower.hasPrefix("d<") {
-                filterMaxDistance = Float(lower.dropFirst(2))
-            }
+    override var columns: [DataColumn] {
+        let displacement = zip(Self.displacementColumns, ["x", "y", "z"]).map { id, axis in
+            DataColumn(id: id, title: "Δ\(axis) (Å)", width: 68, help: "From the atom to its neighbor along \(axis)")
         }
-    }
-
-    private func rebuildFilterAndSort() {
-        filterRebuildCount += 1
-
-        var filtered: [Int] = []
-        filtered.reserveCapacity(entries.count)
-        for (index, entry) in entries.enumerated() {
-            if let src = filterSourceIndex, entry.sourceIndex != src { continue }
-            guard let neighbor = safeNeighbor(for: entry) else { continue }
-            if let elem = filterTargetElement {
-                guard neighbor.atomIndex >= 0, neighbor.atomIndex < atoms.count else { continue }
-                let symbol = ElementTable.symbol(atoms[neighbor.atomIndex].atomicNumber).lowercased()
-                guard symbol.contains(elem) else { continue }
-            }
-            if let minD = filterMinDistance, !(neighbor.distance > minD) { continue }
-            if let maxD = filterMaxDistance, !(neighbor.distance < maxD) { continue }
-            filtered.append(index)
+        let images = zip(Self.imageColumns, ["a", "b", "c"]).map { id, axis in
+            DataColumn(id: id, title: "Cell \(axis)", width: 44,
+                       help: "How many cells along \(axis) the neighbor lies away from the drawn atom")
         }
-
-        filtered.sort { lhs, rhs in
-            guard let a = safeNeighbor(for: entries[lhs]),
-                  let b = safeNeighbor(for: entries[rhs]) else { return false }
-            let aSrc = entries[lhs].sourceIndex
-            let bSrc = entries[rhs].sourceIndex
-            let aTgt = a.atomIndex
-            let bTgt = b.atomIndex
-            let aOff = a.imageOffset
-            let bOff = b.imageOffset
-            let aDist = a.distance
-            let bDist = b.distance
-
-            switch sortKey {
-            case .distance:
-                if aDist != bDist { return aDist < bDist }
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                if aOff.y != bOff.y { return aOff.y < bOff.y }
-                return aOff.z < bOff.z
-            case .sourceIndex:
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aDist != bDist { return aDist < bDist }
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                if aOff.y != bOff.y { return aOff.y < bOff.y }
-                return aOff.z < bOff.z
-            case .targetIndex:
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aDist != bDist { return aDist < bDist }
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                if aOff.y != bOff.y { return aOff.y < bOff.y }
-                return aOff.z < bOff.z
-            case .imageX:
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                if aDist != bDist { return aDist < bDist }
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aOff.y != bOff.y { return aOff.y < bOff.y }
-                return aOff.z < bOff.z
-            case .imageY:
-                if aOff.y != bOff.y { return aOff.y < bOff.y }
-                if aDist != bDist { return aDist < bDist }
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                return aOff.z < bOff.z
-            case .imageZ:
-                if aOff.z != bOff.z { return aOff.z < bOff.z }
-                if aDist != bDist { return aDist < bDist }
-                if aSrc != bSrc { return aSrc < bSrc }
-                if aTgt != bTgt { return aTgt < bTgt }
-                if aOff.x != bOff.x { return aOff.x < bOff.x }
-                return aOff.y < bOff.y
-            }
-        }
-
-        if !sortAscending {
-            filtered.reverse()
-        }
-
-        displayIndices = filtered
-
-        isProgrammaticSelection = true
-        tableView.reloadData()
-        tableView.selectRowIndexes(IndexSet(), byExtendingSelection: false)
-        isProgrammaticSelection = false
-
-        updateStatus()
+        return [
+            DataColumn(id: Self.colSourceIndex, title: "Atom", width: 56),
+            DataColumn(id: Self.colSourceElement, title: "Element", width: 60, isText: true),
+            DataColumn(id: Self.colTargetIndex, title: "Neighbor", width: 64),
+            DataColumn(id: Self.colTargetElement, title: "Element", width: 60, isText: true),
+            DataColumn(id: Self.colDistance, title: "Distance (Å)", width: 100),
+        ] + displacement + images
     }
 
-    /// Click a column header to sort by that column. Uses the descriptor's
-    /// ascending flag directly so the table and the model agree.
-    func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
-        guard let descriptor = tableView.sortDescriptors.first,
-              let key = NeighborTableSortKey(descriptorKey: descriptor.key ?? "") else { return }
-        sortKey = key
-        sortAscending = descriptor.ascending
-        rebuildFilterAndSort()
-    }
-
-    /// Safe neighbor access — returns nil if the analysis is missing rather
-    /// than force-unwrapping.
-    private func safeNeighbor(for entry: NeighborTableEntry) -> CoordinationNeighbor? {
-        guard let analysis = resolvedAnalysis,
-              entry.offset >= 0, entry.offset < analysis.neighbors.count else { return nil }
-        return analysis.neighbors[entry.offset]
-    }
-
-    /// Update the compact status field showing displayed/total and omitted.
-    private func updateStatus() {
-        let displayed = displayIndices.count
-        if rawTotalCount == 0 {
-            statusField.stringValue = "No neighbor records."
-        } else if omittedCount > 0 {
-            statusField.stringValue = "Showing \(displayed) of \(rawTotalCount) neighbors (\(omittedCount) omitted)"
-        } else {
-            statusField.stringValue = "Showing \(displayed) of \(rawTotalCount) neighbors"
-        }
-    }
-
-    /// Returns the formatted string for the given filtered row and column.
-    func value(atRow row: Int, columnIdentifier: NSUserInterfaceItemIdentifier) -> String? {
-        guard row >= 0, row < displayIndices.count else { return nil }
-        let entryIndex = displayIndices[row]
-        guard entryIndex >= 0, entryIndex < entries.count else { return nil }
-        let entry = entries[entryIndex]
-        guard let neighbor = safeNeighbor(for: entry) else { return nil }
-
-        switch columnIdentifier {
-        case Self.colSourceIndex:
-            return "\(entry.sourceIndex + 1)"
-        case Self.colSourceElement:
-            guard entry.sourceIndex >= 0, entry.sourceIndex < atoms.count else { return nil }
-            let atom = atoms[entry.sourceIndex]
-            return atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
-        case Self.colTargetIndex:
-            return "\(neighbor.atomIndex + 1)"
-        case Self.colTargetElement:
-            guard neighbor.atomIndex >= 0, neighbor.atomIndex < atoms.count else { return nil }
-            let atom = atoms[neighbor.atomIndex]
-            return atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
-        case Self.colImageX:
-            return "\(neighbor.imageOffset.x)"
-        case Self.colImageY:
-            return "\(neighbor.imageOffset.y)"
-        case Self.colImageZ:
-            return "\(neighbor.imageOffset.z)"
-        case Self.colDX:
-            return formatFloat(neighbor.displacement.x)
-        case Self.colDY:
-            return formatFloat(neighbor.displacement.y)
-        case Self.colDZ:
-            return formatFloat(neighbor.displacement.z)
-        case Self.colDistance:
-            return formatFloat(neighbor.distance)
+    override func text(of record: Int, in column: NSUserInterfaceItemIdentifier) -> String? {
+        switch column {
+        case Self.colSourceIndex: return String(sources[record] + 1)
+        case Self.colSourceElement: return atoms.element(at: sources[record])?.displayName
+        case Self.colTargetIndex: return String(neighbors[record].atomIndex + 1)
+        case Self.colTargetElement: return atoms.element(at: neighbors[record].atomIndex)?.displayName
+        case Self.colDistance: return DecimalFormat.fixed(4).string(neighbors[record].distance)
         default:
+            guard let value = sortValue(of: record, in: column) else { return nil }
+            return DecimalFormat.fixed(Self.imageColumns.contains(column) ? 0 : 3).string(value)
+        }
+    }
+
+    override func sortValue(of record: Int, in column: NSUserInterfaceItemIdentifier) -> Double? {
+        let neighbor = neighbors[record]
+        switch column {
+        case Self.colSourceIndex: return Double(sources[record])
+        case Self.colSourceElement: return atoms.element(at: sources[record]).map { Double($0.atomicNumber) }
+        case Self.colTargetIndex: return Double(neighbor.atomIndex)
+        case Self.colTargetElement: return atoms.element(at: neighbor.atomIndex).map { Double($0.atomicNumber) }
+        case Self.colDistance: return Double(neighbor.distance)
+        default:
+            if let axis = Self.displacementColumns.firstIndex(of: column) { return Double(neighbor.displacement[axis]) }
+            if let axis = Self.imageColumns.firstIndex(of: column) { return Double(neighbor.imageOffset[axis]) }
             return nil
         }
     }
 
-    // MARK: - NSTableViewDataSource
+    // MARK: Filter
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        displayIndices.count
+    override var searchHint: String { "Atom number, element of the neighbor, d<2.5" }
+
+    override var searchHelp: String {
+        """
+        Neighbors that match every term are shown. Terms are separated by spaces.
+        12: neighbors of atom 12
+        o: element or label of the neighbor contains the text
+        d<2.5: distance in Å
+        """
     }
 
-    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
-        guard let id = tableColumn?.identifier else { return nil }
-        return value(atRow: row, columnIdentifier: id)
+    override func matchingRecords() -> [Int] {
+        filter = NeighborFilter(searchField.stringValue)
+        return neighbors.indices.filter { record in
+            guard let target = atoms.element(at: neighbors[record].atomIndex) else { return false }
+            return filter.matches(source: sources[record], target: target, distance: neighbors[record].distance)
+        }
     }
 
-    // MARK: - Helpers
+    override var statusText: String {
+        if let term = filter.unreadableTerm { return "The filter does not understand \u{201C}\(term)\u{201D}." }
+        if neighbors.isEmpty { return "No neighbors within reach. Raise the reach in the Coordination section." }
+        return rows.count == neighbors.count ? "\(rows.count) neighbors." : "\(rows.count) of \(neighbors.count) neighbors."
+    }
+}
 
-    private func formatFloat(_ v: Float) -> String? {
-        guard v.isFinite else { return nil }
-        return String(format: "%.3f", v)
+/// The search text of the neighbor table. All of its terms must match, and one
+/// that cannot be read matches nothing.
+struct NeighborFilter {
+    private(set) var unreadableTerm: String?
+    /// Counted from 0, while the table and the search text count from 1.
+    private var sourceIndex: Int?
+    private var names: [String] = []
+    private var distanceTests: [(Float) -> Bool] = []
+
+    init(_ text: String) {
+        for term in text.lowercased().split(whereSeparator: { $0.isWhitespace }) where unreadableTerm == nil {
+            if !read(term) { unreadableTerm = String(term) }
+        }
+    }
+
+    /// Take in one term. False when it makes no sense.
+    private mutating func read(_ term: Substring) -> Bool {
+        if term.first == "d", let second = term.dropFirst().first, "<>=".contains(second) {
+            guard let test = TableFilter.comparison(term.dropFirst()) else { return false }
+            distanceTests.append(test)
+        } else if term.hasPrefix("src:") || term.allSatisfy({ $0.isNumber }) {
+            guard let number = Int(term.hasPrefix("src:") ? term.dropFirst(4) : term) else { return false }
+            sourceIndex = number - 1
+        } else {
+            names.append(String(term.hasPrefix("elem:") ? term.dropFirst(5) : term))
+        }
+        return true
+    }
+
+    func matches(source: Int, target: Atom, distance: Float) -> Bool {
+        guard unreadableTerm == nil, sourceIndex == nil || sourceIndex == source else { return false }
+        return distanceTests.allSatisfy { $0(distance) } && names.allSatisfy { target.symbolContains($0) }
     }
 }
