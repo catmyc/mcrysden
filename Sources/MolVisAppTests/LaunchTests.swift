@@ -22,6 +22,7 @@ final class LaunchTests: XCTestCase {
         func request(_ arguments: String...) -> LaunchRequest { LaunchRequest(arguments: arguments) }
 
         guard case .help = request("--nope", "--help") else { return XCTFail("help must win over a mistake") }
+        guard case .version = request("--version", "a.xyz") else { return XCTFail("not the version") }
         guard case .invalid = request("--nope") else { return XCTFail("a mistake must be reported") }
         guard case .headless(.export(let input, let output), let options) =
                 request("a.xyz", "--frame", "2", "--export", "b.png") else { return XCTFail("not an export") }

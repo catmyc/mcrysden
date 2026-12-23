@@ -4,13 +4,14 @@ import Foundation
 /// request for a window may turn the process into a visible app.
 enum LaunchRequest {
     case help
+    case version
     case invalid(Error)
     case headless(HeadlessAction, App.LaunchOptions)
     case window(App.LaunchOptions)
 
     init(arguments: [String]) {
-        if Self.asksForHelp(arguments) {
-            self = .help
+        if let question = Self.question(in: arguments) {
+            self = question
             return
         }
         do {
@@ -25,9 +26,11 @@ enum LaunchRequest {
         }
     }
 
-    /// Asking for help wins over every mistake elsewhere on the command line.
-    private static func asksForHelp(_ arguments: [String]) -> Bool {
-        arguments.prefix { $0 != "--" }.contains { $0 == "--help" || $0 == "-h" }
+    /// Asking for help or the version wins over every mistake elsewhere on the command line.
+    private static func question(in arguments: [String]) -> LaunchRequest? {
+        let options = arguments.prefix { $0 != "--" }
+        if options.contains("--help") || options.contains("-h") { return .help }
+        return options.contains("--version") ? .version : nil
     }
 
     var opensWindow: Bool {

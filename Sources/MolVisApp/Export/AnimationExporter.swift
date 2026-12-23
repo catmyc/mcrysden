@@ -89,7 +89,9 @@ enum AnimationExporter {
             // The first frame decides for all, or the picture would jump when the structure changes its size.
             let camera = fixedCamera ?? frame.defaultCamera()
             fixedCamera = camera
-            return try PngExporter.render(scene: frame, camera: camera, size: size, reusing: &renderer)
+            let picture = try PngExporter.render(scene: frame, camera: camera, size: size, reusing: &renderer)
+            let labels = SceneLabels.forPicture(of: frame, camera: camera, size: size)
+            return try PngExporter.composite(labels: labels, onto: picture)
         }
         switch format {
         case .gif: try exportGIF(frameCount: frameCount, fps: fps, to: url, image: image)

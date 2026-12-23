@@ -24,7 +24,8 @@ let package = Package(
             cSettings: [
                 .headerSearchPath("."),
                 .headerSearchPath("include"),
-                .unsafeFlags(["-fno-modules"]),
+                // The copied sources stay as they are, so their only kind of warning is switched off.
+                .unsafeFlags(["-fno-modules", "-Wno-shorten-64-to-32"]),
             ]
         ),
         .target(

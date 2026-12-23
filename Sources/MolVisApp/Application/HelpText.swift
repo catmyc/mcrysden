@@ -19,6 +19,7 @@ enum HelpText {
           mcrysden FILE --export-anim MOVIE        Write an animation
           mcrysden --script SCRIPT                 Run a script
           mcrysden --help                          Show this text (also -h)
+          mcrysden --version                       Show the version
 
         The export, conversion and script options open no window, and only one of them can be
         used at a time. They exit with 0 on success; otherwise they print the reason to
@@ -54,8 +55,8 @@ enum HelpText {
     private static let images = section("Images:", [
         ("--export PATH", """
             Write 800 x 800 pixels as .png, .pdf, .svg, .eps or .ps. In .pdf and
-            .svg, lines and text are vectors and the structure is a picture; .eps
-            and .ps contain a picture only.
+            .svg, lines and text are vectors over a picture of the atoms. Plots
+            are vectors in .pdf only, and .eps and .ps contain a picture.
             """),
         ("--msaa 1|2|4|8", "Samples per pixel for smooth edges; 1 is off. Default: as saved."),
         ("--preset NAME", "Rendering quality: \(orList(PublicationPreset.allCases.map(\.rawValue))).")

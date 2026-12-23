@@ -1,11 +1,14 @@
 #!/bin/zsh
+# Builds the release version and draws one picture without a window.
 set -e
-cd "${0:A:h}/.."    # repo root (zsh)
-# build the executable
-swift build -c release 2>&1 >/dev/null
-BIN=".build/release/mcrysden"
-if [ ! -x "$BIN" ]; then
-  echo "smoke: build failed"; exit 1
+cd "${0:A:h}/.."
+if ! log=$(swift build -c release 2>&1); then
+  print -r -- "$log"
+  echo "smoke: the release build failed"
+  exit 1
 fi
-"$BIN" Sources/MolVisAppTests/Fixtures/si110.xsf --export /tmp/mcrysden_smoke.png
-test -s /tmp/mcrysden_smoke.png && echo "OK: smoke.png produced ($(wc -c < /tmp/mcrysden_smoke.png) bytes)"
+picture=/tmp/mcrysden_smoke.png
+rm -f "$picture"
+.build/release/mcrysden Sources/MolVisAppTests/Fixtures/si110.xsf --export "$picture"
+test -s "$picture"
+echo "OK: smoke.png produced ($(wc -c < "$picture") bytes)"

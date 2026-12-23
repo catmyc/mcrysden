@@ -223,5 +223,5 @@ extension App {
     }
 
     /// Shown by `--help` and in the About panel.
-    static let appVersion = "1.2.18"
+    static let appVersion = "1.2.19"
 }

@@ -28,6 +28,9 @@ final class App: NSObject, NSApplicationDelegate {
         case .help:
             print(HelpText.text)
             exit(EXIT_SUCCESS)
+        case .version:
+            print("mcrysden \(App.appVersion)")
+            exit(EXIT_SUCCESS)
         case .invalid(let error):
             Console.error("\(error)")
             exit(EXIT_FAILURE)
