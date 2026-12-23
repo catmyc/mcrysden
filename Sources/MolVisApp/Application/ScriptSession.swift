@@ -13,11 +13,28 @@ final class ScriptSession {
 
     init(folder: URL) { self.folder = folder }
 
+    @MainActor
     func run(_ url: URL) throws {
         let script = try readCappedText(url, cap: Self.maxScriptSize)
+        if XcrysdenScript.isOne(url, script) { return try runXcrysdenScript(script, path: url.path) }
         let context = ScriptContext(workingDirectory: folder, onOutput: { print($0) },
                                     commands: commands.mapValues(Self.explainingFailures))
         _ = try ScriptRunner.run(script: script, context: context)
+    }
+
+    /// Runs commands of XCrySDen. They are checked first, so a script never stops half way
+    /// because of a command that is not supported.
+    @MainActor
+    private func runXcrysdenScript(_ text: String, path: String) throws {
+        let script = try XcrysdenScript(text, path: path, folder: folder)
+        if let message = script.skippedMessage { Console.error("warning: \(message)") }
+        _ = try script.run(on: nil) { document, output in
+            if let source = document.sourceURL {
+                try App.validateExportDestination(output, input: source, state: nil)
+            }
+            try App.exportScene(document.scene, camera: document.scene.camera, to: output, size: script.pictureSize)
+            print("saved \(output.path)")
+        }
     }
 
     private typealias Command = ([String]) throws -> String

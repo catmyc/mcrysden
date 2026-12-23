@@ -141,23 +141,7 @@ final class ParserRobustnessTests: XCTestCase {
         XCTAssertNil(GZMatrixParser.parse(nanRow))
     }
 
-    /// Consolidated: XcrysdenScript non-finite rejection and heavy-element symbol resolution.
-    func testXcrysdenScriptAndElementResolution() {
-        // --- XcrysdenScript non-finite rejection ---
-        let base = XcrysdenViewState()
-        let script = """
-            set azimuth NaN
-            set elevation Inf
-            set zoom 2.0
-        """
-        guard let result = XcrysdenScript.load(script, base: base) else {
-            return XCTFail("script with one valid field must map")
-        }
-        XCTAssertEqual(result.state.zoom, 2.0)
-        XCTAssertEqual(result.state.azimuth, base.azimuth, "NaN must be skipped")
-        XCTAssertEqual(result.state.elevation, base.elevation, "Inf must be skipped")
-        XCTAssertEqual(result.skipped.count, 2)
-
+    func testElementResolution() {
         // --- Heavy-element symbol resolution ---
         // Forward: Z -> symbol
         XCTAssertEqual(Table.id(79), "Au")

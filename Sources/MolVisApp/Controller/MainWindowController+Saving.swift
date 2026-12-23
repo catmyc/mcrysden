@@ -38,6 +38,23 @@ extension MainWindowController {
         confirm("Saved \(url.lastPathComponent).")
     }
 
+    /// Saves the view as commands for XCrySDen.
+    @objc func saveXcrysdenScript(_ sender: Any?) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = documentName
+        panel.allowedContentTypes = [UTType(filenameExtension: "tcl") ?? .plainText]
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .OK, let url = panel.url else { return }
+            do {
+                let text = XcrysdenScript.text(for: scene, camera: camera, file: sourceURL, format: forcedFormat)
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                confirm("Saved \(url.lastPathComponent).")
+            } catch {
+                presentError(error, title: "\(url.lastPathComponent) could not be saved")
+            }
+        }
+    }
+
     /// Writes the view to a state file, which names the structure file.
     internal func saveState(to url: URL) throws {
         try StateStore.save(sceneToSave, view: savedView, sourceURL: sourceURL, to: url)

@@ -53,7 +53,7 @@ enum HelpContent {
         Section(title: "Files of this app", rows: [
             Row(input: "." + SavedFormat.state.rawValue, effect: "State: the view and its settings, with a reference to the structure file"),
             Row(input: "." + SavedFormat.project.rawValue, effect: "Project: the structure together with its settings"),
-            Row(input: ".tcl", effect: "XCrySDen script: view settings for the open structure")
+            Row(input: ".tcl", effect: "XCrySDen script: opens its structure, or changes the view of the open one")
         ])
     ]
 }

@@ -20,9 +20,30 @@ extension MainWindowController {
     }
 
     func open(_ url: URL, as format: ParseFormat? = nil) {
-        // A view script changes how the open structure is shown. It is not a document itself.
-        if url.pathExtension.lowercased() == "tcl" { return loadXcrydenScript(url) }
+        if url.pathExtension.lowercased() == "tcl" { return openXcrysdenScript(url) }
         load(url) { try App.readDocument(url, as: format) }
+    }
+
+    /// A script of XCrySDen opens its own structure, or changes how the open one is shown.
+    private func openXcrysdenScript(_ url: URL) {
+        func refuseExport(_ document: LoadedDocument, to picture: URL) throws {
+            throw App.CLIError.invalid("The script saves the picture \(picture.lastPathComponent). "
+                + "Run it in the Terminal with: mcrysden --script \(url.lastPathComponent)")
+        }
+        do {
+            let script = try XcrysdenScript(contentsOf: url)
+            if script.opensFile { return load(url) { try script.run(on: nil, export: refuseExport) } }
+            var shown = LoadedDocument(scene: scene)
+            shown.scene.camera = camera
+            let result = try script.run(on: hasDocument ? shown : nil, export: refuseExport).scene
+            installScene(result, frameIndex: state.frameIndex, frameCount: state.frameCount)
+            camera = result.camera
+            scene.camera = camera
+            state.orthographic = !camera.perspective
+            setNeedsRender()
+        } catch {
+            presentError(error, title: "\(url.lastPathComponent) could not be opened")
+        }
     }
 
     /// Shows the file again as it is on disk.
