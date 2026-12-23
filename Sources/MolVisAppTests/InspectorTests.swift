@@ -21,6 +21,7 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(DecimalFormat.decimals(2).string(Float(0.35)), "0.35")
         XCTAssertEqual(DecimalFormat.decimals(2).string(Float(5.4309)), "5.4309", "a finer value stays visible")
         XCTAssertEqual(DecimalFormat.fixed(2).string(-0.001), "0.00")
+        XCTAssertEqual(DecimalFormat.decimals(5).string(0.00001), "0.00001", "readable without an exponent")
         XCTAssertEqual(DecimalFormat.significant(4).string(0.00012345), "0.0001234")
         XCTAssertEqual(DecimalFormat.fixed(2).string(Double.nan), "\u{2014}")
     }
@@ -52,6 +53,28 @@ final class InspectorTests: XCTestCase {
             field.type("100", then: .leaveField)
             XCTAssertEqual(model.writes, writes, "retyping the same number is not a change (\(identifier))")
         }
+    }
+
+    // MARK: Summary
+
+    @MainActor
+    func testFormulasAreWrittenInTheUsualOrder() throws {
+        // Reads the elements from the text and expects the same text back.
+        func formula(_ text: String, isMolecule: Bool) -> String {
+            var counts: [Int: Int] = [:]
+            for match in text.matches(of: #/([A-Z][a-z]?)([0-9]*)/#) {
+                counts[ElementTable.atomicNumber(String(match.1)), default: 0] += Int(match.2) ?? 1
+            }
+            return StructureSummary.formula(counts: counts, isMolecule: isMolecule)
+        }
+        for text in ["ZnS", "NaCl", "SiO2", "MgO", "CaCO3", "LiFePO4", "MoTe2", "SiC"] {
+            XCTAssertEqual(formula(text, isMolecule: false), text)
+        }
+        for text in ["H2O", "NH3", "SF6", "C2H6O", "CHCl3", "C2H5NO2"] {
+            XCTAssertEqual(formula(text, isMolecule: true), text)
+        }
+        let crystal = try state(of: "Assets/ZnS.xsf")
+        XCTAssertEqual(DocumentSubtitle.text(for: crystal.structureSummary), "ZnS · 2 atoms · F-43m (216)")
     }
 
     // MARK: Sections
