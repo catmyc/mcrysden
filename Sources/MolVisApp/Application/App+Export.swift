@@ -121,6 +121,20 @@ extension App {
                 $0.isExportTransparent = isTransparent
             }, to: url, size: size)
         }
+        if scene.showColorPlane, let grid = scene.grid2D {
+            return try exportGraph(ColorPlaneView(frame: NSRect(origin: .zero, size: size)), configure: {
+                $0.grid = grid.values
+                $0.physicalSpan = Array(grid.vec.prefix(2))
+                $0.zLabel = grid.ident
+                if grid.maxValue > grid.minValue {
+                    $0.contourLevels = (1..<6).map {
+                        grid.minValue + (grid.maxValue - grid.minValue) * Float($0) / 6
+                    }
+                }
+                $0.exportBackground = graphBackground
+                $0.isExportTransparent = isTransparent
+            }, to: url, size: size)
+        }
         switch url.pathExtension.lowercased() {
         case "pdf", "svg":
             return try TrueVectorExporter.export(scene: scene, camera: camera, to: url, size: size, options: effectiveOptions,
