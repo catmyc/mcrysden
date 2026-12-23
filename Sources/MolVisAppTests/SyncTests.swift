@@ -177,4 +177,82 @@ final class SyncTests: XCTestCase {
         let sceneOnly: Set<String> = ["isCrystal", "crystalSymmetry", "currentOrbital"]
         XCTAssertEqual(shared.subtracting(tested).subtracting(sceneOnly), [])
     }
+
+    /// A refused supercell used to leave the numbers in the sidebar without a word.
+    func testRefusedSupercellIsExplained() {
+        var scene = Scene()
+        scene.cell = Cell(a: SIMD3(3, 0, 0), b: SIMD3(0, 3, 0), c: SIMD3(0, 0, 3))
+        scene.isCrystal = true
+        scene.periodicDim = 3
+        scene.atoms = [Atom(coord: .zero, atomicNumber: 14, label: "Si")]
+        scene.baseAtoms = scene.atoms
+        let controller = MainWindowController(scene: scene, showWindow: false)
+        controller.state.n1 = 600_000
+        XCTAssertEqual(controller.scene.atoms.count, 1)
+        XCTAssertEqual(controller.state.n1, 1, "the sidebar shows the supercell that is in place")
+        XCTAssertEqual(controller.shell.model.notices.map(\.text),
+                       ["600000 × 1 × 1 cells would hold more than 500,000 atoms, the most that can be shown."])
+    }
+
+    /// Drawing waits for the display. If each change drew, one action could block the window for
+    /// several refreshes.
+    func testABurstOfChangesIsDrawnOnce() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [],
+                              backing: .buffered, defer: true)
+        let scheduler = RedrawScheduler()
+        defer { scheduler.cancel() }
+        var pictures = 0
+        XCTAssertTrue(scheduler.isIdle)
+        for _ in 0..<5 { scheduler.request(in: window) { pictures += 1 } }
+        XCTAssertEqual(pictures, 0, "nothing is drawn before the display is ready")
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1)
+        XCTAssertFalse(scheduler.isIdle, "the next change may come at once")
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1, "nothing changed")
+        XCTAssertTrue(scheduler.isIdle)
+
+        scheduler.request(in: window) { pictures += 1 }
+        XCTAssertFalse(scheduler.isIdle)
+        scheduler.cancel()
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1, "a closed window draws nothing")
+    }
+
+    /// The window must not wait for the bonds of a large structure while the slider moves.
+    func testBondsOfALargeStructureFollowTheSlider() {
+        // A cube of atoms 2.4 Å apart. Silicon bonds up to 2.22 Å times the bond factor.
+        let side = 18
+        var scene = Scene()
+        for index in 0..<side * side * side {
+            let place = SIMD3<Float>(Float(index % side), Float(index / side % side), Float(index / side / side))
+            scene.atoms.append(Atom(coord: place * 2.4, atomicNumber: 14, label: "Si"))
+        }
+        scene.baseAtoms = scene.atoms
+        XCTAssertGreaterThan(scene.atoms.count, MainWindowController.atomsForImmediateBonds)
+        let controller = MainWindowController(scene: scene, showWindow: false)
+        controller.toggleSelection(7)
+        controller.camera.distance = 123
+        for factor in [Float(1.0), 1.1, 1.2] { controller.state.bondFactor = factor }
+        XCTAssertEqual(controller.scene.bondFactor, Scene.defaultBondFactor, "the search is still running")
+
+        func waitForBonds() {
+            let end = Date(timeIntervalSinceNow: 20)
+            while controller.live.bonds.isRunning, Date() < end {
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.005))
+            }
+        }
+        waitForBonds()
+        XCTAssertEqual(controller.scene.bondFactor, 1.2, "the last position of the slider counts")
+        XCTAssertEqual(controller.scene.bonds.count, 3 * side * side * (side - 1))
+        XCTAssertEqual(controller.scene.baseBonds, controller.scene.bonds)
+        XCTAssertEqual(controller.scene.selectedAtoms, [7])
+        XCTAssertEqual(controller.camera.distance, 123)
+
+        controller.state.bondFactor = 9
+        XCTAssertEqual(controller.state.bondFactor, 1.5, "the largest factor that is accepted")
+        waitForBonds()
+        XCTAssertEqual(controller.scene.bondFactor, 1.5)
+        XCTAssertFalse(controller.live.bonds.isRunning)
+    }
 }

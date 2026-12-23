@@ -50,7 +50,6 @@ extension MainWindowController {
             invalidateComparisonRequest(render: false)
         }
         if change.displayedAtoms || change.vacuum { refreshAtomTable() }
-        syncHbondPairs()
 
         guard finishKPathEditorTransition(editor, previousMode: previous.displayMode,
                                           projectionChanged: projectionChanged) else { return }
@@ -64,10 +63,12 @@ extension MainWindowController {
         syncAlignment()
         syncTrails()
         if state.electronicStructureEnabled {
-            updateElectronicStructureGraphs()
+            applyGraphSettings()
             rebuildBandSurface()
         }
+        findBondsInBackground()
         updatePowderXRD()
+        refreshRegionIntegrals()
         setNeedsRender()
     }
 
@@ -87,13 +88,12 @@ extension MainWindowController {
         // The orbital comes first: it can move the iso level that is pushed after it.
         var changed = selectOrbital(in: &next)
         if SceneMirror.pushAll(from: state, into: &next) { changed = true }
-        if state.bondFactor != next.bondFactor {
-            next = next.withBondFactor(state.bondFactor)
-            changed = true
-        }
+        if applyBondFactor(to: &next) { changed = true }
         var geometry = GeometryChange()
         geometry.displayedAtoms = applySupercellAndSlab(to: &next)
         geometry.vacuum = applyVacuum(to: &next)
+        // Last, because it needs the final atoms.
+        if updateHbonds(in: &next) { changed = true }
         guard changed || geometry.displayedAtoms || geometry.vacuum else { return geometry }
 
         let reciprocalView = geometry.displayedAtoms ? reciprocalPresentationSignature(for: scene) : nil
@@ -134,7 +134,8 @@ extension MainWindowController {
             let before = next.superCell
             next = next.widenSuperCell(requested)
             changed = next.superCell != before
-            // A supercell with too many atoms is refused. Show the one that is still in place.
+            // Some supercells are refused. Say why, and show the one that is still in place.
+            if next.superCell != requested { explainRefusal(of: requested, in: next) }
             state.show(next.superCell.n1, in: \.n1)
             state.show(next.superCell.n2, in: \.n2)
             state.show(next.superCell.n3, in: \.n3)
@@ -146,6 +147,19 @@ extension MainWindowController {
             if next.slab != before { changed = true }
         }
         return changed
+    }
+
+    private func explainRefusal(of requested: SuperCell, in scene: Scene) {
+        let reason: String
+        if scene.periodicDim == 1, max(requested.n2, requested.n3) > 1 {
+            reason = "This structure repeats along a only."
+        } else if scene.periodicDim == 2, requested.n3 > 1 {
+            reason = "This structure repeats along a and b only."
+        } else {
+            let cells = "\(requested.n1) × \(requested.n2) × \(requested.n3) cells"
+            reason = "\(cells) would hold more than 500,000 atoms, the most that can be shown."
+        }
+        shell.model.show(.refusal(reason))
     }
 
     /// The slab described by the sidebar, or nil when the slab is off.
@@ -192,7 +206,36 @@ extension MainWindowController {
         lastRouteGeneration = state.routeGeneration
         selectedRouteNodeIndex = nil
         renderer?.selectedKPathNode = nil
-        renderer2D?.selectedKPathNode = nil
+    }
+
+    // MARK: - Showing the scene in the sidebar
+
+    /// Runs `body` without pushing the sidebar into the scene for each value that `body` shows there.
+    func holdingSync(_ body: () -> Void) {
+        let wasSyncing = isSyncingState
+        let wasReloading = isReloadingFrame
+        isSyncingState = true
+        isReloadingFrame = true
+        body()
+        isSyncingState = wasSyncing
+        isReloadingFrame = wasReloading
+    }
+
+    /// Shows the summary, the symmetry and the k-path of a scene that replaces the shown one or was
+    /// just edited.
+    func showSymmetryInSidebar(_ next: Scene) {
+        if state.crystalSymmetry != nil || next.crystalSymmetry != nil {
+            state.crystalSymmetry = next.crystalSymmetry
+        }
+        state.show(StructureSummary(next, symmetry: next.crystalSymmetry), in: \.structureSummary)
+        let routeChanged = state.kPathPoints != next.kPathPoints || state.kPathBreaks != next.kPathBreaks
+            || state.kPathProvenance != next.kPathProvenance || state.kPathSignature != next.kPathSignature
+        if routeChanged {
+            state.replaceKPath(points: next.kPathPoints, breaks: next.kPathBreaks,
+                               provenance: next.kPathProvenance, signature: next.kPathSignature)
+            clearRouteSelectionAfterReplacement()
+        }
+        if routeChanged || scene.cell != next.cell { state.refreshKPathMetrics(for: next.cell) }
     }
 
     // MARK: - Projection and k-path editor
@@ -292,78 +335,77 @@ extension MainWindowController {
         return true
     }
 
-    // MARK: - H-bond lifecycle
+    // MARK: - Bonds
 
-    /// Identity of the inputs an `HbondAnalysis.detect` result depends on: the
-    /// detection criteria plus the displayed atom set. Positions are folded into
-    /// an FNV-1a hash rather than compared element-wise so the check stays O(n)
-    /// with no per-sync allocation of a second atom array.
-    struct HbondFingerprint: Equatable {
-        var settings: HbondSettings
-        var atomCount: Int
-        var atomHash: UInt64
-        var cellHash: UInt64
+    /// Up to this many atoms, the search for bonds takes a few milliseconds.
+    static let atomsForImmediateBonds = 5_000
+
+    /// Finds the bonds of a small structure for the factor in the sidebar. A large structure keeps
+    /// its bonds until `findBondsInBackground` has new ones.
+    private func applyBondFactor(to next: inout Scene) -> Bool {
+        // Show the value that the scene uses. A search for one out of range would never end.
+        let range = Scene.bondFactorRange
+        let factor = state.bondFactor.isFinite
+            ? min(max(state.bondFactor, range.lowerBound), range.upperBound) : next.bondFactor
+        state.show(factor, in: \.bondFactor)
+        guard factor != next.bondFactor,
+              max(next.atoms.count, next.baseAtoms.count) <= Self.atomsForImmediateBonds else { return false }
+        next = next.withBondFactor(factor)
+        return true
     }
 
-    /// Fold the displayed geometry into a cheap 64-bit digest. Distinct atom
-    /// sets can theoretically collide, but only a collision *plus* an identical
-    /// count and criteria would skip a recomputation, and every wholesale scene
-    /// replacement clears the fingerprint outright.
-    static func hbondFingerprint(for scene: Scene) -> HbondFingerprint {
-        var atomHash: UInt64 = 0xcbf29ce484222325
-        func mix(_ bits: UInt32) {
-            atomHash = (atomHash ^ UInt64(bits)) &* 0x100000001b3
-        }
-        for atom in scene.atoms {
-            mix(atom.coord.x.bitPattern)
-            mix(atom.coord.y.bitPattern)
-            mix(atom.coord.z.bitPattern)
-            mix(UInt32(truncatingIfNeeded: atom.atomicNumber))
-        }
-        var cellHash: UInt64 = 0xcbf29ce484222325
-        if let cell = scene.cell {
-            for v in [cell.a, cell.b, cell.c] {
-                for c in [v.x, v.y, v.z] {
-                    cellHash = (cellHash ^ UInt64(c.bitPattern)) &* 0x100000001b3
-                }
-            }
-        }
-        cellHash = (cellHash ^ UInt64(truncatingIfNeeded: scene.periodicDim)) &* 0x100000001b3
-        return HbondFingerprint(settings: scene.hbondSettings,
-                                atomCount: scene.atoms.count,
-                                atomHash: atomHash,
-                                cellHash: cellHash)
+    /// Finds the bonds of a large structure. Only one search runs at a time, and it is not stopped
+    /// when the slider moves on: the bonds then follow the slider as fast as they can be found, and
+    /// end up at its last position.
+    private func findBondsInBackground() {
+        guard state.bondFactor != scene.bondFactor, !live.bonds.isRunning else { return }
+        let searched = scene
+        let factor = state.bondFactor
+        live.bonds.start(work: { _ in searched.withBondFactor(factor) }, deliver: { [weak self] found in
+            self?.installBonds(of: found)
+        })
     }
 
-    /// Keep `scene.hbondPairs` consistent with `scene.hbondSettings` and the
-    /// displayed atoms. Disabled ⇒ the list is emptied (so the renderer draws
-    /// nothing and no stale pairs persist into a saved state). Enabled ⇒ the
-    /// list is recomputed only when the criteria or the atom set actually
-    /// changed. `HbondAnalysis.detect` is non-trapping and enforces its own atom
-    /// cap, returning [] rather than failing, so no additional guard is needed.
-    ///
-    /// Call sites: the end of the `syncFromState` mirror (after supercell, slab,
-    /// and vacuum have produced the final atom set) and every path that installs
-    /// a replacement scene (file open, frame reload, in-scene transforms), which
-    /// clear the fingerprint via `hbondGeometryDidChange()` first.
-    func syncHbondPairs() {
-        guard scene.hbondSettings.enabled else {
-            lastHbondFingerprint = nil
-            if !scene.hbondPairs.isEmpty { scene.hbondPairs = [] }
-            return
+    private func installBonds(of found: Scene) {
+        let hasSameAtoms = scene.atoms == found.atoms && scene.baseAtoms == found.baseAtoms
+            && scene.cell == found.cell && scene.superCell == found.superCell
+        // Without a difference nobody waits for these bonds: another structure was opened.
+        if hasSameAtoms, state.bondFactor != scene.bondFactor {
+            var next = scene
+            next.bondFactor = found.bondFactor
+            next.baseBonds = found.baseBonds
+            next.setBonds(BondSearch(bonds: found.bonds, problem: found.bondProblem))
+            scene = next
         }
-        let fingerprint = MainWindowController.hbondFingerprint(for: scene)
-        guard fingerprint != lastHbondFingerprint else { return }
-        lastHbondFingerprint = fingerprint
-        scene.hbondPairs = HbondAnalysis.detect(scene: scene)
+        // Draws them, and searches again if the slider or the atoms have changed since.
+        syncFromState()
     }
 
-    /// Invalidate the cached H-bond fingerprint after a wholesale scene
-    /// replacement, then recompute for the newly installed atoms. Mirrors
-    /// `coordinationGeometryDidChange()`'s role for the coordination lifecycle.
+    // MARK: - Hydrogen bonds
+
+    /// Brings the hydrogen bonds of `next` in line with its atoms and with the criteria from the
+    /// sidebar. Returns whether they changed. The search takes a few milliseconds for the largest
+    /// structure that it accepts.
+    private func updateHbonds(in next: inout Scene) -> Bool {
+        var pairs: [HbondPair] = []
+        if next.hbondSettings.enabled {
+            let inputs = HbondInputs(next)
+            guard inputs != live.hbondInputs else { return false }
+            live.hbondInputs = inputs
+            pairs = HbondAnalysis.detect(scene: next)
+        } else {
+            live.hbondInputs = nil
+        }
+        guard pairs != next.hbondPairs else { return false }
+        next.hbondPairs = pairs
+        return true
+    }
+
+    /// Call after the scene was replaced outside the sync.
     func hbondGeometryDidChange() {
-        lastHbondFingerprint = nil
-        syncHbondPairs()
+        live.hbondInputs = nil
+        var next = scene
+        if updateHbonds(in: &next) { scene = next }
     }
 
     func colorFromHex(_ hex: String) -> (r: Double, g: Double, b: Double)? {

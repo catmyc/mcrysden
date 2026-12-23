@@ -170,14 +170,9 @@ extension MainWindowController {
 
     /// Stops every computation that would report to this window.
     func cancelBackgroundWork() {
-        live.cancelAll()                // playback, animation data and the symmetry search
-        cancelCoordinationRequest()     // includes the distribution analysis
-        cancelPolyhedronRequest()
-        cancelComparisonRequestOnly()
-        cancelXRDRequest()
+        live.cancelAll()    // everything except the coordination analysis
+        cancelCoordinationRequest()
         coordinationGeneration += 1
-        distributionGeneration += 1
-        xrdGeneration += 1
     }
 
     /// Select exactly one viewport layer. Keeping the graph views as siblings of

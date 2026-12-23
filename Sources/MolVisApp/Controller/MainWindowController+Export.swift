@@ -94,15 +94,8 @@ extension MainWindowController {
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
-    /// Build the renderer options for the layer currently visible in the viewport.
     /// Coordination data is only exportable while a complete, current analysis is
     /// installed for the displayed atom ordering.
-    internal var currentRenderExportOptions: RenderExportOptions {
-        let metalCanvasVisible = !canvas.isHidden
-        let labels = metalCanvasVisible ? labelOverlay.labels.filter(\.isExportable) : []
-        return makeRenderExportOptions(labels: labels, metalCanvasVisible: metalCanvasVisible)
-    }
-
     func makeRenderExportOptions(labels: [LabelOverlayView.Label],
                                          metalCanvasVisible: Bool) -> RenderExportOptions {
         let exportCoordinationNumbers = metalCanvasVisible

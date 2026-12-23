@@ -555,53 +555,6 @@ int32_t molenv_spglib_setting_operations(int32_t hall_number, int32_t rotations[
     return (int32_t)count;
 }
 
-/* Core operation lookup with optional symbol-selected Hall setting.
-   When `symbol` is non-NULL, the Hall setting must match the symbol
-   (via molenv_spglib_select_hall_number); otherwise the plain
-   convention-based Hall selection is used. */
-MolEnvSpglibStatus molenv_spglib_operations_with_symbol(int32_t spacegroup_number,
-                                                       const char *symbol,
-                                                       int32_t rotations[],
-                                                       double translations[],
-                                                       int32_t max_operations,
-                                                       int32_t *out_operations) {
-    int hall_number;
-    MolEnvSpglibStatus status = check_operation_buffers(spacegroup_number, rotations, translations,
-                                                        max_operations, out_operations);
-    if (status != MOLENV_SPGLIB_OK) return status;
-    hall_number = (int)molenv_spglib_select_hall_number(spacegroup_number, symbol);
-    /* Error message already set by molenv_spglib_select_hall_number. */
-    if (hall_number == 0) return MOLENV_SPGLIB_SEARCH_FAILED;
-    return copy_operations(hall_number, rotations, translations, max_operations, out_operations);
-}
-
-MolEnvSpglibStatus molenv_spglib_operations_in_setting(int32_t spacegroup_number,
-                                                       const char *setting,
-                                                       int32_t rotations[],
-                                                       double translations[],
-                                                       int32_t max_operations,
-                                                       int32_t *out_operations) {
-    int first = 0;
-    int named = 0;
-    int hall;
-    MolEnvSpglibStatus status = check_operation_buffers(spacegroup_number, rotations, translations,
-                                                        max_operations, out_operations);
-    if (status != MOLENV_SPGLIB_OK) return status;
-    if (setting == NULL) setting = "";
-    for (hall = 1; hall <= MOLENV_SPGLIB_LAST_HALL_NUMBER && named == 0; hall++) {
-        SpglibSpacegroupType type = spg_get_spacegroup_type(hall);
-        if (type.number != spacegroup_number) continue;
-        if (first == 0) first = hall;
-        if (strncmp(type.choice, setting, strlen(setting)) == 0) named = hall;
-    }
-    if (first == 0) {
-        set_error("space group is absent from the spglib database");
-        return MOLENV_SPGLIB_SEARCH_FAILED;
-    }
-    return copy_operations(named != 0 ? named : first, rotations, translations, max_operations,
-                           out_operations);
-}
-
 MolEnvSpglibStatus molenv_spglib_niggli_reduce(double lattice_rows[9],
                                                double symprec) {
     double lattice[3][3];

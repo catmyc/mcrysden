@@ -148,7 +148,6 @@ extension MainWindowController {
         state.notifyViewReset()
         selectedRouteNodeIndex = nil
         renderer?.selectedKPathNode = nil
-        renderer2D?.selectedKPathNode = nil
     }
 
     /// Reset the view: reframe the camera on the structure (center on the

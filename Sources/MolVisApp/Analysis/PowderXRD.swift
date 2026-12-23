@@ -225,155 +225,100 @@ enum PowderXRD {
         return f
     }
 
-    // MARK: - Crystal-system / Laue-class multiplicity fallback
+    // MARK: - Analysis
 
-    /// Crystal system inferred from the cell metric (a,b,c lengths and angles).
-    private enum CrystalSystem { case cubic, hexagonal, trigonal, tetragonal, orthorhombic, monoclinic, triclinic }
-
-    private static func crystalSystem(cell: Cell) -> CrystalSystem {
-        let la = Double(simd_length(cell.a)), lb = Double(simd_length(cell.b)), lc = Double(simd_length(cell.c))
-        func ang(_ u: SIMD3<Float>, _ v: SIMD3<Float>) -> Double {
-            let lu = Double(simd_length(u)), lv = Double(simd_length(v)); guard lu>1e-12, lv>1e-12 else { return 90 }
-            return acos(max(-1,min(1,Double(simd_dot(u,v))/(lu*lv))))*180/Double.pi
-        }
-        let alpha = ang(cell.b, cell.c)
-        let beta = ang(cell.a, cell.c)
-        let gamma = ang(cell.a, cell.b)
-        let eq = { (x: Double, y: Double) in abs(x - y) < 1e-3 }
-        let right = { (x: Double) in abs(x - 90) < 1e-3 }
-        if eq(la, lb) && eq(lb, lc) && right(alpha) && right(beta) && right(gamma) { return .cubic }
-        if right(alpha) && right(beta) && eq(gamma, 120) { return .hexagonal }
-        if eq(la, lb) && right(alpha) && right(beta) && right(gamma) { return .tetragonal }
-        if eq(la, lb) && eq(lb, lc) && right(alpha) == false && right(beta) == false && right(gamma) == false {
-            return .trigonal
-        }
-        if right(alpha) && right(beta) && right(gamma) { return .orthorhombic }
-        if right(alpha) && right(gamma) { return .monoclinic }
-        return .triclinic
-    }
-
-    /// Canonical Laue-class orbit size for the crystal system. Special positions
-    /// (zero components, equal components) reduce the count. This is only exact
-    /// when `cell` is a conventional cell in standard setting. A rhombohedral
-    /// crystal described in a hexagonal setting falls under the hexagonal Laue
-    /// class here (exact multiplicities in that case require `symmetryOps`).
-    private static func laueMultiplicity(system: CrystalSystem, h: Int, k: Int, l: Int) -> Int {
-        switch system {
-        case .cubic:
-            let arr = [abs(h), abs(k), abs(l)].sorted()
-            if arr[0] == 0 && arr[1] == 0 {
-                return 6                       // (h00)
-            } else if arr[0] == 0 {
-                return arr[1] == arr[2] ? 12 : 24   // (0hh) vs (0hk)
-            } else {
-                if arr[0] == arr[1] && arr[1] == arr[2] { return 8 }   // (hhh)
-                return arr[0] == arr[1] || arr[1] == arr[2] ? 24 : 48 // (hhk) vs (hkl)
-            }
-        case .hexagonal:
-            // Point group 6/mmm (Laue 6/mmm), order 24 generic. Special
-            // positions reduce by the site symmetry: (00l) has 6-fold axial
-            // symmetry; (hk0) with h=0/k=0/h=k sits on mirrors.
-            if h == 0 && k == 0 { return 2 }                 // (00l)
-            if l == 0 && (h == 0 || k == 0 || h == k) { return 6 }  // (hk0) special
-            if l == 0 { return 12 }                           // (hk0) generic
-            if h == 0 || k == 0 || h == k { return 12 }       // (hkl) with mirror
-            return 24                                         // (hkl) generic
-        case .trigonal: return 12
-        case .tetragonal: return 16
-        case .orthorhombic: return 8
-        case .monoclinic: return 4
-        case .triclinic: return 2
-        }
-    }
-
-    // MARK: - Entry point
-
-    /// Compute the powder XRD pattern for the given structure.
-    ///
-    /// Parameters are clamped to documented safe ranges (non-finite inputs fail
-    /// closed). `symmetryOps`, when provided, drives exact orbit-counted
-    /// multiplicity; otherwise a Laue-class estimate is used. `electronDensity`,
-    /// when present, overrides the atomic form-factor route with a separable DFT
-    /// projection of the grid.
+    /// - Parameters:
+    ///   - hklLimit: Largest index to consider. Without it, all reflections up to `maxTwoTheta` are.
+    ///   - symmetryOps: Only used to list the families of reflections that share a peak.
+    ///   - electronDensity: Scatters instead of the atoms if given.
     static func analyze(cell: Cell?, atoms: [Atom], periodicDim: Int,
                         wavelength: Float = defaultWavelength,
                         maxTwoTheta: Float = 120,
-                        hklLimit: Int = 8,
+                        hklLimit: Int? = nil,
                         fwhm: Float = 0.5,
                         curveStep: Float = 0.05,
                         symmetryOps: [CrystalSymmetryOperation]? = nil,
-                        electronDensity: ScalarField? = nil) -> XRDPattern {
-
+                        electronDensity: ScalarField? = nil,
+                        isCancelled: () -> Bool = { false }) -> XRDPattern {
+        func unavailable(_ reason: String) -> XRDPattern { .unavailable(wavelength: wavelength, reason: reason) }
         // Non-finite parameters fail closed before any arithmetic (NaN would
         // otherwise trap in ceil/clamp or silently produce an empty pattern).
-        // hklLimit is an Int (always finite); the Float parameters are checked
-        // directly. The hklLimit conversion guards against a Float-coded call site.
-        if !wavelength.isFinite || !maxTwoTheta.isFinite || !Float(hklLimit).isFinite
-            || !fwhm.isFinite || !curveStep.isFinite {
-            return .unavailable(wavelength: wavelength, reason: "non-finite parameter")
+        guard wavelength.isFinite, maxTwoTheta.isFinite, fwhm.isFinite, curveStep.isFinite else {
+            return unavailable("non-finite parameter")
         }
-
-        // Wavelength is clamped into the documented 0.2...4 Å range (only
-        // non-finite wavelengths fail; finite out-of-range values are clamped).
-        var wave = max(0.2, min(4, wavelength))
-        let max2T = max(5, min(160, maxTwoTheta))
-        let L = max(1, min(12, hklLimit))
-        let sigma = fwhm / (2 * sqrt(2 * log(2)))
-        var step = max(0.01, min(1, curveStep))
-        var nSamples = Int(ceil(Double(max2T) / Double(step)))
-        if nSamples > 8000 {
-            nSamples = 8000
-            step = max2T / Float(nSamples)
-        }
-        let curveSamples = max(2, nSamples + 1)
-
-        // Validation.
-        if periodicDim != 3 { return .unavailable(wavelength: wavelength, reason: "requires a 3D periodic crystal") }
-        guard let cell = cell else { return .unavailable(wavelength: wavelength, reason: "no unit cell") }
-        if atoms.isEmpty { return .unavailable(wavelength: wavelength, reason: "no base atoms") }
-        let comps = [cell.a.x, cell.a.y, cell.a.z, cell.b.x, cell.b.y, cell.b.z, cell.c.x, cell.c.y, cell.c.z]
-        if !comps.allSatisfy({ $0.isFinite }) { return .unavailable(wavelength: wavelength, reason: "unit cell is singular or non-finite") }
-        guard cell.inverseMatrix != nil else { return .unavailable(wavelength: wavelength, reason: "unit cell is singular") }
-        for (i, atom) in atoms.enumerated() {
-            if !atom.coord.x.isFinite || !atom.coord.y.isFinite || !atom.coord.z.isFinite {
-                return .unavailable(wavelength: wavelength, reason: "non-finite atom coordinate at index \(i)")
-            }
-        }
-        for (i, atom) in atoms.enumerated() {
+        if periodicDim != 3 { return unavailable("requires a 3D periodic crystal") }
+        guard let cell else { return unavailable("no unit cell") }
+        if atoms.isEmpty { return unavailable("no base atoms") }
+        let vectors = [cell.a, cell.b, cell.c]
+        guard vectors.allSatisfy({ $0.isFinite }) else { return unavailable("unit cell is singular or non-finite") }
+        guard let inverse = cell.inverseMatrix else { return unavailable("unit cell is singular") }
+        for (index, atom) in atoms.enumerated() {
+            guard atom.coord.isFinite else { return unavailable("non-finite atom coordinate at index \(index)") }
             let z = atom.atomicNumber
-            if z < 1 || z > 118 { return .unavailable(wavelength: wavelength, reason: "invalid atomic number at index \(i)") }
+            guard z >= 1, z <= 118 else { return unavailable("invalid atomic number at index \(index)") }
         }
-        // The atomic-form-factor path is O(reflections × atoms); cap the atom
-        // count so a 100k-atom cell cannot hang the main thread. The
-        // electron-density path keeps its own (grid-based) bounds below.
-        if atoms.count > 2000 {
-            return .unavailable(wavelength: wavelength, reason: "too many atoms for powder XRD (limit 2000)")
-        }
-
-        // Fractional coordinates (wrapped to [0,1)).
-        let inv = cell.inverseMatrix!
-        let sourceDesc = "atomic form factors"
-        let fracCoords = atoms.map { atom -> SIMD3<Double> in
-            let f = inv * SIMD3<Double>(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
-            return SIMD3<Double>(f.x - floor(f.x), f.y - floor(f.y), f.z - floor(f.z))
+        // The work grows with the number of atoms times the number of reflections.
+        if atoms.count > 2000 { return unavailable("too many atoms for powder XRD (limit 2000)") }
+        if let grid = electronDensity, let reason = validateElectronDensity(grid, cell: cell) {
+            return unavailable(reason)
         }
 
-        // Electron-density projection path.
+        // Finite wavelengths out of the documented range are clamped into it.
+        let setup = Setup(cell: cell, inverse: inverse, wavelength: max(0.2, min(4, wavelength)),
+                          maxTwoTheta: max(5, min(160, maxTwoTheta)),
+                          hklLimit: hklLimit.map { max(1, min(12, $0)) },
+                          termsPerReflection: electronDensity == nil ? atoms.count : 1,
+                          largestIndex: electronDensity == nil ? nil : 32)
+        let reflections: [Reflection]
         if let grid = electronDensity {
-            if let reason = validateElectronDensity(grid, cell: cell) {
-                return .unavailable(wavelength: wavelength, reason: reason)
-            }
-            let perm = electronDensityPermutation(grid, cell: cell)
-            return electronDensityPattern(cell: cell, grid: grid, inv: inv,
-                                          wavelength: wave, max2T: max2T, L: L, sigma: sigma,
-                                          step: step, curveSamples: curveSamples,
-                                          symmetryOps: symmetryOps, perm: perm)
+            reflections = densityReflections(grid, setup: setup, axes: electronDensityPermutation(grid, cell: cell))
+        } else {
+            reflections = atomReflections(atoms, setup: setup, isCancelled: isCancelled)
+        }
+        return pattern(of: rings(reflections, symmetryOps: symmetryOps), setup: setup, fwhm: fwhm,
+                       curveStep: curveStep, source: electronDensity == nil ? "atomic form factors" : "electron density")
+    }
+
+    /// The crystal, the radiation and the reflections to work out.
+    private struct Setup {
+        let wavelength: Float
+        /// The pattern is complete up to this angle, in degrees.
+        let maxTwoTheta: Float
+        /// Reciprocal vectors without the factor 2π, so that 1/d is the length of h·a* + k·b* + l·c*.
+        let reciprocal: simd_double3x3
+        let volume: Double
+        /// Largest 1/d, squared.
+        let limitSquared: Double
+        /// Largest |h|, |k| and |l|.
+        let indexLimits: SIMD3<Int>
+
+        /// Takes all reflections up to `maxTwoTheta`. A large cell or a short wavelength can give more
+        /// than can be worked out in about a second. The pattern then ends at a smaller angle, because
+        /// leaving out high indices would take intensity away in the middle of it.
+        init(cell: Cell, inverse: simd_double3x3, wavelength: Float, maxTwoTheta: Float, hklLimit: Int?,
+             termsPerReflection: Int, largestIndex: Int?) {
+            let wanted = 2 * sin(Double(maxTwoTheta) * Double.pi / 360) / Double(wavelength)
+            volume = 1 / abs(inverse.determinant)
+            let affordable = min(100_000, 400_000_000 / Double(max(1, termsPerReflection)))
+            // Half a sphere of radius 1/d holds this many reflections: 2π/3 · volume / d³.
+            var limit = min(wanted, cbrt(affordable * 3 / (2 * Double.pi * volume)))
+            let lengths = SIMD3<Double>(length(cell.a.double), length(cell.b.double), length(cell.c.double))
+            if let largestIndex { limit = min(limit, Double(largestIndex) / lengths.max()) }
+
+            // Along a, 1/d is at least |h| / |a|.
+            var limits = SIMD3<Int>(1, 1, 1)
+            for axis in 0..<3 { limits[axis] = hklLimit ?? max(1, Int(lengths[axis] * limit + 1e-6)) }
+            indexLimits = limits
+            limitSquared = limit * limit * (1 + 1e-9)
+            reciprocal = inverse.transpose
+            self.wavelength = wavelength
+            let sine = min(1, limit * Double(wavelength) / 2)
+            self.maxTwoTheta = limit < wanted ? Float(asin(sine) * 360 / Double.pi) : maxTwoTheta
         }
 
-        return atomicFormFactorPattern(cell: cell, atoms: atoms, fracCoords: fracCoords,
-                                       wavelength: wave, max2T: max2T, L: L, sigma: sigma,
-                                       step: step, curveSamples: curveSamples,
-                                       symmetryOps: symmetryOps, sourceDesc: sourceDesc)
+        func inverseSpacingSquared(_ h: Int, _ k: Int, _ l: Int) -> Double {
+            length_squared(reciprocal * SIMD3<Double>(Double(h), Double(k), Double(l)))
+        }
     }
 
     // MARK: - Validation helpers
@@ -440,185 +385,154 @@ enum PowderXRD {
         return result
     }
 
-    // MARK: - Multiplicity
+    // MARK: - Reflections
 
-    /// Canonical signed representative: the permutation of (h,k,l) whose first
-    /// nonzero component is positive (used for hklLabels).
-    private static func makeCanonical(_ h: Int, _ k: Int, _ l: Int) -> (Int, Int, Int) {
-        if h > 0 || (h == 0 && k > 0) || (h == 0 && k == 0 && l > 0) {
-            return (h, k, l)
+    /// Stands for the pair (h k l) and (-h -k -l), which scatter equally. The first index that is
+    /// not zero is positive.
+    private struct Reflection {
+        let h: Int, k: Int, l: Int
+        /// |F|² of one member of the pair.
+        let strength: Double
+        let inverseSpacingSquared: Double
+
+        static func isRepresentative(_ h: Int, _ k: Int, _ l: Int) -> Bool {
+            h > 0 || (h == 0 && (k > 0 || (k == 0 && l > 0)))
         }
-        return (-h, -k, -l)
     }
 
-    /// Explicit orbit-count under the rotation parts of the symmetry ops.
-    /// Each sign-canonicalized orbit member is multiplied by 2: a powder Debye
-    /// ring receives contributions from BOTH (h,k,l) and (−h,−k,−l) (Friedel
-    /// partners, equal |F|), so the multiplicity counts both signs. This is
-    /// exact whether or not −I is in the op set — if it is, both partners are
-    /// already generated and the canonical dedup merges them; if not, the
-    /// missing partner still diffracts into the same ring and must be counted.
-    private static func explicitMultiplicity(h: Int, k: Int, l: Int,
-                                              ops: [CrystalSymmetryOperation]) -> Int {
-        var seen: Set<SIMD3<Int>> = []
-        for op in ops {
-            guard op.rotation.count == 9 else { continue }
-            let r = op.rotation
-            let hh = r[0] * h + r[1] * k + r[2] * l
-            let kk = r[3] * h + r[4] * k + r[5] * l
-            let ll = r[6] * h + r[7] * k + r[8] * l
-            let c = makeCanonical(hh, kk, ll)
-            seen.insert(SIMD3<Int>(c.0, c.1, c.2))
+    /// Structure factors from the positions of the atoms.
+    private static func atomReflections(_ atoms: [Atom], setup: Setup, isCancelled: () -> Bool) -> [Reflection] {
+        // Atoms of one element scatter alike, so each element is added up by itself.
+        let byElement = Dictionary(grouping: atoms, by: \.atomicNumber).sorted { $0.key < $1.key }
+        var elements: [(z: Int, atoms: Range<Int>)] = []
+        var fractions: [SIMD3<Double>] = []
+        let toFraction = setup.reciprocal.transpose
+        for (z, members) in byElement {
+            elements.append((z, fractions.count..<fractions.count + members.count))
+            fractions += members.map { toFraction * $0.coord.double }
         }
-        return seen.isEmpty ? 1 : seen.count * 2
-    }
+        let count = fractions.count
+        let limits = setup.indexLimits
+        let alongA = phases(fractions.map(\.x), limit: limits.x)
+        let alongB = phases(fractions.map(\.y), limit: limits.y)
+        let alongC = phases(fractions.map(\.z), limit: limits.z)
 
-    private static func multiplicity(h: Int, k: Int, l: Int,
-                                      symmetryOps: [CrystalSymmetryOperation]?,
-                                      cell: Cell) -> Int {
-        if let ops = symmetryOps, !ops.isEmpty {
-            let m = explicitMultiplicity(h: h, k: k, l: l, ops: ops)
-            return m
-        }
-        return laueMultiplicity(system: crystalSystem(cell: cell), h: h, k: k, l: l)
-    }
-
-    // MARK: - Reflection enumeration (atomic form factors)
-
-    private static func atomicFormFactorPattern(cell: Cell, atoms: [Atom], fracCoords: [SIMD3<Double>],
-                                                wavelength: Float, max2T: Float, L: Int,
-                                                sigma: Float, step: Float, curveSamples: Int,
-                                                symmetryOps: [CrystalSymmetryOperation]?,
-                                                sourceDesc: String) -> XRDPattern {
-        let recip = cell.reciprocalVectors
-        let aStar = SIMD3<Double>(Double(recip.a.x), Double(recip.a.y), Double(recip.a.z))
-        let bStar = SIMD3<Double>(Double(recip.b.x), Double(recip.b.y), Double(recip.b.z))
-        let cStar = SIMD3<Double>(Double(recip.c.x), Double(recip.c.y), Double(recip.c.z))
-        let inv = cell.inverseMatrix!
-
-        var reflections: [(h: Int, k: Int, l: Int, f2: Double, g2: Double)] = []
-
-        var h = -L
-        while h <= L {
-            var k = -L
-            while k <= L {
-                var l = -L
-                while l <= L {
-                    if h == 0 && k == 0 && l == 0 {
-                        l += 1
-                        continue
+        var result: [Reflection] = []
+        var plane = [SIMD2<Double>](repeating: .zero, count: count)
+        for h in 0...limits.x {
+            if isCancelled() { return [] }
+            for k in -limits.y...limits.y {
+                var isPlaneReady = false
+                for l in -limits.z...limits.z where Reflection.isRepresentative(h, k, l) {
+                    let squared = setup.inverseSpacingSquared(h, k, l)
+                    guard squared <= setup.limitSquared else { continue }
+                    if !isPlaneReady {
+                        let rowA = (h + limits.x) * count
+                        let rowB = (k + limits.y) * count
+                        for atom in 0..<count { plane[atom] = product(alongA[rowA + atom], alongB[rowB + atom]) }
+                        isPlaneReady = true
                     }
-                    let g = aStar * Double(h) + bStar * Double(k) + cStar * Double(l)
-                    let g2 = simd_length_squared(g)
-                    if g2 == 0 { l += 1; continue }
-                    let d = Float(2 * Double.pi / sqrt(g2))
-                    let sinTheta = wavelength / (2 * d)
-                    if sinTheta > 1 || sinTheta < 0 { l += 1; continue }
-                    let twoTheta = 2 * asin(sinTheta) * 180 / .pi
-                    if twoTheta > max2T { l += 1; continue }
-
-                    // Structure factor.
-                    var re = 0.0, im = 0.0
-                    for atom in atoms {
-                        let frac = inv * SIMD3<Double>(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
-                        let phase = 2 * Double.pi * (Double(h) * frac.x + Double(k) * frac.y + Double(l) * frac.z)
-                        let s = sinTheta / wavelength
-                        let fj = Double(scatteringFactor(Z: atom.atomicNumber, s: s))
-                        re += fj * cos(phase)
-                        im += fj * sin(phase)
+                    let rowC = (l + limits.z) * count
+                    // sinθ/λ = 1/(2d)
+                    let s = Float(squared.squareRoot() / 2)
+                    var total = SIMD2<Double>.zero
+                    for element in elements {
+                        var sum = SIMD2<Double>.zero
+                        for atom in element.atoms { sum += product(plane[atom], alongC[rowC + atom]) }
+                        total += sum * Double(scatteringFactor(Z: element.z, s: s))
                     }
-                    let f2 = re * re + im * im
-                    reflections.append((h: h, k: k, l: l, f2: f2, g2: g2))
-                    l += 1
+                    result.append(Reflection(h: h, k: k, l: l, strength: length_squared(total),
+                                             inverseSpacingSquared: squared))
                 }
-                k += 1
             }
-            h += 1
-        }
-
-        // Group by d-spacing (|G|² within a tight relative tolerance). Each group
-        // is one powder reflection; the representative is the canonical (smallest
-        // |G|) member and the multiplicity is its full orbit size.
-        let grouped = groupReflections(reflections, symmetryOps: symmetryOps, cell: cell)
-        return buildPattern(grouped: grouped, wavelength: wavelength, max2T: max2T, sigma: sigma,
-                            step: step, curveSamples: curveSamples, sourceDesc: sourceDesc)
-    }
-
-    /// Group raw (hkl) by |G|² within 1e-6 relative tolerance. Each group is one
-    /// powder reflection. When `symmetryOps` is provided the group is partitioned
-    /// into distinct orbits under the rotation parts: members of one orbit are
-    /// related by a symmetry op and share |F|². The reported intensity factor is
-    /// Σ_over_orbits (rep.f2 × orbitSize) and multiplicity is Σ orbitSizes, so the
-    /// Lorentz–polarisation factor (applied later) multiplies a fully weighted
-    /// intensity. hklLabels collects the canonical "h k l" of every orbit member.
-    /// When `symmetryOps` is nil a single representative is used with the Laue
-    /// fallback multiplicity (an approximation exact only for the Laue class).
-    private static func groupReflections(_ refs: [(h: Int, k: Int, l: Int, f2: Double, g2: Double)],
-                                         symmetryOps: [CrystalSymmetryOperation]?,
-                                         cell: Cell) -> [(h: Int, k: Int, l: Int, intensity: Double, g2: Double, mult: Int, labels: [String])] {
-        // Sort by g2 so equal-d reflections are adjacent.
-        let sorted = refs.sorted { $0.g2 < $1.g2 }
-        var result: [(Int, Int, Int, Double, Double, Int, [String])] = []
-        var i = 0
-        while i < sorted.count {
-            var j = i + 1
-            while j < sorted.count, abs(sorted[j].g2 - sorted[i].g2) <= 1e-6 * sorted[i].g2 {
-                j += 1
-            }
-            let group = Array(sorted[i..<j])
-
-            // Orbit ID for a member: the lexicographic minimum of its sign-
-            // canonicalized orbit {op·m}. Members sharing an ID are in one orbit.
-            // Compared as a flat integer key (h·10⁶ + k·10³ + l) for simplicity.
-            func orbitID(_ h: Int, _ k: Int, _ l: Int, _ ops: [CrystalSymmetryOperation]) -> Int {
-                let canon = makeCanonical(h, k, l)
-                var best = canon.0 &* 1000000 &+ canon.1 &* 1000 &+ canon.2
-                for op in ops {
-                    guard op.rotation.count == 9 else { continue }
-                    let r = op.rotation
-                    let hh = r[0] * h + r[1] * k + r[2] * l
-                    let kk = r[3] * h + r[4] * k + r[5] * l
-                    let ll = r[6] * h + r[7] * k + r[8] * l
-                    let c = makeCanonical(hh, kk, ll)
-                    let key = c.0 &* 1000000 &+ c.1 &* 1000 &+ c.2
-                    if key < best { best = key }
-                }
-                return best
-            }
-
-            if let ops = symmetryOps, !ops.isEmpty {
-                // Partition the group into distinct orbits keyed by orbitID.
-                var orbits: [Int: (rep: (Int, Int, Int), f2: Double)] = [:]
-                for m in group {
-                    let oid = orbitID(m.h, m.k, m.l, ops)
-                    if orbits[oid] == nil {
-                        orbits[oid] = (rep: (m.h, m.k, m.l), f2: m.f2)
-                    }
-                }
-                var intensity = 0.0
-                var mult = 0
-                var labels: [String] = []
-                for orbit in orbits.values {
-                    let size = explicitMultiplicity(h: orbit.rep.0, k: orbit.rep.1, l: orbit.rep.2, ops: ops)
-                    intensity += orbit.f2 * Double(size)
-                    mult += size
-                    labels.append("\(makeCanonical(orbit.rep.0, orbit.rep.1, orbit.rep.2).0) \(makeCanonical(orbit.rep.0, orbit.rep.1, orbit.rep.2).1) \(makeCanonical(orbit.rep.0, orbit.rep.1, orbit.rep.2).2)")
-                }
-                labels.sort()
-                // Representative hkl = canonical form of the first orbit.
-                let firstOrbit = orbits.values.first!.rep
-                let canon = makeCanonical(firstOrbit.0, firstOrbit.1, firstOrbit.2)
-                result.append((canon.0, canon.1, canon.2, intensity, group[0].g2, mult, labels))
-            } else {
-                // No explicit ops: representative-only with the Laue fallback.
-                let rep = group[0]
-                let mult = laueMultiplicity(system: crystalSystem(cell: cell), h: rep.h, k: rep.k, l: rep.l)
-                let canon = makeCanonical(rep.h, rep.k, rep.l)
-                result.append((canon.0, canon.1, canon.2, rep.f2 * Double(mult), rep.g2, mult, ["\(canon.0) \(canon.1) \(canon.2)"]))
-            }
-            i = j
         }
         return result
+    }
+
+    /// exp(2πi·n·x) for n from -limit to limit, one row of all positions after the other.
+    private static func phases(_ positions: [Double], limit: Int) -> [SIMD2<Double>] {
+        var table: [SIMD2<Double>] = []
+        table.reserveCapacity((2 * limit + 1) * positions.count)
+        for index in -limit...limit {
+            for position in positions {
+                let angle = 2 * Double.pi * Double(index) * position
+                table.append(SIMD2<Double>(cos(angle), sin(angle)))
+            }
+        }
+        return table
+    }
+
+    /// Product of two complex numbers.
+    private static func product(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> SIMD2<Double> {
+        SIMD2<Double>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x)
+    }
+
+    // MARK: - Rings
+
+    /// Reflections with the same spacing. In a powder they fall on one ring and cannot be told apart.
+    private struct Ring {
+        let representative: Reflection
+        let labels: [String]
+        /// Sum of |F|² over all members.
+        let strength: Double
+        let multiplicity: Int
+    }
+
+    private static func rings(_ reflections: [Reflection], symmetryOps: [CrystalSymmetryOperation]?) -> [Ring] {
+        let sorted = reflections.sorted { $0.inverseSpacingSquared < $1.inverseSpacingSquared }
+        let rotations = (symmetryOps ?? []).map(\.rotation).filter { $0.count == 9 }
+        var result: [Ring] = []
+        var start = 0
+        while start < sorted.count {
+            // Cell vectors are often given with a few decimals, so equal spacings differ a little.
+            let limit = sorted[start].inverseSpacingSquared * (1 + 1e-5)
+            var end = start + 1
+            while end < sorted.count, sorted[end].inverseSpacingSquared <= limit { end += 1 }
+            let members = sorted[start..<end]
+            // The members are added up one by one. Symmetry is not needed for that, and guessing it
+            // from the shape of the cell would be wrong for many crystals.
+            let strength = members.reduce(0) { $0 + $1.strength }
+            result.append(Ring(representative: mostReadable(members), labels: labels(members, rotations: rotations),
+                               strength: 2 * strength, multiplicity: 2 * members.count))
+            start = end
+        }
+        return result
+    }
+
+    /// (1 1 0) rather than (2 -1 0) or (1 -2 0): few minus signs, then large indices first.
+    private static func mostReadable(_ members: ArraySlice<Reflection>) -> Reflection {
+        func rank(_ r: Reflection) -> (Int, Int, Int, Int) {
+            let minusSigns = (r.k < 0 ? 1 : 0) + (r.l < 0 ? 1 : 0)
+            return (-minusSigns, r.h, r.k, r.l)
+        }
+        return members.max { rank($0) < rank($1) } ?? members[members.startIndex]
+    }
+
+    /// One label for each family of reflections that the symmetry of the crystal turns into each other.
+    private static func labels(_ members: ArraySlice<Reflection>, rotations: [[Int]]) -> [String] {
+        var families: [SIMD3<Int>: [Reflection]] = [:]
+        for member in rotations.isEmpty ? [mostReadable(members)] : Array(members) {
+            families[familyKey(member, rotations: rotations), default: []].append(member)
+        }
+        return families.values.map { family in
+            let name = mostReadable(family[...])
+            return "\(name.h) \(name.k) \(name.l)"
+        }.sorted()
+    }
+
+    /// The same value for all members of a family: the smallest of its indices.
+    private static func familyKey(_ r: Reflection, rotations: [[Int]]) -> SIMD3<Int> {
+        var key = SIMD3<Int>(r.h, r.k, r.l)
+        for m in rotations {
+            // Indices belong to planes, not to points, so they multiply the rotation from the left.
+            let h = r.h * m[0] + r.k * m[3] + r.l * m[6]
+            let k = r.h * m[1] + r.k * m[4] + r.l * m[7]
+            let l = r.h * m[2] + r.k * m[5] + r.l * m[8]
+            let sign = Reflection.isRepresentative(h, k, l) ? 1 : -1
+            let candidate = SIMD3<Int>(sign * h, sign * k, sign * l)
+            if (candidate.x, candidate.y, candidate.z) < (key.x, key.y, key.z) { key = candidate }
+        }
+        return key
     }
 
     // MARK: - Electron-density projection
@@ -630,25 +544,14 @@ enum PowderXRD {
     ///   stage 3 (reduce z):  for each (rh,rk) and each rl, F = Σ_iz B·exp(2πi·rl·fz)
     /// i.e. O(N·(2L+1) + ny·nz·(2L+1)² + nz·(2L+1)³). The mean density is
     /// subtracted so a constant field projects to zero (DC is never observable).
-    private static func electronDensityPattern(cell: Cell, grid: ScalarField,
-                                               inv: simd_double3x3, wavelength: Float, max2T: Float,
-                                               L: Int, sigma: Float, step: Float, curveSamples: Int,
-                                               symmetryOps: [CrystalSymmetryOperation]?,
-                                               perm: [(Int, Int)]) -> XRDPattern {
-        let recip = cell.reciprocalVectors
-        let aStar = SIMD3<Double>(Double(recip.a.x), Double(recip.a.y), Double(recip.a.z))
-        let bStar = SIMD3<Double>(Double(recip.b.x), Double(recip.b.y), Double(recip.b.z))
-        let cStar = SIMD3<Double>(Double(recip.c.x), Double(recip.c.y), Double(recip.c.z))
-        // inv is the INVERSE direct-cell matrix, so det(inv) = 1/V_cell; the
-        // cell volume (the correct DFT prefactor V/N) is its reciprocal.
-        let V = 1.0 / abs(inv.determinant)
-        let N = grid.nx * grid.ny * grid.nz
-        let scale = V / Double(N)
+    private static func densityReflections(_ grid: ScalarField, setup: Setup, axes perm: [(Int, Int)]) -> [Reflection] {
+        // A grid cannot show waves shorter than two of its steps.
+        let nx = grid.nx, ny = grid.ny, nz = grid.nz
+        let L = min(setup.indexLimits.max(), max(nx, ny, nz) / 2)
+        let scale = setup.volume / Double(nx * ny * nz)
 
         let flat = grid.values
         let meanDensity = flat.isEmpty ? Double(0) : flat.reduce(0) { $0 + Double($1) } / Double(flat.count)
-
-        let nx = grid.nx, ny = grid.ny, nz = grid.nz
         let nRecip = 2 * L + 1
 
         // Per-axis phase tables: expTable[axisIndex][sample][ri] = (cos, sin) of
@@ -730,111 +633,83 @@ enum PowderXRD {
             }
         }
 
-        // Collect observable reflections, mapping grid indices back to crystal
-        // (h,k,l) via the inverse signed permutation (signs are self-inverse).
-        var reflections: [(h: Int, k: Int, l: Int, f2: Double, g2: Double)] = []
+        // Map the grid indices back to (h k l). The signs undo themselves.
+        var reflections: [Reflection] = []
         for rh in 0..<nRecip {
             for rk in 0..<nRecip {
                 for rl in 0..<nRecip {
-                    let ih = rh - L, ik = rk - L, il = rl - L
-                    if ih == 0 && ik == 0 && il == 0 { continue }
-                    // Grid axis i maps to crystal axis perm[i].0 with sign perm[i].1.
-                    var hkl = [0, 0, 0]
-                    hkl[perm[0].0] = perm[0].1 * ih
-                    hkl[perm[1].0] = perm[1].1 * ik
-                    hkl[perm[2].0] = perm[2].1 * il
-                    let h = hkl[0], k = hkl[1], l = hkl[2]
-                    let idx = rh * cStride + rk * nRecip + rl
-                    let f2 = scale * scale * (Fre[idx] * Fre[idx] + Fim[idx] * Fim[idx])
-                    let g = aStar * Double(h) + bStar * Double(k) + cStar * Double(l)
-                    let g2 = simd_length_squared(g)
-                    if g2 == 0 { continue }
-                    let d = Float(2 * Double.pi / sqrt(g2))
-                    let sinTheta = wavelength / (2 * d)
-                    if sinTheta > 1 || sinTheta < 0 { continue }
-                    let twoTheta = 2 * asin(sinTheta) * 180 / .pi
-                    if twoTheta > max2T { continue }
-                    reflections.append((h: h, k: k, l: l, f2: f2, g2: g2))
+                    let onGrid = [rh - L, rk - L, rl - L]
+                    guard 2 * abs(onGrid[0]) <= nx, 2 * abs(onGrid[1]) <= ny, 2 * abs(onGrid[2]) <= nz else { continue }
+                    var index = SIMD3<Int>(0, 0, 0)
+                    for axis in 0..<3 { index[perm[axis].0] = perm[axis].1 * onGrid[axis] }
+                    guard Reflection.isRepresentative(index.x, index.y, index.z) else { continue }
+                    let squared = setup.inverseSpacingSquared(index.x, index.y, index.z)
+                    guard squared <= setup.limitSquared else { continue }
+                    let at = rh * cStride + rk * nRecip + rl
+                    let strength = scale * scale * (Fre[at] * Fre[at] + Fim[at] * Fim[at])
+                    reflections.append(Reflection(h: index.x, k: index.y, l: index.z, strength: strength,
+                                                  inverseSpacingSquared: squared))
                 }
             }
         }
-
-        let grouped = groupReflections(reflections, symmetryOps: symmetryOps, cell: cell)
-        return buildPattern(grouped: grouped, wavelength: wavelength, max2T: max2T, sigma: sigma,
-                            step: step, curveSamples: curveSamples, sourceDesc: "electron density")
+        return reflections
     }
 
-    // MARK: - Peak assembly, LP, and curve
+    // MARK: - Pattern
 
-    /// Assemble peaks and the Gaussian-broadened profile from grouped
-    /// reflections. The grouped intensity already includes the multiplicity
-    /// weighting (Σ f2·mult over the member orbits); only the LP factor remains.
-    private static func buildPattern(grouped: [(h: Int, k: Int, l: Int, intensity: Double, g2: Double, mult: Int, labels: [String])],
-                                     wavelength: Float, max2T: Float, sigma: Float,
-                                     step: Float, curveSamples: Int, sourceDesc: String) -> XRDPattern {
-        var rawPeaks: [(twoTheta: Float, d: Float, intensity: Float, mult: Int, h: Int, k: Int, l: Int, labels: [String])] = []
-        for g in grouped {
-            let g2 = g.g2
-            let d = Float(2 * Double.pi / sqrt(g2))
-            if d <= 0 || !d.isFinite { continue }
-            let sinTheta = wavelength / (2 * d)
-            if sinTheta > 1 || sinTheta < 0 || sinTheta < 1e-6 { continue }
-            let twoTheta = 2 * asin(min(1, sinTheta)) * 180 / .pi
-            if twoTheta > max2T { continue }
-            let cosTheta = cos(Float(asin(min(1, sinTheta))))
-            if cosTheta < 1e-6 { continue }
-            let twoT = Float(twoTheta)
-            let cos2t = cos(twoT * .pi / 180)
-            let lp = (1 + cos2t * cos2t) / (sinTheta * sinTheta * cosTheta)
-            let intensity = Float(g.intensity) * lp
-            rawPeaks.append((twoTheta: twoT, d: d, intensity: intensity, mult: g.mult,
-                             h: g.h, k: g.k, l: g.l, labels: g.labels))
+    private static func pattern(of rings: [Ring], setup: Setup, fwhm: Float, curveStep: Float,
+                                source: String) -> XRDPattern {
+        var peaks: [(ring: Ring, d: Float, twoTheta: Float, intensity: Float)] = []
+        for ring in rings {
+            let d = Float(1 / ring.representative.inverseSpacingSquared.squareRoot())
+            let sine = setup.wavelength / (2 * d)
+            guard d.isFinite, sine > 1e-6, sine < 1 else { continue }
+            let theta = asin(sine)
+            let cosine = cos(theta)
+            guard cosine > 1e-6 else { continue }
+            // Lorentz and polarisation factor for a powder.
+            let cosineOfTwice = cos(2 * theta)
+            let factor = (1 + cosineOfTwice * cosineOfTwice) / (sine * sine * cosine)
+            peaks.append((ring, d, 2 * theta * 180 / .pi, Float(ring.strength) * factor))
         }
 
-        rawPeaks.sort { $0.twoTheta < $1.twoTheta }
+        // Reflections that symmetry forbids come out as rounding noise instead of zero.
+        let strongest = peaks.map(\.intensity).max() ?? 0
+        peaks = strongest > 0 ? peaks.filter { $0.intensity * 1e6 >= strongest } : []
+        let curve = strongest > 0 ? self.curve(of: peaks.map { ($0.twoTheta, $0.intensity) },
+                                               maxTwoTheta: setup.maxTwoTheta, fwhm: fwhm, step: curveStep) : []
+        return XRDPattern(
+            wavelength: setup.wavelength,
+            peaks: peaks.map { peak in
+                let name = peak.ring.representative
+                return XRDPeak(h: name.h, k: name.k, l: name.l, hklLabels: peak.ring.labels, dSpacing: peak.d,
+                               twoTheta: peak.twoTheta, intensity: peak.intensity,
+                               multiplicity: peak.ring.multiplicity, relativeIntensity: peak.intensity * 100 / strongest)
+            },
+            curve: curve, maxIntensity: max(curve.map(\.intensity).max() ?? 0, strongest),
+            maxTwoTheta: setup.maxTwoTheta, sourceDescription: source, unavailableReason: nil)
+    }
 
-        // Drop numerical-noise peaks (intensity < 1e-6 of the maximum): these
-        // arise from systematic absences where |F|² is analytically zero. When
-        // the maximum itself is zero, there is no signal — return no peaks.
-        let peakMax = rawPeaks.map { $0.intensity }.max() ?? 0
-        guard peakMax > 0 else {
-            return XRDPattern(wavelength: wavelength, peaks: [], curve: [],
-                              maxIntensity: 0, maxTwoTheta: max2T,
-                              sourceDescription: sourceDesc, unavailableReason: nil)
-        }
-        rawPeaks = rawPeaks.filter { $0.intensity * 1e6 >= peakMax }
-
-        guard !rawPeaks.isEmpty else {
-            return XRDPattern(wavelength: wavelength, peaks: [], curve: [], maxIntensity: 0,
-                              maxTwoTheta: max2T, sourceDescription: sourceDesc, unavailableReason: nil)
-        }
-
-        let maxI = rawPeaks.map { $0.intensity }.max() ?? 0
-        let scale = maxI > 0 ? 100 / maxI : 0
-
-        var curvePoints: [(twoTheta: Float, intensity: Float)] = []
-        if sigma > 0 {
-            for i in 0..<curveSamples {
-                let t = Float(i) * step
-                var acc = Float(0)
-                for p in rawPeaks {
-                    let dt = t - p.twoTheta
-                    acc += p.intensity * exp(-(dt * dt) / (2 * sigma * sigma))
-                }
-                curvePoints.append((t, acc))
+    /// The peaks broadened to Gaussians of width `fwhm` and added up.
+    private static func curve(of peaks: [(twoTheta: Float, intensity: Float)], maxTwoTheta: Float,
+                              fwhm: Float, step: Float) -> [(twoTheta: Float, intensity: Float)] {
+        let sigma = fwhm / (2 * sqrt(2 * log(2)))
+        guard sigma > 0 else { return [] }
+        // Fine enough for the plot, and never more than 8000 points.
+        let step = max(max(0.01, min(1, step)), maxTwoTheta / 8000)
+        let count = max(2, Int(ceil(maxTwoTheta / step)) + 1)
+        var curve = (0..<count).map { (twoTheta: Float($0) * step, intensity: Float(0)) }
+        for peak in peaks {
+            // Nothing is left of a Gaussian after six standard deviations.
+            let first = max(0, Int((peak.twoTheta - 6 * sigma) / step))
+            let last = min(count - 1, Int((peak.twoTheta + 6 * sigma) / step) + 1)
+            guard first <= last else { continue }
+            for index in first...last {
+                let offset = (curve[index].twoTheta - peak.twoTheta) / sigma
+                curve[index].intensity += peak.intensity * exp(-offset * offset / 2)
             }
         }
-        let curveMax = curvePoints.map { $0.1 }.max() ?? 0
-
-        let peaks = rawPeaks.map { m in
-            XRDPeak(h: m.h, k: m.k, l: m.l, hklLabels: m.labels, dSpacing: m.d,
-                    twoTheta: m.twoTheta, intensity: m.intensity, multiplicity: m.mult,
-                    relativeIntensity: m.intensity * scale)
-        }
-
-        return XRDPattern(wavelength: wavelength, peaks: peaks, curve: curvePoints,
-                          maxIntensity: max(curveMax, maxI), maxTwoTheta: max2T,
-                          sourceDescription: sourceDesc, unavailableReason: nil)
+        return curve
     }
 }
 

@@ -23,7 +23,7 @@ extension MainWindowController {
             if live.playback == nil { frames.prefetch([index + 1, index - 1, index + 2]) }
         } catch {
             rejectFrame()
-            reportProblem(error, title: "Frame \(index + 1) could not be read")
+            presentError(error, title: "Frame \(index + 1) could not be read")
             return
         }
         // After a jump during playback, continue from the chosen frame.
@@ -90,30 +90,24 @@ extension MainWindowController {
             scene = next
             if editorWasOpen { camera = next.camera }
             showGraphs(of: next, after: previous)
+            // "Apply" in the lattice section must not give this frame the cell of another one.
+            if previous.cell != next.cell { resetLatticeParameters() }
             if editorWasOpen || previous.cell != next.cell { refreshStandardCrystalViewAvailability() }
             refreshBasisTransformAvailability()
             updateContentVisibility()
             // The comparison was matched against the previous frame. The render follows below.
             invalidateComparisonRequest(render: false)
             coordinationGeometryDidChange()
+            // Undoing an edit would bring back the atoms of the frame that was edited.
+            window.undoManager?.removeAllActions()
             // The frame came with its hydrogen bonds.
-            lastHbondFingerprint = Self.hbondFingerprint(for: next)
+            live.hbondInputs = HbondInputs(next)
             updatePowderXRD()
+            refreshRegionIntegrals()
             refreshAtomTable()
         }
         setNeedsRender()
         documentDidChange()
-    }
-
-    /// Runs `body` without pushing the sidebar into the scene for each value that `body` shows there.
-    private func holdingSync(_ body: () -> Void) {
-        let wasSyncing = isSyncingState
-        let wasReloading = isReloadingFrame
-        isSyncingState = true
-        isReloadingFrame = true
-        body()
-        isSyncingState = wasSyncing
-        isReloadingFrame = wasReloading
     }
 
     /// Restores the view from before the k-path editor was opened. Its camera belongs to the
@@ -159,21 +153,6 @@ extension MainWindowController {
         state.show(next.superCell.n2, in: \.n2)
         state.show(next.superCell.n3, in: \.n3)
         showSymmetryInSidebar(next)
-    }
-
-    private func showSymmetryInSidebar(_ next: Scene) {
-        if state.crystalSymmetry != nil || next.crystalSymmetry != nil {
-            state.crystalSymmetry = next.crystalSymmetry
-        }
-        state.show(StructureSummary(next, symmetry: next.crystalSymmetry), in: \.structureSummary)
-        let routeChanged = state.kPathPoints != next.kPathPoints || state.kPathBreaks != next.kPathBreaks
-            || state.kPathProvenance != next.kPathProvenance || state.kPathSignature != next.kPathSignature
-        if routeChanged {
-            state.replaceKPath(points: next.kPathPoints, breaks: next.kPathBreaks,
-                               provenance: next.kPathProvenance, signature: next.kPathSignature)
-            clearRouteSelectionAfterReplacement()
-        }
-        if routeChanged || scene.cell != next.cell { state.refreshKPathMetrics(for: next.cell) }
     }
 
     // MARK: - Symmetry
@@ -265,7 +244,7 @@ extension MainWindowController {
         if due != scene.currentFrame {
             if let error = frames.failure(at: due) {
                 rejectFrame()
-                reportProblem(error, title: "Frame \(due + 1) could not be read")
+                presentError(error, title: "Frame \(due + 1) could not be read")
                 return
             }
             if let ready = frames.newestReadyFrame(due: due, shown: scene.currentFrame) {
@@ -429,7 +408,7 @@ extension MainWindowController {
             state.showTrajectoryTrails = false
             let reason = "Trails need the same atoms in every frame, and at most "
                 + "\(TrajectoryScan.maxTrailPoints / 3) of them."
-            reportProblem(ParseError.io(path: sourceURL?.path ?? "", reason: reason), title: "Trails are not available")
+            presentError(ParseError.io(path: sourceURL?.path ?? "", reason: reason), title: "Trails are not available")
             return
         }
         renderer?.trajectoryTrails = points
@@ -441,14 +420,7 @@ extension MainWindowController {
     // MARK: - Export
 
     func exportFrameMetricsCSV(_ csv: String) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "frame_metrics.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do { try csv.write(to: url, atomically: true, encoding: .utf8) }
-            catch { self.presentExportError(error, title: "Frame metrics export failed") }
-        }
+        saveText(csv, named: "frame_metrics.csv")
     }
 
     func exportAnimation(to url: URL) {
@@ -464,7 +436,7 @@ extension MainWindowController {
             try App.validateGUIWriteDestination(url, source: sourceURL)
             reader = try openFrames().reader
         } catch {
-            presentExportError(error, title: "Animation export failed")
+            presentError(error, title: "The animation could not be saved")
             return
         }
         // The movie shows what the window shows now, whatever the user changes while it is written.
@@ -481,7 +453,7 @@ extension MainWindowController {
                     return frame
                 }
             } catch {
-                DispatchQueue.main.async { self?.presentExportError(error, title: "Animation export failed") }
+                DispatchQueue.main.async { self?.presentError(error, title: "The animation could not be saved") }
             }
         }
     }
@@ -491,7 +463,7 @@ extension MainWindowController {
             try App.validateGUIWriteDestination(url, source: sourceURL)
             try ProjectStore.save(scene, to: url)
         } catch {
-            presentExportError(error, title: "Save project failed")
+            presentError(error, title: "The project could not be saved")
         }
     }
 
@@ -556,13 +528,6 @@ extension MainWindowController {
     /// Export the displayed metrics CSV via a save panel.
     @objc func framePlotExportCSV(_ sender: Any) {
         guard let csv = framePlotsView?.csv(), !csv.isEmpty else { return }
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "frame_metrics.csv"
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do { try csv.write(to: url, atomically: true, encoding: .utf8) }
-            catch { self.presentExportError(error, title: "Frame metrics export failed") }
-        }
+        exportFrameMetricsCSV(csv)
     }
 }

@@ -216,7 +216,7 @@ final class PowderXRDTests: XCTestCase {
 
             let n = 64
             var values = [Float]()
-            for k in 0..<n { for j in 0..<n { for i in 0..<n {
+            for _ in 0..<n { for _ in 0..<n { for i in 0..<n {
                 let fx = Float(i) / Float(n)
                 values.append(1 + cos(2 * Float.pi * fx))
             } } }
@@ -238,16 +238,16 @@ final class PowderXRDTests: XCTestCase {
             XCTAssertEqual(p100.h * p100.h + p100.k * p100.k + p100.l * p100.l, 1)
 
             // Physical pin: ρ = 1 + cos(2π·fx), mean-subtracted. The (100) DFT of the
-            // cosine over the grid is exactly N/2, so |F(100)| = (V/N)·(N/2) = V/2.
-            // With the cubic Laue multiplicity 6 for (h00) and the LP factor, the raw
-            // intensity must equal (V/2)²·6·LP. Locks in both the V_cell scale fix and
-            // the multiplicity-in-intensity factor.
+            // cosine over the grid is exactly N/2, so |F(100)| = (V/N)·(N/2) = V/2. The
+            // density changes along x only: of the six reflections on this ring, (100) and
+            // (-100) scatter and the other four do not. The raw intensity must equal
+            // (V/2)²·2·LP, although the cell is a cube.
             let Vcell = Double(a * a * a) // 125
             let sinTheta = Self.cuAlpha / (2 * p100.dSpacing)
             let cosTheta = cos(Float(asin(min(1, sinTheta))))
             let twoT = p100.twoTheta * .pi / 180
             let lp = (1 + cos(twoT) * cos(twoT)) / (sinTheta * sinTheta * cosTheta)
-            let expectedI = (Vcell / 2) * (Vcell / 2) * 6 * Double(lp)
+            let expectedI = (Vcell / 2) * (Vcell / 2) * 2 * Double(lp)
             XCTAssertEqual(p100.intensity, Float(expectedI), accuracy: Float(expectedI) * 0.02)
 
             // (100) relative intensity must dominate all others by ≥ 10⁴.
@@ -350,5 +350,63 @@ final class PowderXRDTests: XCTestCase {
             let expectedI = fElectrons * fElectrons * 36 * Double(lp)
             XCTAssertEqual(peak.intensity, Float(expectedI), accuracy: Float(expectedI) * 1e-4)
         }
+    }
+
+    /// The choice of the unit cell must not change the pattern. This failed for every cell with
+    /// angles other than 90°, because symmetry was applied to plane indices as if they were points,
+    /// and for large cells, because only indices up to 8 were considered.
+    func testPatternDoesNotDependOnTheUnitCell() throws {
+        func pattern(_ cell: Cell, _ fractions: [SIMD3<Float>], repeats: Int = 1) throws -> XRDPattern {
+            var atoms: [Atom] = []
+            for step in 0..<repeats {
+                for fraction in fractions {
+                    let moved = fraction + SIMD3<Float>(Float(step), 0, 0)
+                    atoms.append(Atom(coord: cell.cartesian(moved), atomicNumber: 14, label: "Si"))
+                }
+            }
+            let whole = Cell(a: cell.a * Float(repeats), b: cell.b, c: cell.c)
+            let symmetry = CrystalSymmetryAnalyzer.analyze(cell: whole, atoms: atoms, isCrystal: true, periodicDim: 3)
+            let operations = try XCTUnwrap(symmetry.symmetry?.symmetryOperations)
+            return PowderXRD.analyze(cell: whole, atoms: atoms, periodicDim: 3, wavelength: Self.cuAlpha,
+                                     maxTwoTheta: 100, symmetryOps: operations)
+        }
+        func assertSame(_ a: XRDPattern, _ b: XRDPattern, _ message: String) {
+            // Weak lines come from rounding in one of the two.
+            let first = a.peaks.filter { $0.relativeIntensity > 0.01 }
+            let second = b.peaks.filter { $0.relativeIntensity > 0.01 }
+            XCTAssertEqual(first.count, second.count, message)
+            for (x, y) in zip(first, second) {
+                XCTAssertEqual(x.twoTheta, y.twoTheta, accuracy: 0.01, message)
+                XCTAssertEqual(x.relativeIntensity, y.relativeIntensity, accuracy: 0.05,
+                               "\(message) at \(x.hklLabels) and \(y.hklLabels)")
+            }
+        }
+
+        let a: Float = 5.431
+        let cube = Cell(a: SIMD3(a, 0, 0), b: SIMD3(0, a, 0), c: SIMD3(0, 0, a))
+        let corners: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0, 0.5, 0.5), SIMD3(0.5, 0, 0.5), SIMD3(0.5, 0.5, 0)]
+        let conventional = try pattern(cube, corners + corners.map { $0 + SIMD3<Float>(repeating: 0.25) })
+        let primitive = Cell(a: SIMD3(0, a / 2, a / 2), b: SIMD3(a / 2, 0, a / 2), c: SIMD3(a / 2, a / 2, 0))
+        let pair: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0.25, 0.25, 0.25)]
+        assertSame(conventional, try pattern(primitive, pair), "primitive cell of silicon")
+        XCTAssertEqual(conventional.peaks.prefix(3).map(\.hklLabels), [["1 1 1"], ["2 2 0"], ["3 1 1"]])
+
+        let hexagonal = Cell.fromLattice(a: 3.2, b: 3.2, c: 5.2, alpha: 90, beta: 90, gamma: 120)
+        let layers: [SIMD3<Float>] = [SIMD3(1.0 / 3, 2.0 / 3, 0.25), SIMD3(2.0 / 3, 1.0 / 3, 0.75)]
+        assertSame(try pattern(hexagonal, layers), try pattern(hexagonal, layers, repeats: 6), "19 Å long hexagonal cell")
+    }
+
+    /// Changing the structure while the window is closed must not leave the old pattern to export.
+    func testPatternOfAnotherStructureIsRemoved() throws {
+        let fixtures = URL(fileURLWithPath: #file).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let url = fixtures.appendingPathComponent("si110.xsf")
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        controller.loadFile(Scene(loaded: try Parser.load(url)), from: url)
+        let cell = try XCTUnwrap(controller.scene.cell)
+        controller.installPowderXRD(PowderXRD.analyze(cell: cell, atoms: controller.scene.baseAtoms, periodicDim: 3))
+        XCTAssertNotNil(controller.state.xrdPattern)
+        controller.state.xrdMaxTwoTheta = 60
+        XCTAssertNil(controller.state.xrdPattern, "the pattern does not match the settings any more")
+        XCTAssertEqual(controller.state.xrdStatusText, "")
     }
 }

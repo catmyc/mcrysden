@@ -97,6 +97,9 @@ final class Renderer: NSObject {
 
     var buffers = SceneBuffers()
 
+    /// Pictures for the window that the GPU has not finished. Changed on the main thread only.
+    private(set) var picturesInFlight = 0
+
     private var depthAttachment = Attachment()
     private var multisampleAttachment = Attachment()
     var eyeAttachments = [Attachment(), Attachment()]
@@ -392,19 +395,21 @@ struct Attachment {
 extension Renderer: MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
-    func draw(in view: MTKView) { draw(in: view, camera: currentCamera) }
-
     /// Draws into a window. An incomplete frame is shown too, so that the view never
     /// stops reacting; `problem` says what is missing.
-    func draw(in view: MTKView, camera: Camera) {
+    func draw(in view: MTKView) {
         guard let drawable = view.currentDrawable, let commands = commandQueue.makeCommandBuffer() else { return }
         let viewport = MTLViewport(originX: 0, originY: 0,
                                    width: Double(view.drawableSize.width),
                                    height: Double(view.drawableSize.height),
                                    znear: 0, zfar: 1)
         let before = problem
-        encode(to: commands, target: drawable.texture, viewport: viewport, camera: camera)
+        encode(to: commands, target: drawable.texture, viewport: viewport, camera: currentCamera)
         commands.present(drawable)
+        picturesInFlight += 1
+        commands.addCompletedHandler { [weak self] _ in
+            DispatchQueue.main.async { self?.picturesInFlight -= 1 }
+        }
         commands.commit()
         if let problem, problem != before { onProblem?(problem) }
     }

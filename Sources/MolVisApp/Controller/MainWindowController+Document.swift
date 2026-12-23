@@ -94,7 +94,6 @@ extension MainWindowController {
         // resync the token so the next syncFromState does not treat the fresh route as
         // a wholesale replacement and clear a newly-set selection.
         renderer?.selectedKPathNode = nil
-        renderer2D?.selectedKPathNode = nil
         selectedRouteNodeIndex = nil
         lastRouteGeneration = state.routeGeneration
         applyCameraForNewSceneIfNeeded()
@@ -131,6 +130,7 @@ extension MainWindowController {
             scene.bandStructure != nil || scene.densityOfStates != nil || scene.bandSurface != nil
         updateElectronicStructureGraphs()
         updatePowderXRD()
+        refreshRegionIntegrals()
         updateContentVisibility()
     }
 

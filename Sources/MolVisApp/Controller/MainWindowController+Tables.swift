@@ -34,7 +34,6 @@ extension MainWindowController {
     }
 
     func updateAtomTable() {
-        coordinationFullTableRefreshCount += 1
         syncAtomTableEditingState()
         atomTable.update(atoms: scene.atoms, cell: scene.cell, selectedAtoms: scene.selectedAtoms,
                          coordinationNumbers: installedCoordinationNumbers.isEmpty
@@ -57,12 +56,12 @@ extension MainWindowController {
         updateNeighborTable()
     }
 
-    /// Push the current coordination analysis into the neighbor table. O(n)
-    /// over the flat neighbor list, so only call on coordination changes.
+    /// Lists the neighbors of the displayed atoms, or none while they are not known. Visits every
+    /// neighbor, so call it only when the analysis changes.
     func updateNeighborTable() {
-        guard let window = neighborTableWindow, window.isVisible,
-              let analysis = coordinationAnalysis else { return }
-        neighborTable.update(analysis: analysis, atoms: scene.atoms)
+        guard let window = neighborTableWindow, window.isVisible else { return }
+        neighborTable.update(analysis: coordinationAnalysis ?? CoordinationAnalysis(neighborsByAtom: []),
+                             atoms: scene.atoms)
     }
 
     /// Lazily create (once) and show the auxiliary polyhedron-metrics panel.
