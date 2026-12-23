@@ -1,9 +1,12 @@
 import Foundation
 import simd
 
-/// State of the work that keeps the window up to date: the frames of the open animation, playback,
-/// and background work whose results belong to the shown scene.
+/// State of the work that keeps the window up to date: redraws, the frames of the open animation,
+/// playback, and background work whose results belong to the shown scene.
 final class LiveUpdates {
+    let redraw = RedrawScheduler()
+    var labelSizes = LabelSizes()
+
     // MARK: - Animation
 
     /// The frames of the open animation, once they have been indexed.
@@ -54,6 +57,7 @@ final class LiveUpdates {
 
     /// Stops playback and drops all work in progress. Nothing is delivered afterwards.
     func cancelAll() {
+        redraw.cancel()
         playback?.timer.invalidate()
         playback = nil
         frames?.cancelPrefetch()

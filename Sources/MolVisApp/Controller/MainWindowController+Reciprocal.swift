@@ -157,21 +157,11 @@ extension MainWindowController {
                 bzEditCache.bz = nil
                 bzEditCache.candidates = []
             }
-            bzBuildCount += 1
+            // The renderer draws the same zone, so it need not build it again.
+            renderer?.installBrillouinZoneCache(bz: bzEditCache.bz, candidates: bzEditCache.candidates)
         }
-        installEditorBZCache()
         guard let bz = bzEditCache.bz else { return (bzEditCache.candidates, nil) }
         return (bzEditCache.candidates, BZPresentation(bz: bz, scene: scene))
-    }
-
-    /// Keep both live renderer implementations on the same controller-built
-    /// positive or negative BZ cache. Standalone renderers still build lazily.
-    func installEditorBZCache() {
-        guard bzEditCache.epoch == bzEpoch else { return }
-        renderer?.installBrillouinZoneCache(bz: bzEditCache.bz,
-                                            candidates: bzEditCache.candidates)
-        renderer2D?.installBrillouinZoneCache(bz: bzEditCache.bz,
-                                              candidates: bzEditCache.candidates)
     }
 
     static let maximumReciprocalAccessibilityChildren = 4096
@@ -328,7 +318,6 @@ extension MainWindowController {
     func selectKPathNode(_ index: Int?) {
         selectedRouteNodeIndex = index
         renderer?.selectedKPathNode = index
-        renderer2D?.selectedKPathNode = index
         setNeedsRender()
     }
 
@@ -440,7 +429,6 @@ extension MainWindowController {
               validBZPresentation(presentation),
               let framed = presentation.framedCamera(bz: bz, current: camera,
                                                      viewport: fitViewport) else { return false }
-        reciprocalEditorFrameCount += 1
         camera = framed
         return true
     }
@@ -493,7 +481,6 @@ extension MainWindowController {
             window.makeFirstResponder(nil)
         }
         updateContentVisibility()
-        refreshDelegate()
         setNeedsRender()
     }
 }

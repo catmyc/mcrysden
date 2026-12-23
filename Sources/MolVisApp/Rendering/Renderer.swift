@@ -97,6 +97,9 @@ final class Renderer: NSObject {
 
     var buffers = SceneBuffers()
 
+    /// Pictures for the window that the GPU has not finished. Changed on the main thread only.
+    private(set) var picturesInFlight = 0
+
     private var depthAttachment = Attachment()
     private var multisampleAttachment = Attachment()
     var eyeAttachments = [Attachment(), Attachment()]
@@ -393,6 +396,10 @@ extension Renderer: MTKViewDelegate {
                                    znear: 0, zfar: 1)
         if encode(to: commands, target: drawable.texture, viewport: viewport, camera: currentCamera) {
             commands.present(drawable)
+        }
+        picturesInFlight += 1
+        commands.addCompletedHandler { [weak self] _ in
+            DispatchQueue.main.async { self?.picturesInFlight -= 1 }
         }
         commands.commit()
     }

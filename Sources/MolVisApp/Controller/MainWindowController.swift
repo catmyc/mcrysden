@@ -4,11 +4,6 @@ import MetalKit
 import simd
 import SwiftUI
 
-struct RouteLabelMeasurementKey: Hashable {
-    let text: String
-    let style: LabelOverlayView.Label.Style
-}
-
 /// One viewer window: the document it shows, its camera, and the views around them.
 ///
 /// `state` mirrors what the sidebar edits. A change there reaches `scene` through
@@ -97,12 +92,10 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     var scene: Scene {
         didSet {
             renderer?.scene = scene
-            renderer2D?.scene = scene
             if Self.reciprocalGeometryChanged(from: oldValue, to: scene) {
                 bzEpoch += 1
                 bzEditCache = BZEditCache()
             }
-            invalidateRouteLabelMeasurementCache()
         }
     }
 
@@ -113,7 +106,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
     /// nil without a Metal device, or if the shaders do not compile. The window still opens then;
     /// only the 3D canvas stays blank.
     let renderer: Renderer?
-    lazy var renderer2D: Renderer2D? = device.flatMap { try? Renderer2D(device: $0) }
 
     var camera = Camera() {
         didSet {
@@ -129,9 +121,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     /// The renderer has a fixed block of light sources.
     internal static let maxSceneLights = 6
-
-    /// Test-only count of render requests, including ordinary scene redraws.
-    var renderRequestCount = 0
 
     // MARK: - Sidebar state
 
@@ -175,7 +164,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     var lastCoordinationEnabled = false
     var lastCoordinationScale = CoordinationAnalyzer.defaultRadiusScale
-    var lastCoordinationDelegateIs2D: Bool?
 
     var coordinationWorkItem: DispatchWorkItem?
     var coordinationCancellationToken: CoordinationCancellationToken?
@@ -194,17 +182,13 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
         return { item.cancel() }
     }
 
-    // Test counters for updates of the renderer and the table. Ordinary redraws do not count.
-    var coordinationRendererUpdateCount = 0
-    var coordinationTableUpdateCount = 0
-    var coordinationFullTableRefreshCount = 0
-
     // MARK: - Comparison and background work
 
     var comparisonResult: StructureComparisonResult?
     var comparisonReferenceTitle: String?
 
-    /// Frames of the open animation, playback, and all other background work for the shown scene.
+    /// Redraws, the frames of the open animation, playback, and all other background work for the
+    /// shown scene.
     let live = LiveUpdates()
 
     /// Raised by every load, so that a slow one cannot replace a newer one.
@@ -222,8 +206,6 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     var bzEditCache = BZEditCache()
     var bzEpoch = 0
-    /// Test-only count of actual builds.
-    internal var bzBuildCount = 0
 
     // The view before the k-path editor opened, restored when it closes.
     var reciprocalStructureCamera: Camera?
@@ -234,17 +216,9 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
 
     var reciprocalHoverCandidate: BZCandidate?
     var reciprocalHoverCursor: SIMD2<Float>?
-    var reciprocalEditorFrameCount = 0
 
     /// Kept next to the optional renderer, so that labels are right without Metal too.
     var selectedRouteNodeIndex: Int?
-
-    /// A route has at most 1024 nodes, each with one style more when it is selected.
-    static let routeLabelMeasurementCacheCapacity = 2048
-    var routeLabelMeasurementCache: [RouteLabelMeasurementKey: CGSize] = [:]
-    var routeLabelTextSignature: [String]?
-    /// Test-only count of actual text measurements.
-    var routeLabelMeasurementCount = 0
 
     // MARK: - Life cycle
 
@@ -273,8 +247,7 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
         connectViews()
         installPlotData(from: scene)
         lastRouteGeneration = state.routeGeneration
-        renderer?.currentCamera = camera
-        refreshDelegate()
+        prepareRenderer()
         applyCameraForNewSceneIfNeeded()
         documentDidChange()
         if showWindow { present() }

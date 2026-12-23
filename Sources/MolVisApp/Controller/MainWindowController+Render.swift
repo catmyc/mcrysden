@@ -1,50 +1,47 @@
 import AppKit
-import MetalKit
 
-/// The single entry point for redrawing the viewport and its derived overlays.
+/// Redrawing the viewport and everything around it that shows the scene.
 extension MainWindowController {
-    func refreshDelegate() {
-        if scene.displayMode.is2D {
-            canvas.delegate = renderer2D
-            renderer2D?.scene = scene
-            renderer2D?.selectedKPathNode = selectedRouteNodeIndex
-            if let color = renderer?.background { renderer2D?.background = color }
-        } else {
-            canvas.delegate = renderer
-            renderer2D?.scene = scene
-            renderer?.selectedKPathNode = selectedRouteNodeIndex
+    /// Asks for a new picture. It is drawn once at the next refresh of the display, however often
+    /// this is called until then. Exports, copies and prints do not depend on it: they draw the
+    /// scene themselves.
+    func setNeedsRender() {
+        prepareRenderer()
+        guard window.isVisible else {
+            // Nothing is on screen. AppKit draws the canvas when the window appears.
+            updateOverlays()
+            canvas.needsDisplay = true
+            return
         }
-        let is2D = scene.displayMode.is2D
-        if lastCoordinationDelegateIs2D != is2D {
-            if is2D {
-                renderer2D?.coordinationNumbers = installedCoordinationNumbers
-                renderer2D?.showCoordinationColors = !installedCoordinationNumbers.isEmpty
-                    && state.showCoordinationColors
-            }
-            lastCoordinationDelegateIs2D = is2D
-        }
-        // Comparison arrows are runtime-only renderer state; keep the delegate's
-        // toggle in step with the sidebar on every delegate refresh.
-        renderer?.showDisplacementArrows = state.showComparisonArrows
-        installEditorBZCache()
+        requestRedraw()
     }
 
-    func setNeedsRender() {
-        renderRequestCount += 1
+    private func requestRedraw() {
+        live.redraw.request(in: window) { [weak self] in self?.redrawNow() }
+    }
+
+    /// Hands over what the renderer needs besides the scene.
+    func prepareRenderer() {
         renderer?.currentCamera = camera
-        renderer2D?.currentCamera = camera
-        refreshDelegate()
-        // Displacement arrows follow the displayed atom ordering (a frame
-        // reload may change indices); rebuild them on every render request.
+        renderer?.selectedKPathNode = selectedRouteNodeIndex
+        renderer?.showDisplacementArrows = state.showComparisonArrows
+    }
+
+    private func redrawNow() {
+        // With two pictures waiting for the GPU, another one would block the main thread until the
+        // first is done. Try again at the next refresh, and leave the time to the user's input.
+        if let renderer, renderer.picturesInFlight >= 2 { return requestRedraw() }
+        updateOverlays()
+        if !canvas.isHidden { canvas.draw() }
+    }
+
+    /// Brings the labels, the arrows and the text about the scene up to date.
+    private func updateOverlays() {
         updateDisplacementArrows()
         updateLabels()
         refreshShell()
-        let measured = scene.measurementResult?.summary ?? ""
-        if state.measurementSummary != measured { state.measurementSummary = measured }
-        // Keep the sidebar Forces readout in sync with the scene's forceSet.
-        if state.forceSummary != buildForceSummary() { state.forceSummary = buildForceSummary() }
-        // Reflect viewport selection into the atom table (only when changed).
+        state.show(scene.measurementResult?.summary ?? "", in: \.measurementSummary)
+        state.show(buildForceSummary(), in: \.forceSummary)
         syncAtomTableSelection()
-        canvas.draw()
     }
 }

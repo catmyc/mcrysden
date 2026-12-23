@@ -1,56 +1,39 @@
 import AppKit
-import MetalKit
 import simd
-import SwiftUI
-import UniformTypeIdentifiers
 
 /// Projection of atom, bond, route and scale labels into the overlay.
 extension MainWindowController {
-    /// Project atom and persistent reciprocal-route labels. Route labels are a
-    /// separate layer: hiding atom labels must not hide a visible BZ route.
+    /// Places the labels of atoms, bonds, the scale and the k-path for the live viewport.
     func updateLabels() {
         if !state.editKPathOnBZ {
             reciprocalHoverCandidate = nil
             reciprocalHoverCursor = nil
         }
-
-        guard let viewport = labelViewport(for: canvas.bounds.size) else {
+        var labels: [LabelOverlayView.Label] = []
+        let camera = renderCamera()
+        if let viewport = labelViewport(for: canvas.bounds.size), (try? Camera.validated(camera)) != nil {
+            labels = persistentLabels(viewport: viewport, camera: camera)
+            if let tooltip = reciprocalTooltipLabel() { labels.append(tooltip) }
+        } else {
             reciprocalHoverCandidate = nil
             reciprocalHoverCursor = nil
             canvas.invalidateReciprocalAccessibilityFocus()
-            labelOverlay.labels = []
-            return
         }
-        let cam = renderCamera()
-        guard (try? Camera.validated(cam)) != nil else {
-            reciprocalHoverCandidate = nil
-            reciprocalHoverCursor = nil
-            canvas.invalidateReciprocalAccessibilityFocus()
-            labelOverlay.labels = []
-            return
-        }
-
-        var labels = persistentLabels(viewport: viewport, camera: cam)
-        if let tooltip = reciprocalTooltipLabel() {
-            labels.append(tooltip)
-        }
-        labelOverlay.labels = labels
+        // An assignment draws all of them again.
+        if labelOverlay.labels != labels { labelOverlay.labels = labels }
     }
 
     /// Generate only persistent labels for an explicit render viewport. This is
     /// also used by export, where the live canvas may have a different aspect.
     func persistentLabels(viewport: SIMD2<Float>, camera: Camera) -> [LabelOverlayView.Label] {
-        guard validReciprocalViewport(viewport),
-              (try? Camera.validated(camera)) != nil else { return [] }
+        guard let projection = LabelProjection(camera: camera, viewport: viewport) else { return [] }
 
         var labels: [LabelOverlayView.Label] = []
         if scene.showLabels {
             labels += scene.atoms.compactMap { atom in
-                guard let projected = projectLabelPoint(atom.coord, camera: camera, viewport: viewport) else {
-                    return nil
-                }
+                guard let point = projection.point(atom.coord) else { return nil }
                 return LabelOverlayView.Label(symbol: ElementTable.symbol(atom.atomicNumber),
-                                              x: projected.x - 10, y: projected.y - 12)
+                                              x: point.x - 10, y: point.y - 12)
             }
         }
 
@@ -58,7 +41,7 @@ extension MainWindowController {
         // midpoint. Bounded and deterministic (bond order); follows the atom
         // label layer so hiding atom labels must not hide bond distances.
         if scene.showBondDistances {
-            labels += Self.bondDistanceLabels(scene: scene, camera: camera, viewport: viewport)
+            labels += bondDistanceLabels(projection: projection, viewport: viewport)
         }
 
         // Scale indicators are viewport labels rather than scene geometry. Build
@@ -91,7 +74,6 @@ extension MainWindowController {
 
         let routeVisible = !canvas.isHidden && scene.isCrystal && scene.showBrillouinZone
         if routeVisible, !scene.kPathPoints.isEmpty {
-            synchronizeRouteLabelMeasurementCache()
             let (candidates, presentation) = editorLandmarks()
             guard let presentation, validBZPresentation(presentation) else { return labels }
             _ = candidates // The cache is intentionally shared with picking/framing.
@@ -100,8 +82,7 @@ extension MainWindowController {
             var projected: [(index: Int, label: LabelOverlayView.Label, rect: NSRect, selected: Bool, depth: Float)] = []
             for (index, point) in scene.kPathPoints.prefix(1024).enumerated() {
                 guard finite(point.frac),
-                      let proj = Self.projectRouteLabelPoint(presentation.world(frac: point.frac),
-                                                             camera: camera, viewport: viewport) else {
+                      let proj = projection.node(presentation.world(frac: point.frac)) else {
                     continue
                 }
                 let isSelected = selected == index
@@ -110,7 +91,7 @@ extension MainWindowController {
                 let rawLabel = LabelOverlayView.Label(symbol: symbol,
                                                       x: proj.point.x + 6, y: proj.point.y - 6,
                                                       style: style)
-                let measuredSize = measuredRouteLabelSize(text: symbol, style: style)
+                let measuredSize = live.labelSizes.size(of: rawLabel)
                 let label = Self.clampedRouteLabel(rawLabel, in: labelBounds, measuredSize: measuredSize)
                 projected.append((index, label,
                                   LabelOverlayView.drawingRect(for: label, measuredSize: measuredSize),
@@ -134,63 +115,32 @@ extension MainWindowController {
         return labels
     }
 
-    /// Generate bond-distance labels for the given scene/camera/viewport.
-    /// Each displayed bond contributes one label at its projected midpoint,
-    /// formatted with an explicit Å unit. Labels are translated to fit inside
-    /// the viewport edges (skipped if they cannot fit). Bond labels are hidden
-    /// when the structure itself is hidden so they do not float over an empty
-    /// cell frame / axes. The total is bounded by `maxLabels`.
-    static func bondDistanceLabels(scene: Scene, camera: Camera,
-                                   viewport: SIMD2<Float>,
-                                   maxLabels: Int = 200,
-                                   maxInspectedBonds: Int = 10_000) -> [LabelOverlayView.Label] {
-        guard maxLabels > 0 else { return [] }
-        guard maxInspectedBonds > 0 else { return [] }
+    /// The lengths of the first bonds that are in view, next to their middle. A label at the edge is
+    /// moved inside. The numbers of labels and of inspected bonds are limited, because more could
+    /// not be read and would slow down every redraw.
+    private func bondDistanceLabels(projection: LabelProjection,
+                                    viewport: SIMD2<Float>) -> [LabelOverlayView.Label] {
+        // Lengths must not float over an empty cell.
         guard scene.showStructure else { return [] }
         let atoms = scene.atoms
-        guard !atoms.isEmpty, !scene.bonds.isEmpty else { return [] }
-        guard viewport.x.isFinite, viewport.y.isFinite, viewport.x > 0, viewport.y > 0 else { return [] }
-
-        var labels: [LabelOverlayView.Label] = []
-        labels.reserveCapacity(min(scene.bonds.count, maxLabels))
         let bounds = NSRect(x: 0, y: 0, width: CGFloat(viewport.x), height: CGFloat(viewport.y))
-        // scene.bonds.prefix is itself overflow-safe: it stops at the cap even
-        // when every inspected bond is invalid or offscreen, so an ordinary
-        // supercell (thousands of bonds) cannot spin in the inner loop.
-        let inspectLimit = min(scene.bonds.count, maxInspectedBonds)
-        for bond in scene.bonds.prefix(inspectLimit) {
-            guard labels.count < maxLabels else { break }
-            guard bond.i >= 0, bond.i < atoms.count,
-                  bond.j >= 0, bond.j < atoms.count else { continue }
-            guard let displacement = scene.directBondDisplacement(for: bond) else { continue }
-            let a = atoms[bond.i].coord
-            // Bond records with a zero image connect two explicitly displayed
-            // atoms, so labels use their direct endpoint displacement. Periodic-
-            // only records are omitted rather than floating over a hidden image.
+        var labels: [LabelOverlayView.Label] = []
+        for bond in scene.bonds.prefix(10_000) {
+            guard labels.count < 200 else { break }
+            // Bonds to an atom in the next cell have no displacement: their end is not on screen.
+            guard atoms.indices.contains(bond.i), atoms.indices.contains(bond.j),
+                  let displacement = scene.directBondDisplacement(for: bond) else { continue }
             let distance = simd_length(displacement)
-            guard distance.isFinite, distance > 1e-6 else { continue }
-            let midpoint = a + displacement * 0.5
-            guard let screen = projectPoint(midpoint, camera: camera, viewport: viewport) else {
-                continue
-            }
-            let text = String(format: "%.2f Å", distance)
-            let label = LabelOverlayView.Label(symbol: text,
-                                               x: screen.x - 12, y: screen.y - 12,
-                                               style: .bondDistance)
-            let rect = LabelOverlayView.drawingRect(for: label)
-            // Skip the label entirely if it cannot fit on screen.
+            guard distance.isFinite, distance > 1e-6,
+                  let middle = projection.point(atoms[bond.i].coord + displacement * 0.5) else { continue }
+            let label = LabelOverlayView.Label(symbol: String(format: "%.2f Å", distance),
+                                               x: middle.x - 12, y: middle.y - 12, style: .bondDistance)
+            let rect = LabelOverlayView.drawingRect(for: label, measuredSize: live.labelSizes.size(of: label))
             guard rect.width <= bounds.width, rect.height <= bounds.height else { continue }
-            // Translate the complete drawing rect inside every viewport edge.
-            // Clamp the rect's origin within bounds, then derive the label
-            // origin from the clamped rect (label.x/y is the text origin,
-            // which sits at rect.origin + padding).
-            let clampedX = min(max(rect.minX, bounds.minX), bounds.maxX - rect.width)
-            let clampedY = min(max(rect.minY, bounds.minY), bounds.maxY - rect.height)
-            let dx = clampedX - rect.minX
-            let dy = clampedY - rect.minY
-            labels.append(LabelOverlayView.Label(symbol: text,
-                                                 x: label.x + dx, y: label.y + dy,
-                                                 style: .bondDistance))
+            let x = min(max(rect.minX, bounds.minX), bounds.maxX - rect.width)
+            let y = min(max(rect.minY, bounds.minY), bounds.maxY - rect.height)
+            labels.append(LabelOverlayView.Label(symbol: label.symbol, x: label.x + x - rect.minX,
+                                                 y: label.y + y - rect.minY, style: .bondDistance))
         }
         return labels
     }
@@ -272,10 +222,6 @@ extension MainWindowController {
     /// viewport when it fits. The label origin remains node-relative unless a
     /// viewport edge requires a correction; oversized labels are anchored at
     /// the corresponding viewport edge rather than producing invalid geometry.
-    static func clampedRouteLabel(_ label: LabelOverlayView.Label, in bounds: NSRect) -> LabelOverlayView.Label {
-        clampedRouteLabel(label, in: bounds, measuredSize: LabelOverlayView.measuredSize(for: label))
-    }
-
     static func clampedRouteLabel(_ label: LabelOverlayView.Label, in bounds: NSRect,
                                           measuredSize: CGSize) -> LabelOverlayView.Label {
         guard label.style == .routeNode || label.style == .selectedRouteNode,
@@ -304,33 +250,6 @@ extension MainWindowController {
                                       usesLightForeground: label.usesLightForeground)
     }
 
-    func measuredRouteLabelSize(text: String,
-                                        style: LabelOverlayView.Label.Style) -> CGSize {
-        let key = RouteLabelMeasurementKey(text: text, style: style)
-        if let cached = routeLabelMeasurementCache[key] { return cached }
-        let measured = LabelOverlayView.measuredSize(
-            for: LabelOverlayView.Label(symbol: text, x: 0, y: 0, style: style))
-        routeLabelMeasurementCount += 1
-        if routeLabelMeasurementCache.count < Self.routeLabelMeasurementCacheCapacity {
-            routeLabelMeasurementCache[key] = measured
-        }
-        return measured
-    }
-
-    func synchronizeRouteLabelMeasurementCache() {
-        let signature = scene.kPathPoints.prefix(1024).enumerated().map { index, point in
-            point.label.isEmpty ? "K\(index + 1)" : String(point.label.prefix(64))
-        }
-        guard routeLabelTextSignature != signature else { return }
-        routeLabelMeasurementCache.removeAll(keepingCapacity: true)
-        routeLabelTextSignature = signature
-    }
-
-    func invalidateRouteLabelMeasurementCache() {
-        routeLabelMeasurementCache.removeAll(keepingCapacity: true)
-        routeLabelTextSignature = nil
-    }
-
     func labelViewport(for size: CGSize) -> SIMD2<Float>? {
         guard size.width.isFinite, size.height.isFinite,
               size.width > 0, size.height > 0,
@@ -340,85 +259,5 @@ extension MainWindowController {
         let height = Float(size.height)
         guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
         return SIMD2<Float>(width, height)
-    }
-
-    func projectLabelPoint(_ world: SIMD3<Float>, camera: Camera,
-                                   viewport: SIMD2<Float>) -> CGPoint? {
-        Self.projectPoint(world, camera: camera, viewport: viewport)
-    }
-
-    /// Project a route-node label point, returning both the screen point and a
-    /// depth sort key. Points behind the near plane are clamped to just in front
-    /// of it so the label stays visible as the BZ rotates (the parallel
-    /// projection keeps the screen position stable), and report a large depth so
-    /// they layer beneath labels for points actually in front of the camera.
-    static func projectRouteLabelPoint(_ world: SIMD3<Float>, camera: Camera,
-                                        viewport: SIMD2<Float>) -> (point: CGPoint, depth: Float)? {
-        guard world.x.isFinite, world.y.isFinite, world.z.isFinite,
-              validViewport(viewport) else { return nil }
-        var viewPosition = camera.viewMatrix() * SIMD4<Float>(world.x, world.y, world.z, 1)
-        let depth = -viewPosition.z
-        let behindCamera: Bool
-        let sortDepth: Float
-        if depth.isFinite, depth > 0.01 {
-            behindCamera = false
-            sortDepth = depth
-        } else {
-            // Clamp just in front of the near plane so the projection keeps the
-            // label's screen position stable as it passes behind the camera;
-            // report it as farthest so it layers beneath in-front labels.
-            viewPosition.z = -0.01
-            behindCamera = true
-            sortDepth = 1000
-        }
-        let aspect = viewport.x / viewport.y
-        guard aspect.isFinite, aspect > 0 else { return nil }
-        let clip = camera.projectionMatrix(aspect: aspect) * viewPosition
-        guard clip.x.isFinite, clip.y.isFinite, clip.z.isFinite, clip.w.isFinite,
-              clip.w > 1e-10 else { return nil }
-        let ndc = clip / clip.w
-        guard ndc.x.isFinite, ndc.y.isFinite, ndc.z.isFinite else { return nil }
-        // Behind-camera points project with the near-plane z so they pass the
-        // range check; in-front points keep the strict viewport check.
-        guard ndc.x >= -1, ndc.x <= 1, ndc.y >= -1, ndc.y <= 1 else { return nil }
-        if !behindCamera {
-            guard ndc.z >= 0, ndc.z <= 1 else { return nil }
-        }
-        let x = (ndc.x * 0.5 + 0.5) * viewport.x
-        let y = (1 - (ndc.y * 0.5 + 0.5)) * viewport.y
-        guard x.isFinite, y.isFinite else { return nil }
-        return (CGPoint(x: CGFloat(x), y: CGFloat(y)), sortDepth)
-    }
-
-    /// Project a world point into top-origin viewport pixels with the given
-    /// camera, rejecting points behind the near plane or outside the viewport.
-    /// Shared by atom/route/bond-distance label projection so live and export
-    /// compositing use exactly the same geometry.
-    static func projectPoint(_ world: SIMD3<Float>, camera: Camera,
-                             viewport: SIMD2<Float>) -> CGPoint? {
-        guard world.x.isFinite, world.y.isFinite, world.z.isFinite,
-              validViewport(viewport) else { return nil }
-        let viewPosition = camera.viewMatrix() * SIMD4<Float>(world.x, world.y, world.z, 1)
-        let depth = -viewPosition.z
-        guard depth > 0.01, depth.isFinite else { return nil }
-        let aspect = viewport.x / viewport.y
-        guard aspect.isFinite, aspect > 0 else { return nil }
-        let clip = camera.projectionMatrix(aspect: aspect) * viewPosition
-        guard clip.x.isFinite, clip.y.isFinite, clip.z.isFinite, clip.w.isFinite,
-              clip.w > 1e-10 else { return nil }
-        let ndc = clip / clip.w
-        guard ndc.x.isFinite, ndc.y.isFinite, ndc.z.isFinite,
-              ndc.x >= -1, ndc.x <= 1, ndc.y >= -1, ndc.y <= 1,
-              ndc.z >= 0, ndc.z <= 1 else { return nil }
-        let x = (ndc.x * 0.5 + 0.5) * viewport.x
-        let y = (1 - (ndc.y * 0.5 + 0.5)) * viewport.y
-        guard x.isFinite, y.isFinite else { return nil }
-        return CGPoint(x: CGFloat(x), y: CGFloat(y))
-    }
-
-    static func validViewport(_ viewport: SIMD2<Float>) -> Bool {
-        guard viewport.x.isFinite, viewport.y.isFinite,
-              viewport.x > 0, viewport.y > 0 else { return false }
-        return true
     }
 }

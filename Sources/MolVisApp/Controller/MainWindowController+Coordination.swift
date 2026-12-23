@@ -31,26 +31,15 @@ extension MainWindowController {
 
     func updateCoordinationTable() {
         guard let window = atomTableWindow, window.isVisible else { return }
-        coordinationTableUpdateCount += 1
         atomTable.updateCoordinationNumbers(installedCoordinationNumbers.isEmpty
                                             ? nil : installedCoordinationNumbers)
     }
 
-    /// Push complete CN data only when analysis data is installed or cleared.
+    /// Hands the coordination number of every displayed atom to the renderer and the table, or an
+    /// empty array while they are not known.
     func installCoordinationNumbers(_ numbers: [Int]) {
         installedCoordinationNumbers = numbers
         renderer?.coordinationNumbers = numbers
-        renderer2D?.coordinationNumbers = numbers
-        coordinationRendererUpdateCount += 1
-        updateCoordinationTable()
-        applyCoordinationColors()
-    }
-
-    func clearCoordinationNumbers() {
-        installedCoordinationNumbers = []
-        renderer?.coordinationNumbers = []
-        renderer2D?.coordinationNumbers = []
-        coordinationRendererUpdateCount += 1
         updateCoordinationTable()
         applyCoordinationColors()
     }
@@ -60,7 +49,6 @@ extension MainWindowController {
     func applyCoordinationColors() {
         let enabled = !installedCoordinationNumbers.isEmpty && state.showCoordinationColors
         renderer?.showCoordinationColors = enabled
-        renderer2D?.showCoordinationColors = enabled
     }
 
     // MARK: - Coordination lifecycle
@@ -140,7 +128,7 @@ extension MainWindowController {
         let token = CoordinationCancellationToken()
         coordinationCancellationToken = token
         coordinationAnalysis = nil
-        clearCoordinationNumbers()
+        installCoordinationNumbers([])
         // Nothing derived from the old result stays on screen while the new one is on its way. The
         // table keeps its rows during playback, or it would flicker with every frame.
         clearPolyhedronMetrics()
@@ -308,7 +296,7 @@ extension MainWindowController {
         state.distributionAnalysis = nil
         state.distributionAnalysisAvailable = false
         clearPolyhedronMetrics()
-        clearCoordinationNumbers()
+        installCoordinationNumbers([])
         state.coordinationAnalysisAvailable = false
         state.coordinationStatusText = "Unavailable"
         state.coordinationSummaryText = summary
@@ -323,7 +311,7 @@ extension MainWindowController {
         state.distributionAnalysis = nil
         state.distributionAnalysisAvailable = false
         clearPolyhedronMetrics()
-        clearCoordinationNumbers()
+        installCoordinationNumbers([])
         state.coordinationAnalysisAvailable = false
         state.coordinationStatusText = status
         state.coordinationSummaryText = summary

@@ -34,7 +34,6 @@ extension MainWindowController {
     }
 
     func updateAtomTable() {
-        coordinationFullTableRefreshCount += 1
         syncAtomTableEditingState()
         atomTable.update(atoms: scene.atoms, cell: scene.cell, selectedAtoms: scene.selectedAtoms,
                          coordinationNumbers: installedCoordinationNumbers.isEmpty

@@ -208,7 +208,6 @@ extension MainWindowController {
         lastRouteGeneration = state.routeGeneration
         selectedRouteNodeIndex = nil
         renderer?.selectedKPathNode = nil
-        renderer2D?.selectedKPathNode = nil
     }
 
     // MARK: - Showing the scene in the sidebar

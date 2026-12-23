@@ -193,4 +193,29 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(controller.shell.model.notices.map(\.text),
                        ["600000 × 1 × 1 cells would hold more than 500,000 atoms, the most that can be shown."])
     }
+
+    /// Drawing waits for the display. If each change drew, one action could block the window for
+    /// several refreshes.
+    func testABurstOfChangesIsDrawnOnce() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 100, height: 100), styleMask: [],
+                              backing: .buffered, defer: true)
+        let scheduler = RedrawScheduler()
+        defer { scheduler.cancel() }
+        var pictures = 0
+        XCTAssertTrue(scheduler.isIdle)
+        for _ in 0..<5 { scheduler.request(in: window) { pictures += 1 } }
+        XCTAssertEqual(pictures, 0, "nothing is drawn before the display is ready")
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1)
+        XCTAssertFalse(scheduler.isIdle, "the next change may come at once")
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1, "nothing changed")
+        XCTAssertTrue(scheduler.isIdle)
+
+        scheduler.request(in: window) { pictures += 1 }
+        XCTAssertFalse(scheduler.isIdle)
+        scheduler.cancel()
+        scheduler.displayDidRefresh()
+        XCTAssertEqual(pictures, 1, "a closed window draws nothing")
+    }
 }
