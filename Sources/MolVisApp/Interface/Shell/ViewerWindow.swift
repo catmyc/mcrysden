@@ -7,6 +7,10 @@ final class ViewerWindow: NSWindow {
     /// Gets the keys that no view in the window has used, and tells whether it used one.
     var onKey: ((NSEvent) -> Bool)?
 
+    /// A click in this view ends typing in the sidebar, so that the next keys reach `onKey`. The
+    /// view itself does not take the keyboard focus, and then AppKit leaves it where it is.
+    weak var stage: NSView?
+
     /// The edits of the structure, to undo them. Every edit registers a group of its own. AppKit
     /// would ask the delegate for this only once, before there is one.
     private let edits: UndoManager = {
@@ -38,6 +42,14 @@ final class ViewerWindow: NSWindow {
         guard let neighbour, !neighbour.styleMask.contains(.fullScreen) else { return }
         setFrame(NSRect(origin: frame.origin, size: neighbour.frame.size), display: false)
         cascadeTopLeft(from: neighbour.cascadeTopLeft(from: .zero))
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .leftMouseDown, firstResponder is NSText, let stage,
+           stage.bounds.contains(stage.convert(event.locationInWindow, from: nil)) {
+            makeFirstResponder(nil)
+        }
+        super.sendEvent(event)
     }
 
     override func keyDown(with event: NSEvent) {

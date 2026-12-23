@@ -59,7 +59,7 @@ extension Scene {
     ///
     /// `bonds` names one image per pair of atoms. In a small box the same two atoms may
     /// be bonded through several images, and an atom to its own copies, so there the
-    /// displayed atoms are searched like a molecule.
+    /// displayed atoms are searched as well.
     func displayedBonds(between shown: [DisplayedAtom]) -> [DisplayedBond] {
         let named = namedBonds(between: shown)
         guard hasSeveralImagesInReach else { return named }
@@ -84,14 +84,20 @@ extension Scene {
         return found
     }
 
-    /// Bonds by distance alone, whatever the lattice says.
+    /// Bonds by distance, whatever the lattice says, between atoms that `bonds` joins
+    /// through any image and between copies of the same atom.
     private func searchBonds(among shown: [DisplayedAtom]) -> [DisplayedBond] {
         let copies = shown.map { item -> Atom in
             var atom = atoms[item.atom]
             atom.coord = item.position
             return atom
         }
+        let pairs = Set(bonds.map { DisplayedBond($0.i, $0.j) })
         return Scene.rebond(copies, cell: nil, isCrystal: false, periodicDim: 0, factor: bondFactor)
+            .filter { bond in
+                let first = shown[bond.i].atom, second = shown[bond.j].atom
+                return first == second || pairs.contains(DisplayedBond(first, second))
+            }
             .map { DisplayedBond($0.i, $0.j) }
     }
 

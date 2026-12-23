@@ -482,4 +482,28 @@ final class PeriodicMeasurementTests: XCTestCase {
         }
         return true
     }
+
+    /// In a small cell the neighbours of an atom are copies of one other atom, or of the
+    /// atom itself. Every copy counts, so the result does not depend on the chosen cell.
+    func testCoordinationNumbersAreTheSameInEveryCell() throws {
+        let corners: [SIMD3<Float>] = [[0, 0, 0], [0, 0.5, 0.5], [0.5, 0, 0.5], [0.5, 0.5, 0]]
+        func check(_ name: String, _ basis: [(SIMD3<Float>, Int)], edge: Float, neighbours: Int) throws {
+            let cube = Cell(a: [edge, 0, 0], b: [0, edge, 0], c: [0, 0, edge])
+            let primitive = Cell(a: corners[1] * edge, b: corners[2] * edge, c: corners[3] * edge)
+            let small = basis.map { Atom(coord: $0.0 * edge, atomicNumber: $0.1, label: "") }
+            let large = corners.flatMap { corner in
+                basis.map { Atom(coord: ($0.0 + corner) * edge, atomicNumber: $0.1, label: "") }
+            }
+            for (atoms, cell) in [(small, primitive), (large, cube)] {
+                let analysis = try XCTUnwrap(CoordinationAnalyzer.analyze(atoms: atoms, cell: cell, periodicDim: 3,
+                                                                          radiusScale: 1.15))
+                XCTAssertEqual(analysis.coordinationNumbers, atoms.map { _ in neighbours }, "\(name), \(atoms.count) atoms")
+                let distributions = try XCTUnwrap(DistributionAnalyzer.analyze(analysis, atoms: atoms, cell: cell,
+                                                                               periodicDim: 3))
+                XCTAssertEqual(distributions.uniqueAngleCount, atoms.count * neighbours * (neighbours - 1) / 2, name)
+            }
+        }
+        try check("zinc blende", [([0, 0, 0], 30), ([0.25, 0.25, 0.25], 16)], edge: 5.42, neighbours: 4)
+        try check("copper", [([0, 0, 0], 29)], edge: 3.61, neighbours: 12)
+    }
 }

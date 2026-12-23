@@ -8,6 +8,7 @@ extension MainWindowController {
         window.toolbar = viewerToolbar.toolbar
         window.registerForDraggedTypes([.fileURL])
         window.onKey = { [weak self] event in self?.handleKey(event) ?? false }
+        window.stage = shell.stage.view
         installOverlays()
         shell.settle()
     }

@@ -58,6 +58,8 @@ final class LiveUpdates {
     let distribution = LatestJob()
     let polyhedra = LatestJob()
 
+    deinit { cancelAll() }
+
     /// Stops playback and drops all work in progress. Nothing is delivered afterwards.
     func cancelAll() {
         redraw.cancel()

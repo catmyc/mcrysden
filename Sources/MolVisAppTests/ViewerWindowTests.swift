@@ -34,6 +34,22 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertNil(closed, "a closed window must not stay in memory")
     }
 
+    func testAClickOnTheStructureEndsTypingInTheSidebar() throws {
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        controller.loadFile(Scene(loaded: try Parser.load(Self.fixtures.appendingPathComponent("h2o.xyz"))))
+        let field = NSTextField(string: "1")
+        controller.shell.splitView.arrangedSubviews[0].addSubview(field)
+        XCTAssertTrue(controller.window.makeFirstResponder(field))
+        XCTAssertTrue(controller.window.firstResponder is NSText)
+        let area = controller.canvas.bounds
+        let click = NSEvent.mouseEvent(
+            with: .leftMouseDown, location: controller.canvas.convert(NSPoint(x: area.midX, y: area.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: controller.window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)
+        controller.window.sendEvent(try XCTUnwrap(click))
+        XCTAssertFalse(controller.window.firstResponder is NSText)
+    }
+
     func testStatusAndDetailsFollowAMeasurement() throws {
         let url = Self.fixtures.appendingPathComponent("h2o.xyz")
         let controller = MainWindowController(scene: Scene(loaded: try Parser.load(url)), showWindow: false)
@@ -81,7 +97,8 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertEqual(controller.window.title, "h2o.xyz")
         XCTAssertEqual(controller.scene.atoms.count, 3)
         XCTAssertEqual(model.notices.map(\.subject), [.failure])
-        XCTAssertTrue(model.notices[0].text.hasPrefix("bad.xyz could not be opened. "), model.notices[0].text)
+        let reason = model.notices.first?.text ?? ""
+        XCTAssertTrue(reason.hasPrefix("bad.xyz could not be opened. "), reason)
 
         // The app opens what it has saved itself.
         let folder = try makeFolder()
