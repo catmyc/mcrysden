@@ -14,8 +14,7 @@ import simd
 ///   - SVG  : a minimal SVG wrapper around a base64-encoded PNG `<image>`.
 ///   - EPS  : a minimal EPSF-3.0 document with a hex-encoded `colorimage`.
 enum RasterExportError: Error {
-    case noGPU, noTex, noCGImage, noContext, noData, unsupported,
-         noQueue, noCommandBuffer, encodeFailed, commandBufferError(Error?)
+    case noTex, noCGImage, noContext, noData, unsupported
 }
 
 /// PDF / EPS / PS / SVG export. The scene is rendered once to a high-res
@@ -37,98 +36,25 @@ enum RasterExporter {
     static func export(scene: Scene, camera: Camera?, to url: URL, size: CGSize,
                        options: RenderExportOptions = RenderExportOptions(),
                        background: (r: Double, g: Double, b: Double, a: Double)? = nil) throws -> CGImage {
-        // Validate representability before Int conversion (mirrors PngExporter) so an
-        // absurd size throws instead of trapping on the Int cast.
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= CGFloat(RasterExporter.maxAxisDimension), rh <= CGFloat(RasterExporter.maxAxisDimension),
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw RasterExportError.noTex
-        }
-        let w = Int(rw), h = Int(rh)
-        let total = w.multipliedReportingOverflow(by: h)
-        guard !total.overflow, total.partialValue <= 16_000_000 else { throw RasterExportError.noTex }
-        let cg = try render(scene: scene, camera: camera, w: w, h: h, options: options, background: background)
-        try write(cgImage: cg, to: url, size: CGSize(width: w, height: h))
-        return cg
+        var renderer: Renderer?
+        let clearColor = background.map { MTLClearColorMake($0.r, $0.g, $0.b, $0.a) }
+        let drawing = try PngExporter.draw(scene, camera: camera, size: size, options: options,
+                                           clearColor: clearColor, reusing: &renderer)
+        let image = try PngExporter.composite(labels: options.labels, onto: drawing, scale: options.scale)
+        try write(cgImage: image, to: url, size: size)
+        return image
     }
 
     /// Wrap an already-rendered AppKit graph in the requested vector container.
     static func write(cgImage: CGImage, to url: URL, size: CGSize) throws {
-        let ext = url.pathExtension.lowercased()
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= maxAxisDimension, rh <= maxAxisDimension,
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw RasterExportError.noTex
-        }
-        let w = Int(rw), h = Int(rh)
-        let pixels = w.multipliedReportingOverflow(by: h)
-        guard !pixels.overflow, pixels.partialValue <= 16_000_000,
-              w == cgImage.width, h == cgImage.height else {
-            throw RasterExportError.noTex
-        }
-        switch ext {
+        let (w, h) = try PngExporter.pixelSize(size)
+        guard w == cgImage.width, h == cgImage.height else { throw RasterExportError.noTex }
+        switch url.pathExtension.lowercased() {
         case "pdf": try emitPDF(cgImage: cgImage, w: w, h: h, to: url)
         case "svg": try emitSVG(cgImage: cgImage, w: w, h: h, to: url)
         case "eps", "ps": try emitEPS(cgImage: cgImage, w: w, h: h, to: url)
         default: throw RasterExportError.unsupported
         }
-    }
-
-    // MARK: Metal → CGImage (mirrors PngExporter, reused for all formats)
-
-    private static func render(scene: Scene, camera: Camera?, w: Int, h: Int,
-                               options: RenderExportOptions,
-                               background: (r: Double, g: Double, b: Double, a: Double)? = nil) throws -> CGImage {
-        guard w > 0, h > 0 else { throw RasterExportError.noTex }
-        guard let device = MTLCreateSystemDefaultDevice() else { throw RasterExportError.noGPU }
-        let renderer = try Renderer(device: device)
-        renderer.scene = scene
-        renderer.showBZLandmarks = options.showBZLandmarks
-        renderer.coordinationNumbers = options.coordinationNumbers
-        renderer.showCoordinationColors = options.showCoordinationColors
-        renderer.selectedKPathNode = options.selectedKPathNode
-        renderer.msaaSampleCount = options.msaaSampleCount ?? scene.msaaSampleCount
-        renderer.displacementArrows = options.displacementArrows
-        renderer.showDisplacementArrows = options.showDisplacementArrows
-        if let bg = background {
-            renderer.clearColorOverride = MTLClearColorMake(bg.r, bg.g, bg.b, bg.a)
-        }
-        let desc = MTLTextureDescriptor()
-        desc.pixelFormat = .rgba8Unorm
-        desc.width = w; desc.height = h
-        desc.usage = [.renderTarget, .shaderRead]
-        desc.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: desc) else { throw RasterExportError.noTex }
-        guard let q = device.makeCommandQueue() else { throw RasterExportError.noQueue }
-        guard let cb = q.makeCommandBuffer() else { throw RasterExportError.noCommandBuffer }
-        renderer.background = PngExporter.clearColor(scene.background)
-        // No camera supplied (headless export)? Fall back to the scene's canonical
-        // default framing, which matches what the GUI shows.
-        var cam = camera ?? scene.defaultCamera()
-        if cam.rotation == simd_quatf(ix: 0, iy: 0, iz: 0, r: 0) {
-            cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-        }
-        let viewport = MTLViewport(originX: 0, originY: 0, width: Double(w), height: Double(h), znear: 0, zfar: 1)
-        guard renderer.encode(to: cb, target: tex, viewport: viewport, camera: cam) else {
-            cb.commit(); cb.waitUntilCompleted()
-            throw RasterExportError.encodeFailed
-        }
-        cb.commit(); cb.waitUntilCompleted()
-        // Surface a GPU failure rather than wrapping a blank/partial raster.
-        if let error = cb.error { throw RasterExportError.commandBufferError(error) }
-        let bytesPerRow = w * 4
-        var bytes = [UInt8](repeating: 0, count: bytesPerRow * h)
-        tex.getBytes(&bytes, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: bytesPerRow, space: cs,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
-            throw RasterExportError.noCGImage
-        }
-        guard let image = ctx.makeImage() else { throw RasterExportError.noCGImage }
-        return try PngExporter.composite(labels: options.labels, onto: image)
     }
 
     // MARK: PDF
@@ -196,8 +122,8 @@ enum RasterExporter {
             if !moved { try? FileManager.default.removeItem(at: tmp) }
         }
         let fh = try FileHandle(forWritingTo: tmp)
-        let header = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 \(w) \(h)\n%%EndComments\n"
-            + "/picstr \(w * 3) string def\n\(w) \(h) 8 [\(w) 0 0 \(-h) 0 \(h)]\n{ currentfile picstr readhexstring pop } false 3 colorimage\n"
+        let header = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 \(w) \(h)\n%%LanguageLevel: 2\n%%Pages: 1\n%%EndComments\n"
+            + "%%Page: 1 1\ngsave\n/picstr \(w * 3) string def\n\(w) \(h) 8 [\(w) 0 0 \(-h) 0 \(h)]\n{ currentfile picstr readhexstring pop } false 3 colorimage\n"
         guard let headerData = header.data(using: .utf8) else { throw RasterExportError.noData }
         try fh.write(contentsOf: headerData)
         let tbl: [UInt8] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
@@ -219,7 +145,8 @@ enum RasterExporter {
             rowBuf.append(0x0A)
             try fh.write(contentsOf: rowBuf)
         }
-        guard let trailerData = "%%EOF\n".data(using: .utf8) else { throw RasterExportError.noData }
+        // Without showpage a printer gives out nothing; programs that place an EPS ignore it.
+        guard let trailerData = "grestore\nshowpage\n%%EOF\n".data(using: .utf8) else { throw RasterExportError.noData }
         try fh.write(contentsOf: trailerData)
         try fh.close()
         // replaceItem requires an existing destination. New exports therefore move

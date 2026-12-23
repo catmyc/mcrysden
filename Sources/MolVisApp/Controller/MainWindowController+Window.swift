@@ -27,8 +27,12 @@ extension MainWindowController {
         shell.stage.addBar(StatusBar(model: shell.model, state: state))
     }
 
-    /// Esc goes back one step. The other keys play the animation, if there is one.
     private func handleKey(_ event: NSEvent) -> Bool {
+        handlePlaybackKey(event) || canvas.navigate(with: event)
+    }
+
+    /// Esc goes back one step. The other keys play the animation, if there is one.
+    private func handlePlaybackKey(_ event: NSEvent) -> Bool {
         guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
         if event.keyCode == 53 { return clearSelection() }
         guard state.frameCount > 1 else { return false }

@@ -19,16 +19,21 @@ enum HelpContent {
 
     private static let mouse = Section(title: "Mouse and trackpad", rows: [
         Row(input: "Drag", effect: "Rotate the structure"),
-        Row(input: "Option-drag", effect: "Move the structure"),
-        Row(input: "Scroll or pinch", effect: "Zoom"),
+        Row(input: "Option-drag or Shift-drag", effect: "Move the structure"),
+        Row(input: "Scroll or pinch", effect: "Zoom in on what is under the pointer"),
+        Row(input: "Turn two fingers", effect: "Turn the picture"),
+        Row(input: "Double-click an atom", effect: "Bring it to the middle of the view"),
+        Row(input: "Double-click elsewhere", effect: "Show the whole structure"),
         Row(input: "Click an atom", effect: "Select it, or pick it for a measurement; click again to deselect"),
-        Row(input: "Right-drag", effect: "Move the plane of a slab"),
+        Row(input: "Right-drag", effect: "Move the structure or, if there is a slab, its lower plane"),
         Row(input: "Drop a file", effect: "Open it")
     ])
 
     private static let keys = Section(title: "Keys", rows: [
         Row(input: "Space", effect: "Play or pause the animation"),
-        Row(input: "← →", effect: "Previous or next frame"),
+        Row(input: "Arrows", effect: "Rotate the structure; with Option, move it; with Shift, turn the picture"),
+        Row(input: "+ −", effect: "Zoom in or out"),
+        Row(input: "← →", effect: "In an animation: previous or next frame"),
         Row(input: "Home, End", effect: "First or last frame"),
         Row(input: "Esc", effect: "Clear the selection, then stop measuring"),
         Row(input: "Arrows, Return, Esc", effect: "While editing a k-path: choose a point, add it, let go of it")

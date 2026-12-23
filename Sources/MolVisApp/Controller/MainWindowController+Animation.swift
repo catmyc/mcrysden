@@ -114,8 +114,7 @@ extension MainWindowController {
     /// Brillouin zone of the old frame, so the new frame gets the default camera.
     private func closeKPathEditor(for next: inout Scene) {
         let orthographic = reciprocalStructureOrthographic ?? state.orthographic
-        next.camera = next.defaultCamera()
-        next.camera.perspective = !orthographic
+        next.camera = next.defaultCamera(perspective: !orthographic)
         state.editKPathOnBZ = false
         state.show(next.displayMode, in: \.displayMode)
         state.show(next.showBrillouinZone, in: \.showBrillouinZone)

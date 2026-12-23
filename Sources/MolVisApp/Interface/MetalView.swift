@@ -7,9 +7,13 @@ protocol World: AnyObject {
     var scene: Scene { get set }
     var isReciprocalPathEditing: Bool { get }
     func setNeedsRender()
-    /// The camera actually used to render the scene (2D modes override with
-    /// identity rotation + ortho). Hit-testing must use this to match pixels.
+    /// The camera the scene is drawn with: the flat styles have no perspective.
+    /// Picking must use it to match the pixels.
     func renderCamera() -> Camera
+    /// Radius of what the camera was last fitted to. It sets how far the user can zoom.
+    var framedRadius: Float { get }
+    /// Shows the whole structure again, from the present direction.
+    func fitStructure()
     /// Toggle selection of one atom index (measurement-cap aware).
     func toggleSelection(_ index: Int)
     /// Adjust slab plane A distance by `delta` (right-drag): applies the new
@@ -114,6 +118,8 @@ final class MetalView: MTKView {
     weak var world: World?
     private var lastMouse: NSPoint?
     private var mouseDownPos: NSPoint?
+    /// For the second click of a double click, which takes back what the first one did.
+    private var selectionBeforeClick: (atoms: [Int], result: MeasurementResult?)?
     private var reciprocalHoverTrackingArea: NSTrackingArea?
     private var lastReciprocalHoverViewport: SIMD2<Float>?
     private var lastLogicalBoundsSize: CGSize?
@@ -129,12 +135,9 @@ final class MetalView: MTKView {
         NSAccessibility.post(element: element, notification: notification)
     }
 
-    /// VoiceOver and keyboard focus are meaningful only while the reciprocal
-    /// editor is active. Returning false outside that mode leaves normal view
-    /// focus and key handling to AppKit.
-    override var acceptsFirstResponder: Bool {
-        world?.isReciprocalPathEditing == true
-    }
+    /// A click takes the focus away from the text fields of the sidebar. The arrow keys then
+    /// turn the structure or, in the k-path editor, go from landmark to landmark.
+    override var acceptsFirstResponder: Bool { true }
 
     override init(frame: NSRect, device: MTLDevice?) {
         super.init(frame: frame, device: device)
@@ -288,164 +291,125 @@ final class MetalView: MTKView {
         super.mouseExited(with: e)
     }
 
-    override func mouseDown(with e: NSEvent) {
+    // MARK: - Mouse
+
+    override func mouseDown(with event: NSEvent) {
         clearReciprocalPathHover()
         // Defensive: ignore clicks delivered while a modal tracking loop is
         // active (e.g. the Open panel) so we never hit-test against a stale
         // scene or a zero-sized canvas.
-        guard let w = window, w.isVisible else { return }
-        if world?.isReciprocalPathEditing == true {
-            w.makeFirstResponder(self)
-        }
-        let p = convert(e.locationInWindow, from: nil)
-        lastMouse = p; mouseDownPos = p
+        guard let window, window.isVisible else { return }
+        window.makeFirstResponder(self)
+        let point = convert(event.locationInWindow, from: nil)
+        lastMouse = point
+        mouseDownPos = point
     }
-    override func mouseDragged(with e: NSEvent) {
-        let p = convert(e.locationInWindow, from: nil)
-        guard let last = lastMouse else { lastMouse = p; return }
-        let dx = Float(p.x - last.x), dy = Float(p.y - last.y)
-        lastMouse = p
-        guard let world else { return }
-        if e.modifierFlags.contains(.option) {
-            // Option-drag = PAN: translate the look-at center in the camera's
-            // right/up plane so a grabbed point follows the mouse ("grab and
-            // drag" semantics). The decomposed helpers below use the camera's
-            // EFFECTIVE projection (2D modes force identity rotation +
-            // orthographic), so pan tracks the rendered pixels exactly.
-            let is2D = world.scene.displayMode.is2D
-            let axes = MetalView.panAxes(camera: world.camera, is2D: is2D)
-            let wpp = MetalView.panWorldPerPixel(camera: world.camera, viewHeight: Float(bounds.height), is2D: is2D)
-            world.camera.center -= (axes.right * dx + axes.up * dy) * wpp
+
+    override func mouseDragged(with event: NSEvent) {
+        let movesStructure = !event.modifierFlags.isDisjoint(with: [.option, .shift])
+        drag(to: event, moving: movesStructure)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        lastMouse = nil
+        guard let down = mouseDownPos else { return }
+        mouseDownPos = nil
+        let point = convert(event.locationInWindow, from: nil)
+        guard hypot(point.x - down.x, point.y - down.y) < 5 else { return }   // a drag, not a click
+        click(at: point, count: event.clickCount)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        clearReciprocalPathHover()
+        lastMouse = convert(event.locationInWindow, from: nil)
+    }
+
+    /// Moves the plane of a slab if there is one, or else the structure.
+    override func rightMouseDragged(with event: NSEvent) {
+        guard world?.scene.slab != nil, let last = lastMouse else { return drag(to: event, moving: true) }
+        let point = convert(event.locationInWindow, from: nil)
+        lastMouse = point
+        world?.adjustSlabPlaneA(by: Float(point.y - last.y) * 0.05)
+    }
+
+    override func rightMouseUp(with event: NSEvent) {
+        lastMouse = nil
+    }
+
+    /// Turns or moves the structure with the pointer. Turning does not depend on the zoom: a drag
+    /// across the shorter side of the view is half a turn. A moved structure stays under the pointer.
+    private func drag(to event: NSEvent, moving: Bool) {
+        let point = convert(event.locationInWindow, from: nil)
+        defer { lastMouse = point }
+        guard let last = lastMouse, let world else { return }
+        let step = SIMD2<Float>(Float(point.x - last.x), Float(point.y - last.y))
+        guard step != .zero else { return }
+        if moving {
+            world.camera.move(by: step * world.renderCamera().unitsPerPoint(in: bounds.size))
         } else {
-            // Plain drag = ORBIT around the camera's current up/right axes rather
-            // than world-fixed axes: a horizontal drag rotates around what is
-            // currently the vertical direction on screen, and a vertical drag
-            // rotates around the horizontal direction — the intuitive "follow
-            // your mouse" behavior.
-            let R = float4x4(world.camera.rotation)
-            let viewRight = (R * SIMD4<Float>(1, 0, 0, 0)).xyz   // camera right → world
-            let viewUp    = (R * SIMD4<Float>(0, 1, 0, 0)).xyz   // camera up → world
-            let rotV = simd_quatf(angle: +dy * 0.01, axis: viewRight)
-            let rotH = simd_quatf(angle: -dx * 0.01, axis: viewUp)
-            world.camera.rotation = rotH * rotV * world.camera.rotation
+            let angle = step * (.pi / shorterSide)
+            world.camera.turn(right: angle.x, up: angle.y)
         }
         world.setNeedsRender()
     }
 
-    /// Pan basis (camera-right, camera-up) as world-space unit vectors. 2D
-    /// modes force an identity rotation in the renderer, so pan must match by
-    /// using world axes rather than the stored 3D rotation matrix.
-    static func panAxes(camera: Camera, is2D: Bool) -> (right: SIMD3<Float>, up: SIMD3<Float>) {
-        if is2D { return (SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0)) }
-        let R = float4x4(camera.rotation)
-        return ((R * SIMD4<Float>(1, 0, 0, 0)).xyz, (R * SIMD4<Float>(0, 1, 0, 0)).xyz)
-    }
+    private var shorterSide: Float { max(1, Float(min(bounds.width, bounds.height))) }
 
-    /// World units per screen pixel for panning. Perspective uses
-    /// `2 · distance · tan(fov/2)` over the viewport height (fov = π/4);
-    /// orthographic uses the projection's full visible height
-    /// `2 · max(1, distance)`. 2D modes render with the orthographic path
-    /// irrespective of the stored `camera.perspective`, so the orthographic
-    /// scale applies there even if a perspective camera is set.
-    static func panWorldPerPixel(camera: Camera, viewHeight: Float, is2D: Bool) -> Float {
-        let h = viewHeight > 0 ? viewHeight : 1
-        let d = max(1.0, camera.distance)
-        if is2D || !camera.perspective {
-            return (2.0 * d) / h
-        }
-        return (2.0 * d * tan(Float.pi / 8)) / h
-    }
+    // MARK: - Clicks
 
-    override func mouseUp(with e: NSEvent) {
-        guard let down = mouseDownPos else { return }
-        let up = convert(e.locationInWindow, from: nil)
-        let dist = hypot(up.x - down.x, up.y - down.y)
-        mouseDownPos = nil
-        guard dist < 5 else { return }   // a drag, not a click
-
-        let cw = bounds.width, ch = bounds.height
-        guard cw > 1, ch > 1 else { return }   // needs a drawable pixel area
-        // up.y is bottom-origin (AppKit); px/sy below are top-origin, so flip.
-        let px = Float(up.x), py = Float(ch) - Float(up.y)
-
-        // Reciprocal k-path edit mode (phase 2): offer the click to the BZ path
-        // handler BEFORE atom picking and BEFORE the atom-pick eligibility guard. The
-        // BZ editor must work even with the structure hidden or atoms empty (a user
-        // may focus on the BZ then), and in edit mode every click is consumed (so atom
-        // selection never occurs), whether or not it hits a landmark.
-        let click = SIMD2<Float>(px, py)
-        let viewport = SIMD2<Float>(Float(cw), Float(ch))
-        if world?.handleReciprocalPathClick(at: click, viewport: viewport) == true {
+    /// A click selects an atom. A double click brings the atom under the pointer, or else the whole
+    /// structure, into the middle of the view.
+    func click(at point: NSPoint, count: Int) {
+        guard bounds.width > 1, bounds.height > 1, let world else { return }
+        // The editor of the k-path works without a structure and takes every click.
+        let place = SIMD2<Float>(Float(point.x), Float(bounds.height - point.y))
+        let viewport = SIMD2<Float>(Float(bounds.width), Float(bounds.height))
+        guard !world.handleReciprocalPathClick(at: place, viewport: viewport) else { return }
+        let atom = self.atom(at: point)
+        guard count == 2 else {
+            selectionBeforeClick = (world.scene.selectedAtoms, world.scene.measurementResult)
+            if let atom { world.toggleSelection(atom.atom) }
             return
         }
-
-        // Project each atom to screen accounting for its on-screen radius AND
-        // depth: the click must land inside the rendered disk, and among
-        // overlapping atoms the closest to the camera wins. Hidden/empty
-        // structures are not pickable (matches the renderer's visibility gate).
-        guard let s = world?.scene, MetalView.hitTestEnabled(scene: s) else { return }
-        // Use the renderer's effective camera so the hit test matches the
-        // rendered image exactly (2D modes force identity rotation + ortho).
-        let cam = world!.renderCamera()
-        let view = cam.viewMatrix()
-        let proj = cam.projectionMatrix(aspect: Float(cw / ch))
-
-        var bestIdx = -1
-        var bestDepth = Float.infinity      // prefer nearest (smallest view -z)
-        // Capture once; clamp() below uses the current scene so cap changes
-        // mid-gesture still behave.
-        for (i, a) in s.atoms.enumerated() {
-            let worldPos = SIMD4<Float>(a.coord.x, a.coord.y, a.coord.z, 1)
-            let viewPos = (view * worldPos).xyz
-            let depth = -viewPos.z           // positive into screen (Metal: -z forward)
-            guard depth > 0.01 else { continue }   // behind camera
-            // Project the atom center to screen pixels.
-            let vp = view * worldPos
-            let clipC = proj * vp
-            guard abs(clipC.w) > 1e-10 else { continue }
-            let ndcC = clipC / clipC.w
-            let sx = (ndcC.x * 0.5 + 0.5) * Float(cw)
-            let sy = (1.0 - (ndcC.y * 0.5 + 0.5)) * Float(ch)
-            // Estimate projected radius (px): offset in view space along
-            // view-right by the atom's world radius, then project the
-            // offset point and measure the pixel separation.  Offsetting in
-            // view space keeps the direction perpendicular to the view axis.
-            let rWorld = atomWorldRadius(atomicNumber: a.atomicNumber, scale: s.atomScale, mode: s.displayMode)
-            let offView = vp + SIMD4<Float>(rWorld, 0, 0, 0)
-            let clipO = proj * offView
-            guard abs(clipO.w) > 1e-10 else { continue }
-            let ndcO = clipO / clipO.w
-            let ox = (ndcO.x * 0.5 + 0.5) * Float(cw)
-            let oy = (1.0 - (ndcO.y * 0.5 + 0.5)) * Float(ch)
-            let rScreen = sqrt((ox - sx) * (ox - sx) + (oy - sy) * (oy - sy))
-            let hitR = max(rScreen, 6)       // at least 6px so tiny atoms stay pickable
-            let d = sqrt((sx - px) * (sx - px) + (sy - py) * (sy - py))
-            if d <= hitR && depth < bestDepth { bestDepth = depth; bestIdx = i }
+        // The first click of the two has changed the selection.
+        if let before = selectionBeforeClick {
+            world.scene.selectedAtoms = before.atoms
+            world.scene.measurementResult = before.result
         }
-        if bestIdx >= 0 {
-            world?.toggleSelection(bestIdx)
-            world?.setNeedsRender()
-        }
+        bringToMiddle(atom)
     }
 
-    /// Distance multiplier for a pinch-gesture delta. Positive magnification
-    /// (zoom-in) reduces distance; the 0.5 damper keeps the gesture smooth. The raw
-    /// event value is clamped into a sane band and the resulting factor is then pinned
-    /// into [0.01, 2] so extreme / NaN / infinite events can never yield a zero,
-    /// negative, NaN, or infinite factor — any of which would corrupt the camera
-    /// distance. The 0.01 floor keeps an extreme-but-finite pinch from collapsing the
-    /// distance to a near-zero step (a de facto no-op that never reaches the target),
-    /// while leaving the normal 0.5 damped range untouched. A non-finite event is
-    /// treated as a no-op (factor 1.0). The view's `magnify(with:)` multiplies
-    /// `camera.distance` by the factor and the renderer clamps the result to a minimum
-    /// of 2.
-    static func clampedMagnification(_ raw: Float) -> Float {
-        guard raw.isFinite else { return 0 }
-        return min(2 - Float.ulpOfOne, max(-2, raw))
+    private func bringToMiddle(_ atom: DisplayedAtom?) {
+        clearReciprocalPathHover()
+        guard let world else { return }
+        guard let atom else { return world.fitStructure() }
+        world.camera.center = atom.position
+        world.setNeedsRender()
     }
 
-    static func magnifyFactor(for magnification: Float) -> Float {
-        max(0.01, 1.0 - clampedMagnification(magnification) * 0.5)
+    /// The atom that is seen at this place, which can be the copy of an atom on the border of the
+    /// cell. Small atoms can be hit within 6 points. Hidden atoms cannot be picked.
+    func atom(at point: NSPoint) -> DisplayedAtom? {
+        guard let world, MetalView.hitTestEnabled(scene: world.scene) else { return nil }
+        let scene = world.scene
+        let camera = world.renderCamera()
+        let view = camera.viewMatrix()
+        let size = SIMD2<Float>(Float(bounds.width), Float(bounds.height))
+        let projection = camera.projectionMatrix(aspect: size.x / size.y)
+        let target = SIMD2<Float>(Float(point.x), Float(point.y))
+        var nearest: (atom: DisplayedAtom, depth: Float)?
+        for atom in scene.displayedAtoms() {
+            let seen = view * SIMD4<Float>(atom.position, 1)
+            let clip = projection * seen
+            let depth = -seen.z
+            guard depth > 0.01, clip.w > 1e-6, depth < nearest?.depth ?? .infinity else { continue }
+            let place = SIMD2<Float>(clip.x, clip.y) / clip.w
+            let pixels = (place * 0.5 + 0.5) * size
+            let radius = scene.drawnRadius(of: scene.atoms[atom.atom].atomicNumber)
+            let reach = radius * projection.columns.1.y / clip.w * size.y / 2
+            if simd_distance(pixels, target) <= max(reach, 6) { nearest = (atom, depth) }
+        }
+        return nearest?.atom
     }
 
     /// Whether atom picking is enabled for this scene: requires atoms present
@@ -455,74 +419,96 @@ final class MetalView: MTKView {
         scene.atoms.count > 0 && scene.showStructure
     }
 
-    /// World-radius of an atom matching what the renderer draws, so the hit
-    /// test uses the disk the user actually sees.
-    private func atomWorldRadius(atomicNumber: Int, scale: Float, mode: DisplayMode) -> Float {
-        switch mode {
-        case .spaceFill: return ElementTable.vdwRadius(atomicNumber)
-        case .wireFrame: return 0.06
-        case .polyhedral: return 0.12
-        default: return ElementTable.covalentRadius(atomicNumber) * scale
-        }
-    }
+    // MARK: - Zoom and roll
 
-    override func rightMouseDragged(with e: NSEvent) {
-        // slab distance adjust if slab active: route through the controller so
-        // the slab is actually re-applied (atoms filtered), not just a bare field.
-        let p = convert(e.locationInWindow, from: nil)
-        let delta = Float(p.y - (lastMouse?.y ?? p.y)) * 0.05
-        lastMouse = p
-        world?.adjustSlabPlaneA(by: delta)
-    }
-    override func rightMouseDown(with e: NSEvent) {
+    /// Enlarges the picture `factor` times around a point of the view, or around its middle.
+    func zoom(by factor: Float, at point: NSPoint? = nil) {
+        guard let world, factor.isFinite, factor > 0, factor != 1 else { return }
         clearReciprocalPathHover()
-        lastMouse = convert(e.locationInWindow, from: nil)
-    }
-    override func rightMouseUp(with e: NSEvent) {
-        lastMouse = nil
-    }
-
-    /// Apply a zoom factor accepted by one of the gesture handlers. A neutral
-    /// factor remains a render-only no-op, while an actual zoom invalidates
-    /// reciprocal-space hover before changing the camera.
-    func applyZoom(factor: Float) {
-        if factor != 1 {
-            clearReciprocalPathHover()
+        var place = SIMD2<Float>.zero
+        if let point {
+            let fromMiddle = SIMD2<Float>(Float(point.x - bounds.midX), Float(point.y - bounds.midY))
+            place = fromMiddle * world.renderCamera().unitsPerPoint(in: bounds.size)
         }
-        world?.camera.distance = max(2, (world?.camera.distance ?? 20) * factor)
-        world?.setNeedsRender()
+        world.camera.zoom(by: factor, at: place, within: world.camera.zoomLimits(radius: world.framedRadius))
+        world.setNeedsRender()
     }
 
-    /// Apply a scroll delta after validating the value that will affect the
-    /// camera. Keeping the guard here makes malformed scroll input a complete
-    /// no-op before hover or camera state is touched.
-    func applyScrollZoom(delta: CGFloat) {
-        guard let factor = MetalView.scrollZoomFactor(delta) else { return }
-        applyZoom(factor: factor)
+    /// Zooms to the pointer: in when the fingers or the wheel move away from the user, whatever
+    /// the system setting for the scroll direction. The rest of a flick is ignored, so that the
+    /// picture stands still as soon as the fingers leave the trackpad.
+    override func scrollWheel(with event: NSEvent) {
+        guard event.momentumPhase.isEmpty else { return }
+        let away = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+        let factor = MetalView.zoomFactor(scrolling: Float(away), isPrecise: event.hasPreciseScrollingDeltas)
+        zoom(by: factor, at: convert(event.locationInWindow, from: nil))
     }
 
-    override func scrollWheel(with e: NSEvent) {
-        // A non-finite scrolling delta (garbage trackpad event) would make the
-        // factor NaN/Inf and corrupt camera.distance, so treat it as a no-op.
-        // Swift's `max(2, x)` collapses NaN to 2 but NOT Inf, so guard explicitly.
-        applyScrollZoom(delta: e.scrollingDeltaY)
+    /// A trackpad reports points and a wheel reports steps. One step enlarges by 7.5 %, as in
+    /// XCrySDen; fast turning is limited, because macOS speeds it up a lot.
+    static func zoomFactor(scrolling delta: Float, isPrecise: Bool) -> Float {
+        guard delta.isFinite else { return 1 }
+        let steps = isPrecise ? delta / 15 : min(max(delta, -5), 5)
+        return pow(1.075, min(max(steps, -20), 20))
     }
 
-    /// Distance scale factor for a scroll delta, or `nil` for a non-finite delta
-    /// (a malformed trackpad event that must NOT corrupt the camera distance to
-    /// NaN/Inf). Mirrors the `magnifyFactor`/`clampedMagnification` seam.
-    static func scrollZoomFactor(_ delta: CGFloat) -> Float? {
-        guard delta.isFinite else { return nil }
-        // A finite CGFloat (e.g. CGFloat.greatestFiniteMagnitude) can overflow the
-        // Float conversion and yield ±infinity, which scrollWheel would multiply
-        // into the camera distance. Guard on the factor that is actually used.
-        let factor = Float(1.0 + delta * 0.001)
-        guard factor.isFinite else { return nil }
-        return factor
+    /// The structure keeps its place between the fingers.
+    override func magnify(with event: NSEvent) {
+        zoom(by: MetalView.zoomFactor(pinching: Float(event.magnification)),
+             at: convert(event.locationInWindow, from: nil))
     }
-    override func magnify(with e: NSEvent) {
-        let factor = MetalView.magnifyFactor(for: Float(e.magnification))
-        applyZoom(factor: factor)
+
+    static func zoomFactor(pinching magnification: Float) -> Float {
+        guard magnification.isFinite else { return 1 }
+        return min(max(1 + magnification, 0.5), 2)
+    }
+
+    /// A double tap with two fingers does the same as a double click.
+    override func smartMagnify(with event: NSEvent) {
+        guard world?.isReciprocalPathEditing == false else { return }
+        bringToMiddle(atom(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func rotate(with event: NSEvent) {
+        guard let world, event.rotation.isFinite else { return }
+        clearReciprocalPathHover()
+        world.camera.roll(by: event.rotation * .pi / 180)
+        world.setNeedsRender()
+    }
+
+    // MARK: - Keys
+
+    /// Arrow keys turn the structure, with Option they move it, and with Shift they turn the
+    /// picture. Plus and minus zoom. Returns false for every other key.
+    func navigate(with event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard !isHidden, modifiers.isDisjoint(with: [.command, .control]) else { return false }
+        switch event.characters {
+        case "+", "=": zoom(by: 1.25)
+        case "-": zoom(by: 0.8)
+        default:
+            guard let world, let direction = MetalView.direction(of: event.specialKey) else { return false }
+            clearReciprocalPathHover()
+            if modifiers == .option {
+                world.camera.move(by: direction * world.renderCamera().halfShorterSide / 10)
+            } else if modifiers == .shift {
+                world.camera.roll(by: -direction.x * .pi / 36)
+            } else {
+                world.camera.turn(right: direction.x * .pi / 36, up: direction.y * .pi / 36)
+            }
+            world.setNeedsRender()
+        }
+        return true
+    }
+
+    private static func direction(of key: NSEvent.SpecialKey?) -> SIMD2<Float>? {
+        switch key {
+        case .leftArrow: return SIMD2<Float>(-1, 0)
+        case .rightArrow: return SIMD2<Float>(1, 0)
+        case .upArrow: return SIMD2<Float>(0, 1)
+        case .downArrow: return SIMD2<Float>(0, -1)
+        default: return nil
+        }
     }
 
     override func keyDown(with event: NSEvent) {

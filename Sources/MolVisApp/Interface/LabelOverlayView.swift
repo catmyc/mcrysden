@@ -187,6 +187,70 @@ final class LabelOverlayView: NSView {
         path.stroke()
     }
 
+    /// Draws labels into a picture that is `scale` times as large as the view they were placed for.
+    static func draw(_ labels: [Label], in context: CGContext, size: CGSize, scale: CGFloat) {
+        context.saveGState()
+        // Labels are placed from the top left corner.
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+        let bounds = NSRect(x: 0, y: 0, width: size.width / scale, height: size.height / scale)
+        for label in labels { draw(label, in: bounds) }
+        NSGraphicsContext.current?.flushGraphics()
+        context.restoreGState()
+    }
+
+    /// The same label as SVG elements.
+    static func svg(_ label: Label) -> String {
+        if label.style == .scaleIndicator && validBarWidth(for: label) == nil { return "" }
+        let rect = drawingRect(for: label)
+        var elements = ""
+        if hasBackground(for: label.style) {
+            elements += "<rect \(svgFrame(rect)) rx=\"\(svgNumber(cornerRadius(for: label.style)))\""
+            elements += svgPaint("fill", backgroundColor(for: label)) + svgPaint("stroke", borderColor(for: label)) + "/>\n"
+        }
+        let textRect = textDrawingRect(for: label, in: rect)
+        let font = Self.font(for: label.style)
+        let weight = NSFontManager.shared.traits(of: font).contains(.boldFontMask) ? "bold" : "normal"
+        // SVG places the baseline, AppKit the top of the line.
+        elements += "<text x=\"\(svgNumber(textRect.minX))\" y=\"\(svgNumber(textRect.minY + font.ascender))\""
+        elements += " font-family=\"-apple-system, Helvetica, Arial, sans-serif\" font-size=\"\(svgNumber(font.pointSize))\""
+        elements += " font-weight=\"\(weight)\"" + svgPaint("fill", textColor(for: label))
+        if label.style != .selectedRouteNode {
+            // Stands for the soft shadow, which keeps the text readable on every color.
+            elements += " stroke=\"#000000\" stroke-opacity=\"0.35\" stroke-width=\"2\" paint-order=\"stroke\""
+        }
+        elements += " xml:space=\"preserve\">\(xmlEscaped(label.symbol))</text>\n"
+        guard let barWidth = validBarWidth(for: label) else { return elements }
+        let y = textRect.maxY + scaleBarGap + scaleTickHeight / 2
+        let (left, right) = (svgNumber(textRect.minX), svgNumber(textRect.minX + barWidth))
+        let (top, bottom) = (svgNumber(y - scaleTickHeight / 2), svgNumber(y + scaleTickHeight / 2))
+        let bar = "M \(left) \(top) V \(bottom) M \(left) \(svgNumber(y)) H \(right) M \(right) \(top) V \(bottom)"
+        return elements + "<path d=\"\(bar)\" fill=\"none\" stroke-width=\"\(svgNumber(scaleBarLineWidth))\""
+            + svgPaint("stroke", textColor(for: label)) + "/>\n"
+    }
+
+    private static func svgFrame(_ rect: NSRect) -> String {
+        "x=\"\(svgNumber(rect.minX))\" y=\"\(svgNumber(rect.minY))\" "
+            + "width=\"\(svgNumber(rect.width))\" height=\"\(svgNumber(rect.height))\""
+    }
+
+    private static func svgPaint(_ name: String, _ color: NSColor) -> String {
+        let rgb = color.usingColorSpace(.deviceRGB) ?? .black
+        let parts = [rgb.redComponent, rgb.greenComponent, rgb.blueComponent].map { Int(($0 * 255).rounded()) }
+        let hex = String(format: "#%02x%02x%02x", parts[0], parts[1], parts[2])
+        return " \(name)=\"\(hex)\" \(name)-opacity=\"\(svgNumber(rgb.alphaComponent))\""
+    }
+
+    private static func svgNumber(_ value: CGFloat) -> String { String(format: "%.2f", value) }
+
+    private static func xmlEscaped(_ text: String) -> String {
+        text.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard !labels.isEmpty else { return }
         for label in labels {
@@ -345,7 +409,7 @@ final class LabelOverlayView: NSView {
             options: multilineTextOptions,
             attributes: attributes
         )
-        let font = font(for: label.style)
+        let font = Self.font(for: label.style)
         let lineHeight = font.ascender - font.descender + font.leading
         return CGSize(width: ceil(max(0, measured.width)),
                       height: ceil(max(lineHeight, measured.height)))

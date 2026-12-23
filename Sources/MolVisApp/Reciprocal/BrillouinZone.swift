@@ -856,8 +856,10 @@ struct BZPresentation {
 
         let aspect = viewport.x / viewport.y
         guard aspect.isFinite, aspect > 0 else { return nil }
-        let horizontalNDC = aspect * padding
-        guard horizontalNDC.isFinite, horizontalNDC > 0 else { return nil }
+        // The camera distance refers to the shorter side of the viewport.
+        let horizontalNDC = max(1, aspect) * padding
+        let verticalNDC = max(1, 1 / aspect) * padding
+        guard horizontalNDC.isFinite, verticalNDC.isFinite else { return nil }
 
         let nearPlane: Float = 0.1
         let farPlane: Float = 1000
@@ -875,7 +877,7 @@ struct BZPresentation {
             minZ = min(minZ, local.z)
             maxZ = max(maxZ, local.z)
             let xRequirement = abs(local.x) / horizontalNDC
-            let yRequirement = abs(local.y) / padding
+            let yRequirement = abs(local.y) / verticalNDC
             guard xRequirement.isFinite, yRequirement.isFinite else { return nil }
             requiredHalfHeight = max(requiredHalfHeight, xRequirement, yRequirement)
         }
@@ -889,7 +891,7 @@ struct BZPresentation {
             var distance = max(safeNear + maxZ, safeNear)
             for local in localVertices {
                 let xDistance = focal * abs(local.x) / horizontalNDC
-                let yDistance = focal * abs(local.y) / padding
+                let yDistance = focal * abs(local.y) / verticalNDC
                 guard xDistance.isFinite, yDistance.isFinite else { return nil }
                 distance = max(distance, local.z + xDistance, local.z + yDistance)
             }

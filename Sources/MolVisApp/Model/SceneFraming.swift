@@ -1,73 +1,145 @@
 import Foundation
 import simd
 
-/// Bounds of the displayed content and the camera that frames it. This is the
-/// only place that decides default framing, so the window and every exporter agree.
+/// The camera of a scene that is shown for the first time. This is the only place that
+/// decides about it, so the window, the exporters and the thumbnails agree.
 extension Scene {
+    /// Shows everything that is drawn, from a direction that shows its shape.
+    func defaultCamera(perspective: Bool = false) -> Camera {
+        let bounds = drawnBounds()
+        var camera = Camera()
+        camera.perspective = perspective
+        camera.center = bounds.center
+        camera.rotation = firstDirection(size: bounds.size)
+        camera.fit(radius: bounds.radius)
+        return camera
+    }
+
+    /// A ball around everything that is drawn. Unlike a box, it needs the same room from
+    /// every direction, so no corner leaves the picture when the structure is turned.
+    func framingSphere() -> (center: SIMD3<Float>, radius: Float) {
+        let bounds = drawnBounds()
+        return (bounds.center, bounds.radius)
+    }
+
+    private func drawnBounds() -> DrawnBounds {
+        // The picture shows at least 4 Å of a structure, or a single atom would fill it.
+        // Reciprocal space has other units.
+        DrawnBounds(drawnParts(), smallestRadius: atoms.isEmpty ? 1e-3 : 2)
+    }
+
+    /// Everything that is drawn, as balls: the atoms with their radii, and the corners of
+    /// the rest with radius 0.
+    private func drawnParts() -> [SIMD4<Float>] {
+        var corners: [SIMD3<Float>] = []
+        if showCellFrame, let cellBox { corners += cellBox.corners }
+        if showIsoSurface, let scalarField { corners += scalarField.corners(beyond: abs(isoLevel)) }
+        if showFermiSurface, let band = fermiSurface?.bands.first { corners += band.corners }
+        if showColorPlane, let grid2D { corners += grid2D.corners }
+        var parts = corners.map { SIMD4<Float>($0, 0) }
+        if showBrillouinZone, cell != nil {
+            let radius = Float(BZPresentation.fixedDisplayHalfExtent)
+            parts.append(SIMD4<Float>(cellBox?.center ?? centroid, radius))
+        }
+        // A hidden structure still gives the scale when there is nothing else to see.
+        if showStructure || parts.isEmpty { parts += atomBalls() }
+        return parts
+    }
+
+    private func atomBalls() -> [SIMD4<Float>] {
+        displayedAtoms().map { SIMD4<Float>($0.position, drawnRadius(of: atoms[$0.atom].atomicNumber)) }
+    }
+
+    /// Radius in Å with which the current style draws an atom; 0 for dots of a fixed size.
+    func drawnRadius(of atomicNumber: Int) -> Float {
+        switch displayMode {
+        case .spaceFill:
+            return AtomSchemeMetrics.elementVdwRadius(z: atomicNumber, overrides: elementOverrides)
+        case .ballStick, .ballStick2D:
+            return atomScale * AtomSchemeMetrics.elementCovalentRadius(z: atomicNumber, overrides: elementOverrides)
+        case .wireFrame: return bondRadius
+        case .polyhedral: return 0.12   // no ball, but its corner of a polyhedron can be clicked
+        case .line2D, .point2D: return 0
+        }
+    }
+
     var centroid: SIMD3<Float> {
-        guard !atoms.isEmpty else { return SIMD3(0,0,0) }
-        var sum = SIMD3<Float>.zero
-        for a in atoms { sum += a.coord }
+        guard !atoms.isEmpty else { return .zero }
+        let sum = atoms.reduce(SIMD3<Float>.zero) { $0 + $1.coord }
         return sum / Float(atoms.count)
     }
 
-    func boundingSphere() -> (center: SIMD3<Float>, radius: Float) {
-        let c = centroid
-        var r: Float = 0
-        for a in atoms { r = max(r, distance(a.coord, c)) }
-        return (c, r)
+    /// Size of the atoms and grids without their surroundings, for the reach of the fog.
+    func boundingSphereRadius() -> Float {
+        var points = atoms.map(\.coord)
+        if let scalarField { points += scalarField.corners }
+        if let band = fermiSurface?.bands.first { points += band.corners }
+        let bounds = DrawnBounds(points.map { SIMD4<Float>($0, 0) }, smallestRadius: 0)
+        return simd_length(bounds.size) / 2
+    }
+}
+
+/// The extent of a number of balls.
+private struct DrawnBounds {
+    private(set) var center = SIMD3<Float>.zero
+    private(set) var size = SIMD3<Float>.zero
+    /// Of the smallest ball around `center` that holds all others.
+    private(set) var radius: Float
+
+    init(_ balls: [SIMD4<Float>], smallestRadius: Float) {
+        radius = smallestRadius
+        var low = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var high = -low
+        for ball in balls where ball.xyz.isFinite {
+            low = simd_min(low, ball.xyz - ball.w)
+            high = simd_max(high, ball.xyz + ball.w)
+        }
+        guard low.x <= high.x else { return }
+        center = (low + high) / 2
+        size = high - low
+        for ball in balls where ball.xyz.isFinite {
+            radius = max(radius, simd_distance(ball.xyz, center) + ball.w)
+        }
+    }
+}
+
+private extension ScalarField {
+    var corners: [SIMD3<Float>] {
+        corners(from: .zero, to: SIMD3<Int>(nx, ny, nz) &- 1)
     }
 
-    /// Camera framing sphere that covers BOTH the atoms AND any volumetric grid
-    /// (scalar field or Fermi surface). A structure-less file (e.g. a BXSF with
-    /// only a Fermi grid) would otherwise frame a zero-radius point at the origin
-    /// and the surface would render invisibly tiny. The grid extent is derived
-    /// from its span vectors: sample (0,0,0)==origin, (nx,ny,nz)==origin+sum(vec).
-    func framingSphere() -> (center: SIMD3<Float>, radius: Float) {
-        var minCorner = SIMD3<Float>(repeating: Float.greatestFiniteMagnitude)
-        var maxCorner = SIMD3<Float>(repeating: -Float.greatestFiniteMagnitude)
-        var hasAny = false
-        for a in atoms {
-            minCorner = min(minCorner, a.coord); maxCorner = max(maxCorner, a.coord); hasAny = true
-        }
-        func incorporate(_ o: SIMD3<Float>, _ v: [SIMD3<Float>]) {
-            // The grid occupies the parallelepiped whose 8 corners are
-            // o + i*v[0] + j*v[1] + k*v[2] for i,j,k in {0,1}. When a span vector has
-            // negative components (e.g. RhBulkFcc) the min corner is NOT origin but
-            // origin plus the summed negative extents, so accumulate per-axis.
-            var mn = o, mx = o
-            for corner in [(0,0,0),(1,0,0),(0,1,0),(0,0,1),(1,1,0),(1,0,1),(0,1,1),(1,1,1)] {
-                let p0 = o + v[0] * Float(corner.0)
-                let p1 = p0 + v[1] * Float(corner.1)
-                let p  = p1 + v[2] * Float(corner.2)
-                mn = min(mn, p); mx = max(mx, p)
+    /// The corners of the part of the grid with all values beyond ±`level`. An isosurface
+    /// often fills only the middle of its grid.
+    func corners(beyond level: Float) -> [SIMD3<Float>] {
+        let size = SIMD3<Int>(nx, ny, nz)
+        // About fifty places along every axis are enough to see where the surface ends.
+        let step = pointwiseMax(size / 50, SIMD3<Int>(repeating: 1))
+        var low = size
+        var high = SIMD3<Int>(repeating: -1)
+        for iz in stride(from: 0, to: nz, by: step.z) {
+            for iy in stride(from: 0, to: ny, by: step.y) {
+                for ix in stride(from: 0, to: nx, by: step.x) where abs(value(ix, iy, iz)) >= level {
+                    low = pointwiseMin(low, SIMD3<Int>(ix, iy, iz))
+                    high = pointwiseMax(high, SIMD3<Int>(ix, iy, iz))
+                }
             }
-            minCorner = min(minCorner, mn); maxCorner = max(maxCorner, mx); hasAny = true
         }
-        if let f = scalarField { incorporate(f.origin, f.vec) }
-        if let fs = fermiSurface, let b = fs.bands.first { incorporate(b.origin, b.vec) }
-        guard hasAny else { return (SIMD3<Float>.zero, 0) }
-        let center = (minCorner + maxCorner) * 0.5
-        let radius = distance(maxCorner, minCorner) * 0.5
-        return (center, radius)
+        guard high.x >= 0 else { return corners }
+        return corners(from: pointwiseMax(low &- step, .zero), to: pointwiseMin(high &+ step, size &- 1))
     }
 
-    /// Camera that frames both atoms AND any volumetric grid, used as the single
-    /// The radius of the scene's framing sphere (atoms + any volumetric grid).
-    /// Used to compute depth-cueing ranges. Returns 0 for an empty scene.
-    func boundingSphereRadius() -> Float { framingSphere().radius }
+    private func corners(from low: SIMD3<Int>, to high: SIMD3<Int>) -> [SIMD3<Float>] {
+        [low.x, high.x].flatMap { x in
+            [low.y, high.y].flatMap { y in
+                [low.z, high.z].map { z in worldPosition(x, y, z) }
+            }
+        }
+    }
+}
 
-    /// Camera that frames both atoms AND any volumetric grid, used as the single
-    /// source of truth by the live window and both exporters. Atomic scenes are in
-    /// Å (floored at 8); reciprocal-space grids (BXSF) span only ~0.2 units, so the
-    /// floor would leave the camera way too far and the surface invisibly small — fit
-    /// those tightly. This guarantees a structure-less BXSF exports at the framing it
-    /// displays as in the GUI.
-    func defaultCamera() -> Camera {
-        var c = Camera()
-        let (cen, r) = framingSphere()
-        c.center = cen
-        c.distance = atoms.isEmpty ? max(0.5, r * 3) : max(8, r * 3)
-        return c
+private extension Grid2D {
+    var corners: [SIMD3<Float>] {
+        guard vec.count >= 2 else { return [origin] }
+        return [origin, origin + vec[0], origin + vec[1], origin + vec[0] + vec[1]]
     }
 }

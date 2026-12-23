@@ -51,8 +51,7 @@ extension MainWindowController {
         }
         if change.displayedAtoms || change.vacuum { refreshAtomTable() }
 
-        guard finishKPathEditorTransition(editor, previousMode: previous.displayMode,
-                                          projectionChanged: projectionChanged) else { return }
+        guard finishKPathEditorTransition(editor, projectionChanged: projectionChanged) else { return }
         if editor != .none || previous.displayMode != scene.displayMode {
             refreshStandardCrystalViewAvailability()
         }
@@ -190,13 +189,12 @@ extension MainWindowController {
     /// Follows a change of the displayed atoms: moves the centre and scales the distance, but keeps
     /// the user's rotation. `applyCameraForNewSceneIfNeeded` would reset the rotation.
     private func recenterCamera(from previous: Scene) {
-        let oldRadius = previous.boundingSphereRadius()
-        let newRadius = scene.boundingSphereRadius()
+        let sphere = scene.framingSphere()
         var moved = camera
-        moved.center = scene.framingSphere().center
-        // A slab can hide every atom. Keep the distance then, or the camera could never recover.
-        if oldRadius > 0, newRadius > 0 { moved.distance *= newRadius / oldRadius }
+        moved.center = sphere.center
+        moved.distance *= sphere.radius / previous.framingSphere().radius
         camera = moved
+        live.framedRadius = sphere.radius
     }
 
     /// Replacing the whole route (default, undo, clear) can leave the selected node out of range.
@@ -286,8 +284,8 @@ extension MainWindowController {
         return true
     }
 
-    /// The editor needs the Brillouin zone, its landmark crosses, and a camera that can orbit: the
-    /// two-dimensional modes ignore rotation. Runs before the sidebar is pushed into the scene.
+    /// The editor needs the Brillouin zone, its landmark crosses, and a style with depth. Runs before
+    /// the sidebar is pushed into the scene.
     private func prepareSceneForKPathEditor() {
         renderer?.showBZLandmarks = state.editKPathOnBZ
         guard state.editKPathOnBZ else { return }
@@ -300,16 +298,13 @@ extension MainWindowController {
         var perspective = !state.orthographic
         if leavingEditor, let saved = reciprocalStructureCamera { perspective = saved.perspective }
         guard camera.perspective != perspective else { return false }
-        camera.perspective = perspective
+        camera.setPerspective(perspective)
         return true
     }
 
-    /// Frames the scene for the new mode, the Brillouin zone for the editor, or restores the saved
-    /// camera. Returns false when the editor had to be rejected.
-    private func finishKPathEditorTransition(_ transition: KPathEditorTransition, previousMode: DisplayMode,
-                                             projectionChanged: Bool) -> Bool {
-        // After the geometry changes, so that the camera fits the final structure.
-        if transition != .leaving { reframeForDisplayMode(previous: previousMode) }
+    /// Frames the Brillouin zone for the editor, or restores the camera from before. Returns false when
+    /// the editor had to be rejected.
+    private func finishKPathEditorTransition(_ transition: KPathEditorTransition, projectionChanged: Bool) -> Bool {
         // Frame the zone once on entry, and again when the projection changes the distance it needs.
         if transition == .entering || (projectionChanged && state.editKPathOnBZ) {
             guard frameReciprocalEditor() else {

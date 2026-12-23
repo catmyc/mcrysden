@@ -18,17 +18,9 @@ extension MainWindowController {
         state.syncCameraBookmarkSlots(installed)
     }
 
-    func renderCamera() -> Camera {
-        // Mirror Renderer.encode: 2D display modes force identity rotation and
-        // orthographic projection so the hit-test projects to the same pixels.
-        if scene.displayMode.is2D {
-            var cam = camera
-            cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-            cam.perspective = false
-            return cam
-        }
-        return camera
-    }
+    func renderCamera() -> Camera { camera.drawn(as: scene.displayMode) }
+
+    var framedRadius: Float { live.framedRadius }
 
     func cameraBookmarkSlotIsValid(_ slot: Int) -> Bool {
         cameraBookmarks.indices.contains(slot) && slot < CameraBookmark.slotCount
@@ -87,9 +79,20 @@ extension MainWindowController {
     }
 
     func applyCameraForNewSceneIfNeeded() {
-        // The scene owns the canonical default-framing rule (atoms AND grid); use it
-        // so the window, PNG export and vector export all agree on framing.
-        camera = scene.defaultCamera()
+        frameScene(from: nil)
+    }
+
+    func fitStructure() {
+        frameScene(from: camera.rotation)
+    }
+
+    /// The scene decides about the framing, so the window and the exports agree. The projection
+    /// is the user's choice. Everything is set before the picture is drawn.
+    private func frameScene(from rotation: simd_quatf?) {
+        var framed = scene.defaultCamera(perspective: !state.orthographic)
+        if let rotation { framed.rotation = rotation }
+        camera = framed
+        live.framedRadius = framed.fittingRadius
         setNeedsRender()
     }
 
@@ -108,7 +111,6 @@ extension MainWindowController {
     @discardableResult
     func alignToStandardCrystalView(_ view: StandardCrystalView) -> Bool {
         guard !state.editKPathOnBZ, !lastEditKPathOnBZ,
-              !state.displayMode.is2D, !scene.displayMode.is2D,
               let cell = scene.cell,
               Camera.standardCrystalViewUnavailableReason(cell: cell) == nil else {
             refreshStandardCrystalViewAvailability()
@@ -150,41 +152,10 @@ extension MainWindowController {
         renderer?.selectedKPathNode = nil
     }
 
-    /// Reset the view: reframe the camera on the structure (center on the
-    /// centroid, distance fit to the bounding sphere, rotation cleared) — the
-    /// same framing a freshly-opened file gets (spec §6).
-    ///
-    /// NOTE (per user request): this intentionally resets the CAMERA only —
-    /// lighting, background and the display mode are preserved. The brief asked
-    /// for "reframe only", and other tests depend on resetView() not touching
-    /// appearance state. Reset lighting/background separately via the sidebar.
+    /// Shows the scene like a file that was just opened. Only the camera changes: the style, the
+    /// lighting, the background and the projection stay as the user has set them.
     func resetView() {
         clearTransientViewHighlights()
-        camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         applyCameraForNewSceneIfNeeded()
-        // applyCameraForNewSceneIfNeeded() replaces the camera with
-        // scene.defaultCamera(), whose projection defaults to orthographic — restore
-        // the user's choice from state.orthographic, exactly as reframeForDisplayMode
-        // does on a real 2D↔3D transition.
-        camera.perspective = !state.orthographic
-    }
-
-    /// Reframe the camera when the display mode changes so the structure always
-    /// fills the viewport.  The 2D path uses a fixed identity rotation + orthographic
-    /// projection but keeps the user's distance/orientation, while 3D uses the
-    /// orbit camera — both derive their center and scale from the structure's
-    /// bounding sphere so a switch never produces a tiny off-centre blob.
-    ///
-    /// Same-mode changes (e.g. ballStick↔spaceFill, or line2D↔point2D) do NOT
-    /// reframe — only a real 2D↔3D transition does. The projection choice
-    /// (perspective vs orthographic, driven by `state.orthographic`) is preserved
-    /// across the transition: `applyCameraForNewSceneIfNeeded` resets the camera
-    /// to the framing default (always orthographic), so we restore the user's
-    /// projection afterward.
-    func reframeForDisplayMode(previous: DisplayMode) {
-        guard previous.is2D != scene.displayMode.is2D else { return }
-        clearReciprocalHover()
-        applyCameraForNewSceneIfNeeded()
-        camera.perspective = !state.orthographic
     }
 }

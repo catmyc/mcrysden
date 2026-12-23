@@ -24,19 +24,8 @@ internal struct ScaleIndicator: Equatable {
         }
 
         let viewportHeight = Double(viewport.y)
-        let distance = Double(validatedCamera.distance)
-        let verticalSpan: Double
-
-        if validatedCamera.perspective {
-            // The scale is evaluated on the plane through the camera center,
-            // at `distance` from the eye, using the same 45-degree FOV as the
-            // camera projection matrix.
-            verticalSpan = 2.0 * distance * tan(Double.pi / 8.0)
-        } else {
-            // This is the vertical extent used by Camera.projectionMatrix.
-            verticalSpan = 2.0 * max(1.0, distance)
-        }
-
+        // In a perspective view the scale holds at the depth of the center.
+        let verticalSpan = 2.0 * Double(validatedCamera.halfHeight(aspect: viewport.x / viewport.y))
         guard verticalSpan.isFinite, verticalSpan > 0 else { return nil }
 
         let pixelsPerAngstrom = viewportHeight / verticalSpan

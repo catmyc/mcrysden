@@ -17,17 +17,7 @@ import simd
 ///   - labels (element symbols, route nodes, scale indicator) as true text.
 ///
 /// EPS / PS are not handled here: they stay raster-backed via `RasterExporter`.
-enum TrueVectorExportError: Error {
-    case noGPU, noTex, noCGImage, noContext, noData, unsupported,
-         noQueue, noCommandBuffer, encodeFailed, commandBufferError(Error?)
-}
-
-/// Thrown when an export size is non-finite, non-positive, exceeds the per-axis
-/// cap, or overflows the total-pixel ceiling. Mirrors RasterExporter's
-/// validation so absurd sizes throw instead of trapping on the Int cast.
 enum TrueVectorExporter {
-    static let maxAxisDimension: CGFloat = 16_384
-
     /// Render the scene to a vector container (PDF / SVG) at `size`. Returns the
     /// CGImage raster that was wrapped + overlaid, so a caller can validate
     /// pixel content across formats.
@@ -38,99 +28,17 @@ enum TrueVectorExporter {
         let ext = url.pathExtension.lowercased()
         guard ext == "pdf" || ext == "svg" else { throw TrueVectorExportError.unsupported }
 
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= CGFloat(maxAxisDimension), rh <= CGFloat(maxAxisDimension),
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw TrueVectorExportError.noTex
-        }
-        let w = Int(rw), h = Int(rh)
-        let total = w.multipliedReportingOverflow(by: h)
-        guard !total.overflow, total.partialValue <= 16_000_000 else { throw TrueVectorExportError.noTex }
-
-        let cg = try render(scene: scene, camera: camera, w: w, h: h, options: options, background: background)
-        try write(cgImage: cg, scene: scene, camera: camera, options: options,
-                  to: url, size: CGSize(width: w, height: h))
-        return cg
-    }
-
-    // MARK: Metal → CGImage (shared raster render, mirrors RasterExporter)
-
-    private static func render(scene: Scene, camera: Camera?, w: Int, h: Int,
-                               options: RenderExportOptions,
-                               background: (r: Double, g: Double, b: Double, a: Double)? = nil) throws -> CGImage {
-        guard w > 0, h > 0 else { throw TrueVectorExportError.noTex }
-        guard let device = MTLCreateSystemDefaultDevice() else { throw TrueVectorExportError.noGPU }
-        let renderer = try Renderer(device: device)
-        renderer.scene = scene
-        renderer.showBZLandmarks = options.showBZLandmarks
-        renderer.coordinationNumbers = options.coordinationNumbers
-        renderer.showCoordinationColors = options.showCoordinationColors
-        renderer.selectedKPathNode = options.selectedKPathNode
-        renderer.msaaSampleCount = options.msaaSampleCount ?? scene.msaaSampleCount
-        renderer.displacementArrows = options.displacementArrows
-        renderer.showDisplacementArrows = options.showDisplacementArrows
-        if let bg = background {
-            renderer.clearColorOverride = MTLClearColorMake(bg.r, bg.g, bg.b, bg.a)
-        }
-        let desc = MTLTextureDescriptor()
-        desc.pixelFormat = .rgba8Unorm
-        desc.width = w; desc.height = h
-        desc.usage = [.renderTarget, .shaderRead]
-        desc.storageMode = .shared
-        guard let tex = device.makeTexture(descriptor: desc) else { throw TrueVectorExportError.noTex }
-        guard let q = device.makeCommandQueue() else { throw TrueVectorExportError.noQueue }
-        guard let cb = q.makeCommandBuffer() else { throw TrueVectorExportError.noCommandBuffer }
-        renderer.background = PngExporter.clearColor(scene.background)
-        var cam = camera ?? scene.defaultCamera()
-        if cam.rotation == simd_quatf(ix: 0, iy: 0, iz: 0, r: 0) {
-            cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-        }
-        let viewport = MTLViewport(originX: 0, originY: 0, width: Double(w), height: Double(h), znear: 0, zfar: 1)
-        guard renderer.encode(to: cb, target: tex, viewport: viewport, camera: cam) else {
-            cb.commit(); cb.waitUntilCompleted()
-            throw TrueVectorExportError.encodeFailed
-        }
-        cb.commit(); cb.waitUntilCompleted()
-        if let error = cb.error { throw TrueVectorExportError.commandBufferError(error) }
-        let bytesPerRow = w * 4
-        var bytes = [UInt8](repeating: 0, count: bytesPerRow * h)
-        tex.getBytes(&bytes, bytesPerRow: bytesPerRow, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
-        let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8,
-                                  bytesPerRow: bytesPerRow, space: cs,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else {
-            throw TrueVectorExportError.noCGImage
-        }
-        guard let image = ctx.makeImage() else { throw TrueVectorExportError.noCGImage }
-        return try PngExporter.composite(labels: options.labels, onto: image)
-    }
-
-    // MARK: Dispatch
-
-    private static func write(cgImage: CGImage, scene: Scene, camera: Camera?,
-                              options: RenderExportOptions, to url: URL, size: CGSize) throws {
-        let ext = url.pathExtension.lowercased()
-        let rw = size.width.rounded(), rh = size.height.rounded()
-        guard rw.isFinite, rh.isFinite, rw >= 1, rh >= 1,
-              rw <= maxAxisDimension, rh <= maxAxisDimension,
-              rw <= CGFloat(Int.max), rh <= CGFloat(Int.max) else {
-            throw TrueVectorExportError.noTex
-        }
-        let w = Int(rw), h = Int(rh)
-        let pixels = w.multipliedReportingOverflow(by: h)
-        guard !pixels.overflow, pixels.partialValue <= 16_000_000,
-              w == cgImage.width, h == cgImage.height else {
-            throw TrueVectorExportError.noTex
-        }
+        let (w, h) = try PngExporter.pixelSize(size)
+        var renderer: Renderer?
+        let clearColor = background.map { MTLClearColorMake($0.r, $0.g, $0.b, $0.a) }
+        // The labels follow as text, so the picture leaves them out.
+        let image = try PngExporter.draw(scene, camera: camera, size: size, options: options,
+                                         clearColor: clearColor, reusing: &renderer)
         switch ext {
-        case "pdf":
-            try emitPDF(cgImage: cgImage, scene: scene, camera: camera, options: options, w: w, h: h, to: url)
-        case "svg":
-            try emitSVG(cgImage: cgImage, scene: scene, camera: camera, options: options, w: w, h: h, to: url)
-        default:
-            throw TrueVectorExportError.unsupported
+        case "pdf": try emitPDF(cgImage: image, scene: scene, camera: camera, options: options, w: w, h: h, to: url)
+        default: try emitSVG(cgImage: image, scene: scene, camera: camera, options: options, w: w, h: h, to: url)
         }
+        return image
     }
 
     // MARK: Projection
@@ -172,7 +80,7 @@ enum TrueVectorExporter {
         ctx.draw(cgImage, in: mediaBox)
 
         // Resolve the camera the same way render() does so projection matches.
-        var cam = camera ?? scene.defaultCamera()
+        var cam = (camera ?? scene.defaultCamera()).drawn(as: scene.displayMode)
         if cam.rotation == simd_quatf(ix: 0, iy: 0, iz: 0, r: 0) {
             cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         }
@@ -200,7 +108,7 @@ enum TrueVectorExporter {
                                            view: float4x4, proj: float4x4,
                                            w: Float, h: Float,
                                            options: RenderExportOptions) {
-        let lw = CGFloat(max(1.0, scene.lineWidth))
+        let lw = CGFloat(max(1.0, scene.lineWidth)) * options.scale
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
@@ -388,20 +296,10 @@ enum TrueVectorExporter {
     /// Draw labels as true vector text over the PDF context, using the existing
     /// `LabelOverlayView.draw` so text, chips, and the scale bar are real vector.
     private static func drawPDFLabels(ctx: CGContext, options: RenderExportOptions, w: Int, h: Int) {
-        let exportableLabels = options.labels.filter(\.isExportable)
-        guard !exportableLabels.isEmpty else { return }
+        let labels = options.labels.filter(\.isExportable)
+        guard !labels.isEmpty else { return }
         NSGraphicsContext.saveGraphicsState()
-        let nsCtx = NSGraphicsContext(cgContext: ctx, flipped: false)
-        NSGraphicsContext.current = nsCtx
-        nsCtx.cgContext.translateBy(x: 0, y: CGFloat(h))
-        nsCtx.cgContext.scaleBy(x: 1, y: -1)
-        let flipped = NSGraphicsContext(cgContext: nsCtx.cgContext, flipped: true)
-        NSGraphicsContext.current = flipped
-        let bounds = NSRect(x: 0, y: 0, width: w, height: h)
-        for label in exportableLabels {
-            LabelOverlayView.draw(label, in: bounds)
-        }
-        nsCtx.flushGraphics()
+        LabelOverlayView.draw(labels, in: ctx, size: CGSize(width: w, height: h), scale: options.scale)
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -417,7 +315,7 @@ enum TrueVectorExporter {
         guard CGImageDestinationFinalize(dest) else { throw TrueVectorExportError.noData }
         let b64 = (pngData as Data).base64EncodedString()
 
-        var cam = camera ?? scene.defaultCamera()
+        var cam = (camera ?? scene.defaultCamera()).drawn(as: scene.displayMode)
         if cam.rotation == simd_quatf(ix: 0, iy: 0, iz: 0, r: 0) {
             cam.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
         }
@@ -429,7 +327,10 @@ enum TrueVectorExporter {
         var overlays = ""
         overlays += svgVectorOverlays(scene: scene, cam: cam, view: viewMatrix, proj: projMatrix,
                                       w: wF, h: hF, options: options)
-        overlays += svgLabels(options: options, w: w, h: h)
+        let labels = options.labels.filter(\.isExportable).map(LabelOverlayView.svg)
+        if !labels.isEmpty {
+            overlays += "<g transform=\"scale(\(fmt(options.scale)))\">\n" + labels.joined() + "</g>\n"
+        }
 
         let svg = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -445,7 +346,7 @@ enum TrueVectorExporter {
     private static func svgVectorOverlays(scene: Scene, cam: Camera, view: float4x4, proj: float4x4,
                                           w: Float, h: Float, options: RenderExportOptions) -> String {
         var s = ""
-        let lw = max(1.0, scene.lineWidth)
+        let lw = max(1.0, scene.lineWidth) * Float(options.scale)
 
         // Cell frame.
         if scene.showCellFrame, let box = scene.cellBox {
@@ -575,42 +476,6 @@ enum TrueVectorExporter {
         return s
     }
 
-    private static func svgLabels(options: RenderExportOptions, w: Int, h: Int) -> String {
-        let exportable = options.labels.filter(\.isExportable)
-        guard !exportable.isEmpty else { return "" }
-        var s = ""
-        for label in exportable {
-            let color: String
-            switch label.style {
-            case .atom: color = "#ffffff"
-            case .bondDistance: color = "#ffffff"
-            case .routeNode: color = "#73eaff"
-            case .selectedRouteNode: color = "#141414"
-            case .tooltip: color = "#ffffff"
-            case .scaleIndicator: color = label.usesLightForeground ? "#ffffff" : "#141414"
-            }
-            let fontSize: CGFloat
-            switch label.style {
-            case .atom, .tooltip: fontSize = NSFont.smallSystemFontSize
-            case .bondDistance: fontSize = 10
-            case .routeNode, .selectedRouteNode, .scaleIndicator: fontSize = NSFont.smallSystemFontSize
-            }
-            let weight = (label.style == .routeNode || label.style == .selectedRouteNode || label.style == .scaleIndicator) ? "bold" : "normal"
-            s += "<text x=\"\(fmt(label.x))\" y=\"\(fmt(label.y))\" font-family=\"sans-serif\" font-size=\"\(fmt(fontSize))\" font-weight=\"\(weight)\" fill=\"\(color)\" xml:space=\"preserve\">\(xmlEscape(label.symbol))</text>\n"
-
-            if label.style == .scaleIndicator, let barWidth = label.barWidth,
-               barWidth.isFinite, barWidth > 0, barWidth <= 1_000_000 {
-                let barY = label.y + CGFloat(NSFont.smallSystemFontSize) + 3 + 4
-                let startX = label.x
-                let endX = startX + barWidth
-                s += "<rect x=\"\(fmt(startX))\" y=\"\(fmt(barY - 1))\" width=\"\(fmt(barWidth))\" height=\"2\" fill=\"\(color)\" opacity=\"0.8\"/>\n"
-                s += "<line x1=\"\(fmt(startX))\" y1=\"\(fmt(barY - 4))\" x2=\"\(fmt(startX))\" y2=\"\(fmt(barY + 4))\" stroke=\"\(color)\" stroke-width=\"2\"/>\n"
-                s += "<line x1=\"\(fmt(endX))\" y1=\"\(fmt(barY - 4))\" x2=\"\(fmt(endX))\" y2=\"\(fmt(barY + 4))\" stroke=\"\(color)\" stroke-width=\"2\"/>\n"
-            }
-        }
-        return s
-    }
-
     // MARK: Helpers
 
     private static func makePerpendicular(_ d: SIMD3<Float>) -> SIMD3<Float> {
@@ -621,26 +486,16 @@ enum TrueVectorExporter {
     private static func fmt(_ v: Float) -> String { String(format: "%.2f", v) }
     private static func fmt(_ v: CGFloat) -> String { String(format: "%.2f", v) }
     private static func fmt(_ v: Double) -> String { String(format: "%.2f", v) }
-    private static func xmlEscape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-    }
 }
 
-extension TrueVectorExportError: LocalizedError {
+enum TrueVectorExportError: Error, LocalizedError {
+    case noContext, noData, unsupported
+
     var errorDescription: String? {
         switch self {
-        case .noGPU: return "no Metal GPU is available"
-        case .noTex: return "the requested export dimensions are invalid or unsupported"
-        case .noCGImage: return "could not create the rendered image"
         case .noContext: return "could not create the export graphics context"
         case .noData: return "could not write export data"
         case .unsupported: return "the requested export format is unsupported"
-        case .noQueue, .noCommandBuffer: return "could not prepare the Metal export command"
-        case .encodeFailed: return "Metal could not encode the export frame"
-        case .commandBufferError(let error): return error?.localizedDescription ?? "Metal failed while rendering the export"
         }
     }
 }

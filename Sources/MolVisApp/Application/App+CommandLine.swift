@@ -216,7 +216,7 @@ extension App {
         }
         guard w <= maxExportDimension, h <= maxExportDimension,
               w <= CGFloat(Int.max), h <= CGFloat(Int.max) else {
-            throw CLIError.invalid("export size exceeds allowable dimensions")
+            throw CLIError.invalid("an image can be at most \(Int(maxExportDimension)) pixels wide and high")
         }
         let iw = Int(w.rounded()), ih = Int(h.rounded())
         // Re-check after rounding: 0.4 → 0 is a degenerate, non-drawable size.
@@ -225,7 +225,7 @@ extension App {
         }
         let total = iw.multipliedReportingOverflow(by: ih)
         guard !total.overflow, total.partialValue <= maxExportTotalPixels else {
-            throw CLIError.invalid("export pixel count exceeds the allowed maximum")
+            throw CLIError.invalid("an image can have at most \(maxExportTotalPixels / 1_000_000) million pixels")
         }
         return (iw, ih)
     }

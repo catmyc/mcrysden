@@ -21,10 +21,14 @@ enum TimelineThumbnails {
                        scene: (Int) throws -> Scene) throws -> [CGImage]? {
         var images: [CGImage] = []
         var renderer: Renderer?
+        var fixedCamera = camera
         for index in frameIndices(count: count) {
             guard !isCancelled() else { return nil }
-            images.append(try PngExporter.render(scene: try scene(index), camera: camera, size: size,
-                                                 reusing: &renderer))
+            let frame = try scene(index)
+            // Like the exported animation, all pictures are seen from the same place.
+            let camera = fixedCamera ?? frame.defaultCamera()
+            fixedCamera = camera
+            images.append(try PngExporter.render(scene: frame, camera: camera, size: size, reusing: &renderer))
         }
         return images
     }

@@ -41,8 +41,8 @@ extension MainWindowController: NSMenuItemValidation, NSToolbarItemValidation {
     // MARK: View
 
     @objc func resetViewCommand(_ sender: Any?) { resetView() }
-    @objc func zoomInCommand(_ sender: Any?) { canvas.applyZoom(factor: 0.8) }
-    @objc func zoomOutCommand(_ sender: Any?) { canvas.applyZoom(factor: 1.25) }
+    @objc func zoomInCommand(_ sender: Any?) { canvas.zoom(by: 1.25) }
+    @objc func zoomOutCommand(_ sender: Any?) { canvas.zoom(by: 0.8) }
 
     /// `tag` is an index into `StandardCrystalView.allCases`.
     @objc func alignViewCommand(_ sender: Any?) {

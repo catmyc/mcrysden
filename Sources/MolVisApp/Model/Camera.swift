@@ -8,6 +8,8 @@ import simd
 /// is `u * cell.a + v * cell.b + w * cell.c`.
 enum StandardCrystalView: CaseIterable, Equatable, Hashable {
     case view100
+    case view010
+    case view001
     case view110
     case view111
 
@@ -15,6 +17,8 @@ enum StandardCrystalView: CaseIterable, Equatable, Hashable {
     var label: String {
         switch self {
         case .view100: return "[100]"
+        case .view010: return "[010]"
+        case .view001: return "[001]"
         case .view110: return "[110]"
         case .view111: return "[111]"
         }
@@ -24,6 +28,8 @@ enum StandardCrystalView: CaseIterable, Equatable, Hashable {
     var indices: SIMD3<Int> {
         switch self {
         case .view100: return SIMD3(1, 0, 0)
+        case .view010: return SIMD3(0, 1, 0)
+        case .view001: return SIMD3(0, 0, 1)
         case .view110: return SIMD3(1, 1, 0)
         case .view111: return SIMD3(1, 1, 1)
         }
@@ -61,9 +67,9 @@ enum StandardCrystalViewError: Error, LocalizedError {
 
 /// Thrown by `Camera.validated(_:)` when a decoded camera fails a geometric
 /// sanity check (non-finite center/distance, non-positive distance,
-/// non-finite or near-zero/overflowed quaternion). Kept as a plain
-/// LocalizedError so callers can wrap it into a domain-specific error.
-struct CameraValidationError: Error {
+/// non-finite or near-zero/overflowed quaternion). Callers can wrap it into a
+/// domain-specific error.
+struct CameraValidationError: Error, LocalizedError {
     let reason: String
     var errorDescription: String? { reason }
 }
@@ -309,7 +315,7 @@ private extension Camera {
 }
 
 extension Camera {
-    /// Returns nil exactly when the supplied cell can support all three
+    /// Returns nil exactly when the supplied cell can support all of the
     /// standard direct-space directions.  The reason is suitable for display
     /// in a disabled menu or an error alert.
     static func standardCrystalViewUnavailableReason(cell: Cell?) -> String? {
@@ -342,36 +348,85 @@ extension Camera {
 // MARK: - Camera transforms
 
 extension Camera {
+    /// Half the opening angle of a perspective view, across the shorter side of the picture.
+    private static let halfAngle: Float = .pi / 8
+
+    /// Half the shorter side of the picture in Å, at the depth of the center.
+    ///
+    /// `distance` sets the scale of the shorter side, so a structure that fits into a
+    /// square picture also fits into a wide and into a tall one.
+    var halfShorterSide: Float {
+        let size = perspective ? distance * tan(Camera.halfAngle) : distance
+        return max(size, 1e-4)
+    }
+
+    /// Half the height of the picture in Å, at the depth of the center.
+    func halfHeight(aspect: Float) -> Float {
+        halfShorterSide / min(1, max(aspect, 1e-3))
+    }
+
+    /// Room around a structure that fits into the picture.
+    private static let margin: Float = 1.08
+
+    /// Goes back far enough to show a ball of this size around the center. The ball stays
+    /// inside the picture, with a small margin, whichever way the structure is turned.
+    mutating func fit(radius: Float) {
+        let size = radius * Camera.margin
+        distance = perspective ? size / sin(Camera.halfAngle) : size
+    }
+
+    /// Radius of the ball that `fit(radius:)` would show from the present distance.
+    var fittingRadius: Float {
+        let size = perspective ? distance * sin(Camera.halfAngle) : distance
+        return size / Camera.margin
+    }
+
+    /// Switches the projection. What lies at the depth of the center keeps its size.
+    mutating func setPerspective(_ isOn: Bool) {
+        guard isOn != perspective else { return }
+        let size = halfShorterSide
+        perspective = isOn
+        distance = isOn ? size / tan(Camera.halfAngle) : size
+    }
+
+    /// The camera that draws a scene in `mode`: the flat styles have no perspective.
+    func drawn(as mode: DisplayMode) -> Camera {
+        var camera = self
+        if mode.is2D { camera.setPerspective(false) }
+        return camera
+    }
+
+    /// From the center to the eye. An orthographic view looks the same from every distance,
+    /// so there the eye stays far outside. Zooming in must not take it into the structure,
+    /// or the atoms behind it would lose their labels and could not be clicked.
+    private var eyeDistance: Float { perspective ? distance : max(5000, 4 * distance) }
+
+    /// World-space camera position (the "eye"). The specular highlights need it.
+    func eyePosition() -> SIMD3<Float> {
+        center + rotation.act(SIMD3<Float>(0, 0, eyeDistance))
+    }
+
+    /// The columns of `rotation` point to the right, up and to the viewer.
     func viewMatrix() -> float4x4 {
-        // Orbit camera: sit  from , oriented by .
-        // view = R^T * translate(-eye), eye = center + R*(0,0,distance).
-        let r = float4x4(rotation)
-        let eye = center + (r * SIMD4<Float>(0, 0, distance, 1)).xyz
-        let rt = r.transpose                   // R is orthonormal, so R^-1 = R^T
-        var m = rt
-        m.columns.3 = rt * SIMD4<Float>(-eye.x, -eye.y, -eye.z, 1)
-        return m
+        var matrix = float4x4(rotation).transpose
+        // Stepping back after turning keeps x and y exact, however far away the eye is.
+        let middle = matrix * SIMD4<Float>(center, 0)
+        matrix.columns.3 = SIMD4<Float>(-middle.x, -middle.y, -middle.z - eyeDistance, 1)
+        return matrix
     }
 
     func projectionMatrix(aspect: Float) -> float4x4 {
-        if perspective {
-            return float4x4(projectionFov: .pi / 4, aspect: aspect, near: 0.1, far: 1000)
+        let height = halfHeight(aspect: aspect)
+        let width = height * aspect
+        guard perspective else {
+            return float4x4(orthographicLeft: -width, right: width, bottom: -height, top: height,
+                            near: 0, far: 2 * eyeDistance)
         }
-        let half = max(1.0, distance)
-        // Zooming in only reduces `distance`, so the eye may lie inside the structure. What
-        // is in front of it must stay visible as well.
-        let reach: Float = 5000
-        return float4x4(orthographicLeft: -half * aspect, right: half * aspect,
-                        bottom: -half, top: half, near: distance - reach, far: distance + reach)
-    }
-
-    var aspectFromViewport: Float { 1.0 }   // overridden by caller via viewport size
-
-    /// World-space camera position (the "eye"): center + R*(0,0,distance). The
-    /// Blinn-Phong specular term needs this to build the view vector V.
-    func eyePosition() -> SIMD3<Float> {
-        let r = float4x4(rotation)
-        return center + (r * SIMD4<Float>(0, 0, distance, 1)).xyz
+        // The planes follow the zoom, so that neither the closest atoms nor the far end of a
+        // large supercell are cut off.
+        let angle = 2 * atan(height / distance)
+        return float4x4(projectionFov: angle, aspect: aspect,
+                        near: distance / 100, far: max(5000, 50 * distance))
     }
 }
 

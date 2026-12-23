@@ -37,9 +37,9 @@ extension PngExportError: LocalizedError {
         case .noTex: return "the requested export dimensions are invalid or unsupported"
         case .noCGImage: return "could not create the rendered image"
         case .noPNG: return "could not encode PNG data"
-        case .noQueue, .noCommandBuffer: return "could not prepare the Metal export command"
+        case .noCommandBuffer: return "could not prepare the Metal export command"
         case .encodeFailed: return "Metal could not encode the export frame"
-        case .commandBufferError(let error): return error?.localizedDescription ?? "Metal failed while rendering the export"
+        case .commandBufferError(let error): return error.localizedDescription
         }
     }
 }
@@ -47,15 +47,11 @@ extension PngExportError: LocalizedError {
 extension RasterExportError: LocalizedError {
     var errorDescription: String? {
         switch self {
-        case .noGPU: return "no Metal GPU is available"
         case .noTex: return "the requested export dimensions are invalid or unsupported"
         case .noCGImage: return "could not create the rendered image"
         case .noContext: return "could not create the export graphics context"
         case .noData: return "could not write export data"
         case .unsupported: return "the requested export format is unsupported"
-        case .noQueue, .noCommandBuffer: return "could not prepare the Metal export command"
-        case .encodeFailed: return "Metal could not encode the export frame"
-        case .commandBufferError(let error): return error?.localizedDescription ?? "Metal failed while rendering the export"
         }
     }
 }

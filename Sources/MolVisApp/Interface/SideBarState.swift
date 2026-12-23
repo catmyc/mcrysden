@@ -826,9 +826,6 @@ final class SideBarState {
         if reciprocalEditing {
             available = false
             help = "Standard crystallographic views are unavailable while editing the reciprocal-space k-path."
-        } else if displayMode.is2D {
-            available = false
-            help = "Standard crystallographic views are unavailable in 2D display mode."
         } else if let cell {
             if let reason = Camera.standardCrystalViewUnavailableReason(cell: cell) {
                 available = false
