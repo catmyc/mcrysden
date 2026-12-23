@@ -305,18 +305,20 @@ enum BandGridSymmetry {
                 throw BandGridSymmetryError.spinChannelMismatch
             }
             let channel = Array(bands.kPoints[base..<base + perSpin])
+            // The points of the full grid are equal, and together they weigh as much as the wedge.
+            let weight = channel.reduce(0) { $0 + $1.weight } / Float(fullFrac.count)
             for i in 0..<fullFrac.count {
                 let src = fullSource[i]
                 guard src >= 0, src < channel.count,
                       channel[src].energies.count == nBands else {
                     throw BandGridSymmetryError.spinChannelMismatch
                 }
-                out.append(BandKPoint(k: fullFrac[i], weight: 0, label: "",
+                out.append(BandKPoint(k: fullFrac[i], weight: weight, label: "",
                                       energies: channel[src].energies))
             }
         }
 
-        return BandStructure(
+        var expanded = BandStructure(
             kPoints: out,
             fermiEnergy: bands.fermiEnergy,
             nSpin: nSpin,
@@ -330,6 +332,9 @@ enum BandGridSymmetry {
             symmetryOperations: ops,
             kGridSpec: QEKGridSpec(dims: dims, shifts: shifts)
         )
+        expanded.highestOccupied = bands.highestOccupied
+        expanded.lowestUnoccupied = bands.lowestUnoccupied
+        return expanded
     }
 
     // MARK: - Helpers

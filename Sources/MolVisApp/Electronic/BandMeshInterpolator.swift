@@ -493,7 +493,7 @@ enum BandMeshInterpolator {
             }
         }
 
-        return BandStructure(
+        var result = BandStructure(
             kPoints: resultKP,
             fermiEnergy: bands.fermiEnergy,
             nSpin: nSpin,
@@ -508,6 +508,10 @@ enum BandMeshInterpolator {
             cell: bands.cell,
             periodicDim: bands.periodicDim
         )
+        result.highestOccupied = bands.highestOccupied
+        result.lowestUnoccupied = bands.lowestUnoccupied
+        result.isInterpolated = true
+        return result
     }
 }
 

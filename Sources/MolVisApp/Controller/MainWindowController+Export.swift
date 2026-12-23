@@ -124,6 +124,7 @@ extension MainWindowController {
                     dosView: DOSGrapherView(frame: .zero),
                     band: scene.bandStructure, dos: scene.densityOfStates,
                     bandPresent: linkedGraphs.bandPresent, dosPresent: linkedGraphs.dosPresent)
+                printView.energies = linkedGraphs.energies
                 printView.exportBackground = .white
                 nsImage = try PrintSupport.renderGraph(printView, pageRect: pageRect)
             } else {
@@ -228,8 +229,7 @@ extension MainWindowController {
                 azimuthDegrees: bandSurfaceView.azimuthDegrees,
                 elevationDegrees: bandSurfaceView.elevationDegrees)
         }
-        // The color plane is now drawn by the renderer in the Metal scene, so the
-        // exported scene keeps grid2D intact (the renderer gates on showColorPlane).
+        // The renderer draws a color plane in the Metal scene, so the export does the same.
         // Apply export options: if the caller passes explicit options, use them;
         // otherwise render with the scene's own background (preserving gradients).
         if let options {
@@ -248,9 +248,10 @@ extension MainWindowController {
                 visibleScene.backgroundType = .solid
             }
             return try App.exportScene(visibleScene, camera: camera, to: url, size: size,
-                                       options: renderOptions, exportOptions: options)
+                                       options: renderOptions, exportOptions: options,
+                                       energies: linkedGraphs.energies, drawsPlaneInScene: true)
         }
-        return try App.exportScene(visibleScene, camera: camera, to: url, size: size,
-                                   options: renderOptions)
+        return try App.exportScene(visibleScene, camera: camera, to: url, size: size, options: renderOptions,
+                                   energies: linkedGraphs.energies, drawsPlaneInScene: true)
     }
 }

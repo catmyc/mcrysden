@@ -1,13 +1,7 @@
-import AppKit
+import Foundation
 
-/// Classifies DOS series labels into an orbital character (s/p/d/f) and maps
-/// them to a fixed orbital palette; falls back to the caller's palette by index.
+/// The orbital that a projected density of states belongs to, and its place in the palette of plots.
 enum DOSOrbitalColoring {
-    /// Fixed per-orbital colors: s blue, p red, d green, f purple.
-    static let orbitalPalette: [NSColor] = [
-        .systemBlue, .systemRed, .systemGreen, .systemPurple
-    ]
-
     /// 's', 'p', 'd', or 'f' when the label contains that exact single-letter
     /// orbital token; nil otherwise. Tokens are matched WORD-wise: split the
     /// lowercased label on non-letter characters and require a token equal to
@@ -26,20 +20,8 @@ enum DOSOrbitalColoring {
         return match
     }
 
-    /// Fixed per-orbital colors: s blue, p red, d green, f purple. When
-    /// orbitalCharacter(of:) is nil, returns palette[index % palette.count].
-    static func color(for label: String, index: Int, palette: [NSColor]) -> NSColor {
-        if let c = orbitalCharacter(of: label) {
-            let idx: Int
-            switch c {
-            case "s": idx = 0
-            case "p": idx = 1
-            case "d": idx = 2
-            default: idx = 3                // "f"
-            }
-            return orbitalPalette[idx]
-        }
-        guard !palette.isEmpty else { return .labelColor }
-        return palette[index % palette.count]
+    /// Blue for s, orange for p, green for d and violet for f, the same in every plot.
+    static func paletteIndex(of label: String) -> Int? {
+        orbitalCharacter(of: label).flatMap { ["s": 0, "p": 1, "d": 2, "f": 6][$0] }
     }
 }

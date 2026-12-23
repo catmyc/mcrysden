@@ -319,17 +319,9 @@ final class ElectronicAnalysisTests: XCTestCase {
         XCTAssertNil(DOSOrbitalColoring.orbitalCharacter(of: ""))
         XCTAssertNil(DOSOrbitalColoring.orbitalCharacter(of: "sp"))
 
-        let palette: [NSColor] = [.black, .white]
-        // Classified label => fixed orbital color, independent of palette/index.
-        XCTAssertEqual(DOSOrbitalColoring.color(for: "Fe s", index: 0, palette: palette),
-                       DOSOrbitalColoring.orbitalPalette[0])
-        XCTAssertEqual(DOSOrbitalColoring.color(for: "Fe p", index: 0, palette: palette),
-                       DOSOrbitalColoring.orbitalPalette[1])
-        XCTAssertNotEqual(DOSOrbitalColoring.color(for: "Fe s", index: 0, palette: palette),
-                          DOSOrbitalColoring.color(for: "Fe p", index: 0, palette: palette))
-        // Unclassified label => falls back to the caller's palette by index.
-        XCTAssertEqual(DOSOrbitalColoring.color(for: "Total DOS", index: 0, palette: palette), .black)
-        XCTAssertEqual(DOSOrbitalColoring.color(for: "Total DOS", index: 1, palette: palette), .white)
+        // Every orbital keeps its place in the palette; other curves have none of their own.
+        XCTAssertEqual(["Fe s", "Fe p", "S d up", "Ce f"].map(DOSOrbitalColoring.paletteIndex(of:)), [0, 1, 2, 6])
+        XCTAssertNil(DOSOrbitalColoring.paletteIndex(of: "Total DOS"))
 
         // --- Linked-cursor guide-line energy ---
         let size = CGSize(width: 400, height: 300)

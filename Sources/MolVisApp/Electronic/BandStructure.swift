@@ -27,6 +27,11 @@ struct BandStructure: Codable {
     /// outputs report highest-occupied/lowest-unoccupied levels instead, leaving
     /// this nil -> the grapher omits the Fermi line rather than forging a 0 eV line.
     var fermiEnergy: Float?
+    /// What the output of an insulator gives instead of a Fermi energy, in eV.
+    var highestOccupied: Float?
+    var lowestUnoccupied: Float?
+    /// The energies were interpolated between the points of a k-mesh.
+    var isInterpolated = false
     var nSpin: Int
     /// Reciprocal lattice vectors b1,b2,b3 (rows, units of 2π/a_0) parsed from the
     /// QE output.
@@ -101,7 +106,7 @@ struct BandStructure: Codable {
     private enum CodingKeys: String, CodingKey {
         case kPoints, fermiEnergy, nSpin, reciprocal, kPointsAreCrystal,
              kPointsPerSpin, isMesh, cell, periodicDim, timeReversalSymmetric,
-             symmetryOperations, kGridSpec
+             symmetryOperations, kGridSpec, highestOccupied, lowestUnoccupied, isInterpolated
     }
 
     init(from decoder: Decoder) throws {
@@ -120,6 +125,9 @@ struct BandStructure: Codable {
         timeReversalSymmetric = try c.decodeIfPresent(Bool.self, forKey: .timeReversalSymmetric) ?? false
         symmetryOperations = try c.decodeIfPresent([QESymmetryOp].self, forKey: .symmetryOperations) ?? []
         kGridSpec = try c.decodeIfPresent(QEKGridSpec.self, forKey: .kGridSpec)
+        highestOccupied = try c.decodeIfPresent(Float.self, forKey: .highestOccupied)
+        lowestUnoccupied = try c.decodeIfPresent(Float.self, forKey: .lowestUnoccupied)
+        isInterpolated = try c.decodeIfPresent(Bool.self, forKey: .isInterpolated) ?? false
     }
 
     func encode(to encoder: Encoder) throws {
@@ -136,6 +144,9 @@ struct BandStructure: Codable {
         try c.encode(timeReversalSymmetric, forKey: .timeReversalSymmetric)
         try c.encode(symmetryOperations, forKey: .symmetryOperations)
         try c.encodeIfPresent(kGridSpec, forKey: .kGridSpec)
+        try c.encodeIfPresent(highestOccupied, forKey: .highestOccupied)
+        try c.encodeIfPresent(lowestUnoccupied, forKey: .lowestUnoccupied)
+        try c.encode(isInterpolated, forKey: .isInterpolated)
     }
 
     /// Number of bands safely shared by every k-point. Parser-produced data is
@@ -307,6 +318,7 @@ enum BandParser {
         struct Iter {
             var records: [BandParserRecord] = []
             var fermi: Float? = nil
+            var bandEdges: (occupied: Float, empty: Float)? = nil
             var meta: KListMeta = KListMeta()   // snapshot of the active k-list metadata
             // Counts EVERY recognized k = ... bands header, even ones whose eigenvalue
             // block is empty/malformed (and thus not appended to records). Deriving
@@ -325,6 +337,7 @@ enum BandParser {
             }
             if isIterationBoundary(line) {
                 cur.fermi = parseFermiEnergy(line)
+                cur.bandEdges = parseBandEdges(line)
                 // Snapshot the active k-list metadata into this iteration: it is finalized
                 // here, and QE does not reprint the list for later iterations, so the
                 // metadata active at this boundary belongs to the blocks just parsed.
@@ -505,6 +518,8 @@ enum BandParser {
                                    timeReversalSymmetric: timeReversalSymmetric,
                                    symmetryOperations: symmetryOperations,
                                    kGridSpec: kGridSpec)
+        result.highestOccupied = chosen.bandEdges?.occupied
+        result.lowestUnoccupied = chosen.bandEdges?.empty
         // A symmetry-reduced wedge can carry NON-uniform integration weights
         // (each irreducible point has its own multiplicity), so the uniform-
         // weight mesh test alone under-classifies it. When symmetry matrices
@@ -807,6 +822,15 @@ enum BandParser {
         if parseFermiEnergy(line) != nil { return true }
         let lower = line.lowercased()
         return lower.contains("highest occupied") || lower.contains("lowest unoccupied")
+    }
+
+    /// The two energies of "highest occupied, lowest unoccupied level (ev):  -3.5217  -0.5393".
+    private static func parseBandEdges(_ line: String) -> (occupied: Float, empty: Float)? {
+        guard line.lowercased().contains("highest occupied, lowest unoccupied"),
+              let colon = line.lastIndex(of: ":") else { return nil }
+        let energies = line[line.index(after: colon)...].split(separator: " ").compactMap { Float($0) }
+        guard energies.count == 2, energies.allSatisfy(\.isFinite) else { return nil }
+        return (energies[0], energies[1])
     }
 
     /// The full-precision k-point LIST lines `k( N) = (...), wk = ...` are not

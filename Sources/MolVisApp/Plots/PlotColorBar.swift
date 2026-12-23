@@ -48,8 +48,8 @@ struct PlotColorBar {
             drawValue(value, theme.tick(ticks.label(value)), color: theme.axis, across: false, &placer)
         }
         let units = [ticks.factor, unit].filter { !$0.isEmpty }.joined(separator: " ")
-        let heading = theme.title(units.isEmpty ? title : "\(title) (\(units))")
-        heading.draw(at: CGPoint(x: rect.minX, y: rect.minY - 6), anchor: CGPoint(x: 0, y: 1))
+        let heading = title.isEmpty ? (units.isEmpty ? "" : "× \(units)") : (units.isEmpty ? title : "\(title) (\(units))")
+        theme.title(heading).draw(at: CGPoint(x: rect.minX, y: rect.minY - 6), anchor: CGPoint(x: 0, y: 1))
     }
 
     private func position(of value: Double) -> CGFloat {

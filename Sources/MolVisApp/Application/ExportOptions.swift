@@ -26,6 +26,7 @@ final class ExportOptions: ObservableObject {
     static let maxDimension = 16_384
     static let maxPixelCount = 16_000_000
     static let defaultDimension = 800
+    static let standardBackground = NSColor(deviceRed: 0.063, green: 0.063, blue: 0.078, alpha: 1.0)
 
     /// Valid MSAA export-override values for the picker, in display order.
     /// `nil` = Use Document (no override; export uses Scene.msaaSampleCount, which
@@ -37,7 +38,7 @@ final class ExportOptions: ObservableObject {
 
     @Published var width: Int = ExportOptions.defaultDimension
     @Published var height: Int = ExportOptions.defaultDimension
-    @Published var backgroundColor: NSColor = NSColor(deviceRed: 0.063, green: 0.063, blue: 0.078, alpha: 1.0)
+    @Published var backgroundColor: NSColor = ExportOptions.standardBackground
     @Published var isTransparent: Bool = false
     /// MSAA sample-count override for export. `nil` = Use Document (no override;
     /// export uses Scene.msaaSampleCount, which may differ from Off); 1 = force Off;
@@ -46,7 +47,7 @@ final class ExportOptions: ObservableObject {
 
     convenience init(backgroundHex: String, transparent: Bool) {
         self.init()
-        self.backgroundColor = NSColor(hex: backgroundHex) ?? NSColor(deviceRed: 0.063, green: 0.063, blue: 0.078, alpha: 1.0)
+        self.backgroundColor = NSColor(hex: backgroundHex) ?? Self.standardBackground
         self.isTransparent = transparent
     }
 
@@ -86,6 +87,9 @@ final class ExportOptions: ObservableObject {
         let b = Int((clamp01(rgb.blueComponent) * 255).rounded())
         return String(format: "#%02X%02X%02X", r, g, b)
     }
+
+    /// Whether the user has not picked a background.
+    var hasStandardBackground: Bool { !isTransparent && backgroundColor == Self.standardBackground }
 
     var clearColor: (r: Double, g: Double, b: Double, a: Double) {
         if isTransparent { return (0, 0, 0, 0) }

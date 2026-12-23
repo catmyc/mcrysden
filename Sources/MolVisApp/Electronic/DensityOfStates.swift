@@ -73,6 +73,8 @@ struct DensityOfStates: Codable {
     var energies: [Float]
     var series: [DOSSeries]
     var fermiEnergy: Float?
+    /// An energy inside the gap of an insulator, for which no Fermi energy is known.
+    var energyInGap: Float?
     var metadata: DOSMetadata
 
     init(energies: [Float], series: [DOSSeries], fermiEnergy: Float?,
@@ -86,7 +88,7 @@ struct DensityOfStates: Codable {
     // Project files written before DOS normalization metadata existed must
     // continue to load as ordinary states/eV table data.
     private enum CodingKeys: String, CodingKey {
-        case energies, series, fermiEnergy, metadata
+        case energies, series, fermiEnergy, energyInGap, metadata
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +96,7 @@ struct DensityOfStates: Codable {
         energies = try c.decode([Float].self, forKey: .energies)
         series = try c.decode([DOSSeries].self, forKey: .series)
         fermiEnergy = try c.decodeIfPresent(Float.self, forKey: .fermiEnergy)
+        energyInGap = try c.decodeIfPresent(Float.self, forKey: .energyInGap)
         metadata = try c.decodeIfPresent(DOSMetadata.self, forKey: .metadata) ?? .table
     }
 }

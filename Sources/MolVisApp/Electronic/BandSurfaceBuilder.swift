@@ -392,9 +392,9 @@ enum BandSurfaceBuilder {
         } else {
             // fs.x convention: with a Fermi level, include every band whose
             // energy range intersects [Ef - window, Ef + window]. Without one
-            // (an insulating output), select the manifolds adjacent to the
-            // largest inter-band gap instead: the valence band(s) at the gap's
-            // lower bound and the conduction band(s) at its upper bound. An
+            // (an insulating output), select the valence band(s) at the lower
+            // bound of the gap and the conduction band(s) at its upper bound:
+            // the gap that the output reports, or else the largest one. An
             // empty selection falls back to the bandCount bands closest to the
             // reference so pathological inputs still produce a useful plot.
             var keys: [Int] = []
@@ -410,7 +410,7 @@ enum BandSurfaceBuilder {
                         }
                     }
                 }
-            } else if let gap = largestGapBounds(bands) {
+            } else if let gap = reportedGapBounds(bands) ?? largestGapBounds(bands) {
                 for s in 0..<nSpin {
                     for b in 0..<nBands {
                         let idx = s * nBands + b
@@ -557,6 +557,7 @@ enum BandSurfaceBuilder {
         }
 
         let ef = bands.fermiEnergy
+        let occupationLimit = bands.occupationLimit
         var out: [BandSurfaceBandInfo] = []
         for s in 0..<nSpin {
             for b in 0..<nBands {
@@ -582,7 +583,7 @@ enum BandSurfaceBuilder {
                     spin: s, band: b + bandOffset,
                     label: "band \(b + 1 + bandOffset)\(spinLabel)",
                     minEnergy: mn, maxEnergy: mx,
-                    isOccupied: ef.map { mx <= $0 }
+                    isOccupied: occupationLimit.map { mx <= $0 }
                 )
                 out.append(info)
                 if out.count >= maxCandidates { return out }
@@ -621,7 +622,7 @@ enum BandSurfaceBuilder {
         }
 
         let clampedCount = min(64, max(1, count))
-        let ef = bands.fermiEnergy
+        let ef = bands.occupationLimit
         struct Cand { let key: Int; let dist: Float; let spin: Int; let band: Int }
         var cands: [Cand] = []
         for s in 0..<nSpin {
@@ -650,6 +651,12 @@ enum BandSurfaceBuilder {
         cands.sort { $0.dist != $1.dist ? $0.dist < $1.dist
                   : ($0.spin != $1.spin ? $0.spin < $1.spin : $0.band < $1.band) }
         return cands.prefix(clampedCount).map { $0.key }
+    }
+
+    /// The gap that the output of an insulator gives instead of a Fermi energy.
+    private static func reportedGapBounds(_ bands: BandStructure) -> (lower: Float, upper: Float)? {
+        guard let lower = bands.highestOccupied, let upper = bands.lowestUnoccupied, lower < upper else { return nil }
+        return (lower, upper)
     }
 
     /// Bounds of the largest gap between consecutive band MAX energies. For an

@@ -1,361 +1,182 @@
 import Foundation
+import simd
 
-// Band-structure analysis: band gap, effective mass, and convenience accessors
-// over a parsed . All methods are pure functions of the input -
-// they never mutate the scene and never crash on malformed data (return nil).
+extension BandStructure {
+    /// The energy that separates occupied from empty states: the Fermi energy, or the middle of the
+    /// gap of an insulator. It is not a result of the calculation, so no plot shows it.
+    var occupationLimit: Float? {
+        if let fermiEnergy { return fermiEnergy }
+        guard let highestOccupied, let lowestUnoccupied else { return nil }
+        return (highestOccupied + lowestUnoccupied) / 2
+    }
 
-/// Result of a band-gap analysis for one spin channel.
+    /// The k-points in Å⁻¹, with the factor 2π. Nil when the lattice is unknown, because the unit of
+    /// the file (2π/a, or the reciprocal vectors) then has no length.
+    var kPointsInInverseAngstrom: [SIMD3<Float>]? {
+        guard let vectors = cell?.reciprocalVectors else { return nil }
+        let basis = simd_float3x3(vectors.a, vectors.b, vectors.c)
+        let volume = abs(basis.determinant)
+        guard volume.isFinite, volume > 0 else { return nil }
+        if kPointsAreCrystal { return kPoints.map { basis * $0.k } }
+        // Both sets of vectors span the same cell, one of them in units of 2π/a.
+        guard let reciprocal, reciprocal.count == 3 else { return nil }
+        let unit = cbrt(volume / abs(simd_float3x3(reciprocal[0], reciprocal[1], reciprocal[2]).determinant))
+        guard unit.isFinite, unit > 0 else { return nil }
+        return kPoints.map { $0.k * unit }
+    }
+}
+
+/// The gap between the occupied and the empty states.
 struct BandGapResult {
-    /// Valence-band maximum (highest occupied level) in eV.
+    /// Highest occupied and lowest empty energy in eV, over all spin channels. Both are the Fermi
+    /// energy in a metal.
     let vbm: Float
-    /// Conduction-band minimum (lowest unoccupied level) in eV.
     let cbm: Float
-    /// Gap = cbm - vbm in eV. Negative when the bands overlap the Fermi level
-    /// (metallic); the magnitude is the overlap.
-    let gap: Float
-    /// True when the VBM and CBM occur at the same k-point index within the
-    /// channel (direct gap). False for an indirect gap.
+    /// Both edges lie at the same k-point.
     let isDirect: Bool
-    /// True when gap <= 0: the valence and conduction manifolds overlap the Fermi
-    /// level, so the material is metallic/semi-metallic within this channel.
+    /// A band is partly filled, or the filled and the empty bands touch.
     let isMetallic: Bool
-    /// Index into  of the k-point hosting the VBM.
+    /// Indices into `kPoints`, which lists one spin channel after the other. Zero in a metal.
     let vbmKPointIndex: Int
-    /// Index into  of the k-point hosting the CBM.
     let cbmKPointIndex: Int
-    /// Spin channel this result was computed for (0 = up, 1 = down, ...).
-    let spinChannel: Int
+
+    var gap: Float { cbm - vbm }
 }
 
-/// Electron (conduction) and hole (valence) effective masses at the band edges,
-/// in units of the free-electron rest mass m0. Values are signed exactly as
-/// `effectiveMass` returns: `electronMass` > 0 (CBM is a minimum), `holeMass` <
-/// 0 (VBM is a maximum, d2E/dk2 < 0). A physical (positive) hole mass is
-/// `-holeMass`; `ElectronicAnalysisPresentation` negates at display.
-struct GapMassResult {
-    /// Electron effective mass at the CBM (m*_e / m0); always positive.
-    let electronMass: Float
-    /// Hole effective mass at the VBM (m*_h / m0); ALWAYS NEGATIVE — the raw
-    /// signed hbar^2/(d2E/dk2) at a band maximum. Physical hole mass = -holeMass.
-    let holeMass: Float
-    /// Band index (within the k-point energies array) of the CBM.
-    let electronBand: Int
-    /// Band index of the VBM.
-    let holeBand: Int
-    /// k-point index of the CBM.
-    let electronKIndex: Int
-    /// k-point index of the VBM.
-    let holeKIndex: Int
-}
-
-/// Namespaced band-structure analysis. All entry points are static methods that
-/// take a  and return an optional result - nil means the analysis
-/// could not be performed (missing Fermi level, mesh data, degenerate input).
+/// What the bands say about a material. Everything returns nil when the data does not determine the
+/// answer.
 enum BandAnalysis {
-
-    // MARK: - Constants
-
-    /// hbar^2/m0 expressed in eV*Ang^2. Derived from the CODATA relation
-    /// hbar^2/(2m0) = 3.80998 eV*Ang^2, so hbar^2/m0 = 2 * 3.80998.
-    /// Used to convert a curvature d2E/dk2 (eV*Ang^2) to a dimensionless effective
-    /// mass via m*/m0 = (hbar^2/m0) / (d2E/dk2).
+    /// ħ²/m₀ in eV·Å².
     static let hbarSquaredOverM0: Float = 7.61996
 
-    // MARK: - Band gap
+    /// Energies are printed with four decimals, and programs like to put the Fermi level right on top
+    /// of the valence band. Closer energies than this count as equal.
+    private static let tolerance: Float = 1e-3
 
-    /// Compute the band gap of  for spin channel 0 (or the first channel that
-    /// yields a valid gap).
-    ///
-    /// Returns nil when the gap is undefined: no Fermi level reported, the data
-    /// is a uniform sampling mesh (not a band path), there are no bands or
-    /// k-points, or the channel layout is invalid.
-    ///
-    /// Per channel the valence-band maximum (VBM) is the highest occupied level
-    /// across all k-points, and the conduction-band minimum (CBM) is the lowest
-    /// unoccupied level. A channel whose bands all lie on one side of the Fermi
-    /// level (no occupied or no unoccupied states) is skipped.
-    ///
-    /// **Metallicity detection.** A channel is metallic when any band crosses the
-    /// Fermi level along the path — i.e. that band's minimum energy <= Ef and its
-    /// maximum energy >= Ef. The simple occupied/unoccupied partition can never
-    /// produce a negative gap, so band-crossing is the physically correct metallic
-    /// signal here. A metallic channel is reported with gap 0.
-    static func bandGap(_ bs: BandStructure) -> BandGapResult? {
-        guard let ef = bs.fermiEnergy else { return nil }
-        guard !bs.isMesh else { return nil }
-        guard bs.nBands > 0, bs.nKPoints > 0 else { return nil }
-        guard bs.hasValidChannelLayout else { return nil }
+    // MARK: - Gap
 
-        let perSpin = bs.kPointsPerSpin
-
-        for s in 0..<bs.nSpin {
-            let base = s * perSpin
-            var vbmValue: Float = -.infinity
-            var cbmValue: Float = .infinity
-            var vbmIndex = -1
-            var cbmIndex = -1
-            var hasOccupied = false
-            var hasUnoccupied = false
-
-            // Per-band min/max across the channel, for crossing detection.
-            var bandMin = [Float](repeating: .infinity, count: bs.nBands)
-            var bandMax = [Float](repeating: -.infinity, count: bs.nBands)
-
-            for ik in 0..<perSpin {
-                let idx = base + ik
-                let energies = bs.kPoints[idx].energies
-                guard !energies.isEmpty else { continue }
-
-                // Highest occupied band at this k-point (<= Ef).
-                var occMax: Float = -.infinity
-                // Lowest unoccupied band at this k-point (> Ef).
-                var unoccMin: Float = .infinity
-                for (ib, e) in energies.enumerated() {
-                    if ib < bs.nBands {
-                        if e < bandMin[ib] { bandMin[ib] = e }
-                        if e > bandMax[ib] { bandMax[ib] = e }
-                    }
-                    if e <= ef {
-                        if e > occMax { occMax = e }
-                    } else {
-                        if e < unoccMin { unoccMin = e }
-                    }
-                }
-                if occMax.isFinite {
-                    hasOccupied = true
-                    if occMax > vbmValue { vbmValue = occMax; vbmIndex = idx }
-                }
-                if unoccMin.isFinite {
-                    hasUnoccupied = true
-                    if unoccMin < cbmValue { cbmValue = unoccMin; cbmIndex = idx }
+    /// The gap of the whole material. One spin channel with a gap does not make a half-metal an
+    /// insulator. Nil without a known occupation, and when all bands are full or all are empty.
+    static func bandGap(_ bands: BandStructure) -> BandGapResult? {
+        guard let limit = bands.occupationLimit, limit.isFinite, bands.hasValidChannelLayout else { return nil }
+        var top: Extremum?
+        var bottom: Extremum?
+        var isMetallic = false
+        let bandCount = bands.nBands
+        for channel in 0..<bands.nSpin {
+            let first = channel * bands.kPointsPerSpin
+            for band in 0..<bandCount {
+                let points = first..<(first + bands.kPointsPerSpin)
+                guard let extent = Self.extent(of: band, in: bands, at: points) else { continue }
+                if extent.highest.energy <= limit + tolerance {
+                    if extent.highest.energy > top?.energy ?? -.infinity { top = extent.highest }
+                } else if extent.lowest.energy >= limit - tolerance {
+                    if extent.lowest.energy < bottom?.energy ?? .infinity { bottom = extent.lowest }
+                } else {
+                    isMetallic = true
                 }
             }
-
-            // Skip a channel with no occupied or no unoccupied states.
-            guard hasOccupied, hasUnoccupied else { continue }
-
-            // Metallic if any band crosses Ef along the path.
-            var isMetallic = false
-            for ib in 0..<bs.nBands {
-                if bandMin[ib] <= ef && bandMax[ib] >= ef { isMetallic = true; break }
-            }
-
-            let gap = isMetallic ? 0 : (cbmValue - vbmValue)
-            return BandGapResult(
-                vbm: vbmValue,
-                cbm: cbmValue,
-                gap: gap,
-                isDirect: vbmIndex == cbmIndex,
-                isMetallic: isMetallic,
-                vbmKPointIndex: vbmIndex,
-                cbmKPointIndex: cbmIndex,
-                spinChannel: s
-            )
         }
-        return nil
+        if let top, let bottom, bottom.energy - top.energy <= tolerance { isMetallic = true }
+        if isMetallic {
+            return BandGapResult(vbm: limit, cbm: limit, isDirect: false, isMetallic: true,
+                                 vbmKPointIndex: 0, cbmKPointIndex: 0)
+        }
+        guard let top, let bottom else { return nil }
+        // Several k-points can share an edge, because the path visits one twice or because they are
+        // equivalent. The gap is direct if one of them has both edges.
+        let count = bands.kPointsPerSpin
+        let shared = (0..<count).first { place in
+            let energies = (0..<bands.nSpin).flatMap { bands.kPoints[$0 * count + place].energies.prefix(bandCount) }
+            return energies.contains { abs($0 - top.energy) <= tolerance }
+                && energies.contains { abs($0 - bottom.energy) <= tolerance }
+        }
+        let indices = [top.index, bottom.index].map { index in shared.map { index / count * count + $0 } ?? index }
+        return BandGapResult(vbm: top.energy, cbm: bottom.energy, isDirect: shared != nil, isMetallic: false,
+                             vbmKPointIndex: indices[0], cbmKPointIndex: indices[1])
+    }
+
+    private struct Extremum {
+        var energy: Float
+        var index: Int
+    }
+
+    private static func extent(of band: Int, in bands: BandStructure,
+                               at points: Range<Int>) -> (lowest: Extremum, highest: Extremum)? {
+        var lowest = Extremum(energy: .infinity, index: 0)
+        var highest = Extremum(energy: -.infinity, index: 0)
+        for index in points {
+            let energy = bands.kPoints[index].energies[band]
+            guard energy.isFinite else { continue }
+            if energy < lowest.energy { lowest = Extremum(energy: energy, index: index) }
+            if energy > highest.energy { highest = Extremum(energy: energy, index: index) }
+        }
+        return lowest.energy.isFinite ? (lowest, highest) : nil
     }
 
     // MARK: - Effective mass
 
-    /// Effective mass of  at k-point index  (within ), in units
-    /// of the free-electron rest mass m0.
-    ///
-    /// Physics: near an extremum the dispersion is parabolic,
-    ///     E(k) ~ E0 + (hbar^2/2m*) (k - k0)^2
-    /// so the curvature d2E/dk2 = hbar^2/m* and therefore
-    ///     m* = hbar^2 / (d2E/dk2).
-    /// In m0 units:
-    ///     m*/m0 = (hbar^2/m0) / (d2E/dk2).
-    ///
-    /// The curvature is estimated by a three-point finite difference over the band
-    /// energies at k-1, k, k+1. For uniform spacing this reduces to
-    ///     d2E/dk2 ~ (E_{+1} - 2E_0 + E_{-1}) / (dk)^2
-    /// but band paths commonly have unequal adjacent steps, so the nonuniform form
-    /// is used:
-    ///     d2E/dk2 = 2 * ((E2-E1)/h2 - (E1-E0)/h1) / (h1 + h2)
-    /// where h1 = k1 - k0 and h2 = k2 - k1. This is exact for a quadratic and
-    /// first-order accurate on nonuniform grids.
-    ///
-    /// **Length-unit assumption:** distances must be in Ang^-1 for the result to be
-    /// a true m*/m0. When kPointsAreCrystal the distances are in units of 2pi/a and
-    /// the caller is responsible for the lattice-scale conversion; the returned mass
-    /// is then in corresponding (2pi/a)^-2 units. If the distances are not in
-    /// Ang^-1 the caller must rescale.
-    ///
-    /// **Sign contract:** this returns the raw signed value hbar^2/d2 — NOT a
-    /// magnitude. At a band MINIMUM (CBM, d2E/dk2 > 0) the result is positive; at
-    /// a band MAXIMUM (VBM, d2E/dk2 < 0) it is negative. `GapMassResult` stores the
-    /// value exactly as signed: `electronMass` is positive and `holeMass` is
-    /// negative. Callers wanting a physical (positive) hole mass for display must
-    /// negate `holeMass`; `ElectronicAnalysisPresentation` does this and labels it.
-    static func effectiveMass(_ bs: BandStructure, band: Int, atKIndex k: Int, channel: Int = 0) -> Float? {
-        guard !bs.isMesh else { return nil }
-        guard bs.hasValidChannelLayout else { return nil }
-        guard channel >= 0, channel < bs.nSpin else { return nil }
-        let perSpin = bs.kPointsPerSpin
-        let base = channel * perSpin
-        // Central difference needs both neighbours inside the channel.
-        guard k >= 1, k < perSpin - 1 else { return nil }
-        guard band >= 0 else { return nil }
-
-        let i0 = base + k - 1
-        let i1 = base + k
-        let i2 = base + k + 1
-        guard band < bs.kPoints[i0].energies.count,
-              band < bs.kPoints[i1].energies.count,
-              band < bs.kPoints[i2].energies.count else { return nil }
-
-        let distances = bs.kDistances
-        let e0 = bs.kPoints[i0].energies[band]
-        let e1 = bs.kPoints[i1].energies[band]
-        let e2 = bs.kPoints[i2].energies[band]
-
-        // Adjacent steps from the cumulative path distances.
-        let h1 = distances[i1] - distances[i0]
-        let h2 = distances[i2] - distances[i1]
-        guard h1 > 0, h2 > 0, h1.isFinite, h2.isFinite else { return nil }
-
-        // Nonuniform three-point second derivative.
-        let d2 = 2.0 * ((e2 - e1) / h2 - (e1 - e0) / h1) / (h1 + h2)
-        guard d2 != 0, d2.isFinite else { return nil }
-
-        return hbarSquaredOverM0 / d2
+    /// The mass of an electron at the bottom of the conduction band, in units of the electron mass.
+    static func electronMass(_ bands: BandStructure, at gap: BandGapResult) -> Float? {
+        lightestMass(bands, energy: gap.cbm, index: gap.cbmKPointIndex, sign: 1)
     }
 
-    /// Electron (CBM) and hole (VBM) effective masses at the band edges of .
+    /// The mass of a hole at the top of the valence band, in units of the electron mass.
+    static func holeMass(_ bands: BandStructure, at gap: BandGapResult) -> Float? {
+        lightestMass(bands, energy: gap.vbm, index: gap.vbmKPointIndex, sign: -1)
+    }
+
+    /// Several bands can share an edge. The lightest carriers dominate the transport.
+    private static func lightestMass(_ bands: BandStructure, energy: Float, index: Int, sign: Float) -> Float? {
+        let energies = bands.kPoints[index].energies.prefix(bands.nBands)
+        let edges = energies.indices.filter { abs(energies[$0] - energy) <= tolerance }
+        let masses = edges.compactMap { effectiveMass(bands, band: $0, at: index) }
+        return masses.map { $0 * sign }.filter { $0 > 0 }.min()
+    }
+
+    /// m* = ħ² / (d²E/dk²) along the path at a k-point, in units of the electron mass. It is positive
+    /// at the bottom of a band and negative at the top.
     ///
-    /// Uses  to locate the VBM and CBM k-points, identifies the band
-    /// indices at those points via deterministic curvature-aware tie-breaking,
-    /// and computes the effective mass at each via . Returns nil if the band gap
-    /// is undefined.
-    static func effectiveMassesNearGap(_ bs: BandStructure) -> GapMassResult? {
-        guard let g = bandGap(bs) else { return nil }
+    /// The path can end or turn at a k-point. Then each side gives a curvature of its own, with the
+    /// slope of zero that a band has at its edge, and the larger one counts.
+    static func effectiveMass(_ bands: BandStructure, band: Int, at index: Int) -> Float? {
+        // Between the points of a mesh the energies are interpolated along straight lines.
+        guard !bands.isMesh, !bands.isInterpolated, bands.hasValidChannelLayout,
+              (0..<bands.nBands).contains(band), bands.kPoints.indices.contains(index),
+              let places = bands.kPointsInInverseAngstrom else { return nil }
+        let first = index / bands.kPointsPerSpin * bands.kPointsPerSpin
+        let channel = first..<(first + bands.kPointsPerSpin)
+        let energy = bands.kPoints[index].energies[band]
 
-        // Identify the band indices at the VBM and CBM k-points.
-        let vbmEnergies = bs.kPoints[g.vbmKPointIndex].energies
-        let cbmEnergies = bs.kPoints[g.cbmKPointIndex].energies
-
-        // Degenerate bands at the gap edge share the extremum energy; the
-        // historical "first band at that energy" pick is arbitrary in curvature.
-        // For a deterministic, physically meaningful choice, gather every band at
-        // the edge within `degeneracyTolerance` of the extremum energy and compute
-        // each band's curvature at that k-point via `effectiveMass`. The band with
-        // the SMALLEST |effective mass| (largest curvature |d2E/dk2|) is the most
-        // strongly dispersive and dominates transport; that is the physical edge
-        // band. If no band yields a valid curvature (edge of the path, zero step),
-        // fall back to the deterministic first-band-at-extremum so the result
-        // stays stable across calls.
-        let ef = bs.fermiEnergy!
-        let perSpin = bs.kPointsPerSpin
-        let vbmLocalK = g.vbmKPointIndex - g.spinChannel * perSpin
-        let cbmLocalK = g.cbmKPointIndex - g.spinChannel * perSpin
-        let degeneracyTolerance: Float = 1e-4  // eV
-
-        func selectEdgeBand(
-            energies: [Float],
-            isHole: Bool,
-            kIndex: Int
-        ) -> (band: Int, energy: Float)? {
-            // Step 1: the deterministic extremum energy (highest occupied for VBM,
-            // lowest unoccupied for CBM) and the first band attaining it.
-            var extremumEnergy: Float = isHole ? -.infinity : .infinity
-            var firstBand = -1
-            for (i, e) in energies.enumerated() {
-                let valid = isHole ? (e <= ef) : (e > ef)
-                guard valid else { continue }
-                if isHole ? (e > extremumEnergy) : (e < extremumEnergy) {
-                    extremumEnergy = e
-                    firstBand = i
-                }
+        /// The way to the next k-point in another place, and the change of the energy.
+        func step(_ direction: Int) -> (offset: SIMD3<Float>, length: Float, rise: Float)? {
+            var other = index + direction
+            while channel.contains(other) {
+                let offset = places[other] - places[index]
+                let length = simd_length(offset)
+                if length > 1e-5 { return (offset, length, bands.kPoints[other].energies[band] - energy) }
+                other += direction
             }
-            guard firstBand >= 0 else { return nil }
-
-            // Step 2: among bands degenerate with the extremum, keep the one with
-            // the smallest |effective mass| (largest curvature).
-            var bestBand = firstBand
-            var bestCurvature: Float = 0
-            var foundCurvature = false
-            for (i, e) in energies.enumerated() {
-                let valid = isHole ? (e <= ef) : (e > ef)
-                guard valid else { continue }
-                guard abs(e - extremumEnergy) <= degeneracyTolerance else { continue }
-                guard let m = effectiveMass(bs, band: i, atKIndex: kIndex, channel: g.spinChannel),
-                      m.isFinite, m != 0 else { continue }
-                let curvature = abs(BandAnalysis.hbarSquaredOverM0 / m)  // |d2E/dk2|
-                if !foundCurvature || curvature > bestCurvature {
-                    bestCurvature = curvature
-                    bestBand = i
-                    foundCurvature = true
-                }
-            }
-            return (band: bestBand, energy: extremumEnergy)
-        }
-
-        guard let hole = selectEdgeBand(energies: vbmEnergies, isHole: true, kIndex: vbmLocalK),
-              let electron = selectEdgeBand(energies: cbmEnergies, isHole: false, kIndex: cbmLocalK) else {
-            return nil
-        }
-        let (holeBand, holeEnergy) = (hole.band, hole.energy)
-        let (electronBand, electronEnergy) = (electron.band, electron.energy)
-        _ = holeEnergy
-        _ = electronEnergy
-
-        guard let holeMass = effectiveMass(bs, band: holeBand, atKIndex: vbmLocalK, channel: g.spinChannel),
-              let electronMass = effectiveMass(bs, band: electronBand, atKIndex: cbmLocalK, channel: g.spinChannel) else {
             return nil
         }
 
-        return GapMassResult(
-            electronMass: electronMass,
-            holeMass: holeMass,
-            electronBand: electronBand,
-            holeBand: holeBand,
-            electronKIndex: g.cbmKPointIndex,
-            holeKIndex: g.vbmKPointIndex
-        )
-    }
-
-    // MARK: - Convenience accessors
-
-    /// Valence-band maximum (highest occupied level) and its k-point index for
-    /// . Returns nil when the VBM is undefined.
-    static func valenceBandMaximum(_ bs: BandStructure, channel: Int = 0) -> (energy: Float, kIndex: Int)? {
-        guard let ef = bs.fermiEnergy else { return nil }
-        guard bs.hasValidChannelLayout else { return nil }
-        guard channel >= 0, channel < bs.nSpin else { return nil }
-        let perSpin = bs.kPointsPerSpin
-        let base = channel * perSpin
-
-        var vbmValue: Float = -.infinity
-        var vbmIndex = -1
-        for ik in 0..<perSpin {
-            let idx = base + ik
-            for e in bs.kPoints[idx].energies {
-                if e <= ef && e > vbmValue { vbmValue = e; vbmIndex = idx }
+        var sides = [step(-1), step(1)].compactMap { $0 }
+        // Much further away than the other neighbour is the start of the next part of the path.
+        if let shortest = sides.map(\.length).min() { sides.removeAll { $0.length > 5 * shortest } }
+        if sides.count == 2 {
+            let (before, after) = (sides[0], sides[1])
+            let isStraight = simd_dot(before.offset, after.offset) < -0.9995 * before.length * after.length
+            if isStraight {
+                let slopes = before.rise / before.length + after.rise / after.length
+                return mass(curvature: 2 * slopes / (before.length + after.length))
             }
         }
-        guard vbmIndex >= 0 else { return nil }
-        return (energy: vbmValue, kIndex: vbmIndex)
+        let curvatures = sides.map { 2 * $0.rise / ($0.length * $0.length) }
+        return curvatures.max { abs($0) < abs($1) }.flatMap(mass(curvature:))
     }
 
-    /// Conduction-band minimum (lowest unoccupied level) and its k-point index
-    /// for . Returns nil when the CBM is undefined.
-    static func conductionBandMinimum(_ bs: BandStructure, channel: Int = 0) -> (energy: Float, kIndex: Int)? {
-        guard let ef = bs.fermiEnergy else { return nil }
-        guard bs.hasValidChannelLayout else { return nil }
-        guard channel >= 0, channel < bs.nSpin else { return nil }
-        let perSpin = bs.kPointsPerSpin
-        let base = channel * perSpin
-
-        var cbmValue: Float = .infinity
-        var cbmIndex = -1
-        for ik in 0..<perSpin {
-            let idx = base + ik
-            for e in bs.kPoints[idx].energies {
-                if e > ef && e < cbmValue { cbmValue = e; cbmIndex = idx }
-            }
-        }
-        guard cbmIndex >= 0 else { return nil }
-        return (energy: cbmValue, kIndex: cbmIndex)
+    private static func mass(curvature: Float) -> Float? {
+        guard curvature.isFinite, curvature != 0 else { return nil }
+        return hbarSquaredOverM0 / curvature
     }
 }

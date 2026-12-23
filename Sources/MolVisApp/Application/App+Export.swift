@@ -45,11 +45,16 @@ extension App {
         return lfs == rfs && lfile == rfile
     }
 
+    /// - Parameters:
+    ///   - energies: The energies that band structures and densities of states show.
+    ///   - drawsPlaneInScene: Draws a colour plane where it lies in the structure, as the window
+    ///     does, instead of a plot of the plane alone.
     @MainActor
     @discardableResult
     static func exportScene(_ scene: Scene, camera: Camera?, to url: URL, size: CGSize,
                             options: RenderExportOptions = RenderExportOptions(),
-                            exportOptions: ExportOptions? = nil) throws -> CGImage {
+                            exportOptions: ExportOptions? = nil, energies: PlotEnergies = PlotEnergies(),
+                            drawsPlaneInScene: Bool = false) throws -> CGImage {
         // Compute the effective clear color: explicit export option wins, else derive
         // from the scene background so callers without options preserve gradients.
         // Only pass an explicit background override when export options were
@@ -69,7 +74,8 @@ extension App {
             throw CLIError.invalid("transparent export is not supported for \(url.pathExtension.uppercased()); use PNG or PDF instead")
         }
         let isTransparent = exportOptions?.isTransparent ?? false
-        let graphBackground = Self.color(from: effectiveBackground)
+        // A plot is white until the user picks a background. The standard one is meant for structures.
+        let graphBackground = exportOptions?.hasStandardBackground == true ? nil : Self.color(from: effectiveBackground)
         // Derive effective render options so the export panel's MSAA picker actually
         // reaches the renderer. An explicit exportOptions.msaaSampleCount override
         // (including 1 = force Off) wins; when nil (Use Document) we preserve the
@@ -103,6 +109,7 @@ extension App {
                                 dosView: DOSGrapherView(frame: .zero),
                                 band: bands, dos: dos, bandPresent: true, dosPresent: true),
                 configure: {
+                    $0.energies = energies
                     $0.exportBackground = graphBackground
                     $0.isExportTransparent = isTransparent
                 }, to: url, size: size)
@@ -110,6 +117,7 @@ extension App {
         if let dos = scene.densityOfStates {
             return try exportGraph(DOSGrapherView(frame: NSRect(origin: .zero, size: size)), configure: {
                 $0.densityOfStates = dos
+                $0.energies = energies
                 $0.exportBackground = graphBackground
                 $0.isExportTransparent = isTransparent
             }, to: url, size: size)
@@ -117,20 +125,18 @@ extension App {
         if let bands = scene.plottedBands {
             return try exportGraph(BandGrapherView(frame: NSRect(origin: .zero, size: size)), configure: {
                 $0.bandStructure = bands
+                $0.energies = energies
                 $0.exportBackground = graphBackground
                 $0.isExportTransparent = isTransparent
             }, to: url, size: size)
         }
-        if scene.showColorPlane, let grid = scene.grid2D {
+        if scene.showColorPlane, !drawsPlaneInScene, let grid = scene.grid2D {
             return try exportGraph(ColorPlaneView(frame: NSRect(origin: .zero, size: size)), configure: {
                 $0.grid = grid.values
                 $0.physicalSpan = Array(grid.vec.prefix(2))
                 $0.zLabel = grid.ident
-                if grid.maxValue > grid.minValue {
-                    $0.contourLevels = (1..<6).map {
-                        grid.minValue + (grid.maxValue - grid.minValue) * Float($0) / 6
-                    }
-                }
+                $0.colormap = scene.colorPlaneColormap
+                $0.contourConfig = ContourConfig(enabled: scene.colorPlaneContourEnabled, count: scene.colorPlaneContourCount)
                 $0.exportBackground = graphBackground
                 $0.isExportTransparent = isTransparent
             }, to: url, size: size)
@@ -165,7 +171,7 @@ extension App {
                                             isPlanar: false, colorSpaceName: .deviceRGB,
                                             bytesPerRow: 0, bitsPerPixel: 0),
               let context = NSGraphicsContext(bitmapImageRep: bitmap) else {
-            throw DOSExportError.noBitmap
+            throw PlotExportError.noImage
         }
         configure(view)
         NSGraphicsContext.saveGraphicsState()
@@ -180,7 +186,7 @@ extension App {
         view.draw(view.bounds)
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
-        guard let image = bitmap.cgImage else { throw DOSExportError.noImage }
+        guard let image = bitmap.cgImage else { throw PlotExportError.noImage }
         switch url.pathExtension.lowercased() {
         case "pdf":
             // True vector: draw the graph view directly into a CGContext PDF page so
