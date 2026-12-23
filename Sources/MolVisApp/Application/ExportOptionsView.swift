@@ -1,60 +1,58 @@
 import SwiftUI
 
+/// Size, background and quality of exported images.
 struct ExportOptionsView: View {
     @ObservedObject var options: ExportOptions
 
     var body: some View {
         Form {
             Section {
-                dimensionRow("Width", value: $options.width)
-                dimensionRow("Height", value: $options.height)
-                HStack {
-                    Text("Pixels")
-                    Spacer()
-                    Text("\(options.pixelCount.formatted())")
-                        .foregroundColor(.secondary)
+                sizeRow("Width", value: $options.width)
+                sizeRow("Height", value: $options.height)
+                if let problem {
+                    Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Section {
-                ColorPicker("Background", selection: backgroundBinding)
-                Toggle("Transparent", isOn: $options.isTransparent)
+                Toggle("Transparent background", isOn: $options.isTransparent)
+                ColorPicker("Background color", selection: background, supportsOpacity: false)
+                    .disabled(options.isTransparent)
             }
             Section {
-                // MSAA override for export: Use Document (nil) leaves the scene's
-                // sample count untouched; Off (1) or 2x/4x/8x force that value for
-                // this export only.
-                Picker("MSAA", selection: $options.msaaSampleCount) {
-                    ForEach(ExportOptions.msaaOptions, id: \.self) {
-                        Text(msaaLabel($0)).tag($0)
-                    }
+                Picker("Antialiasing", selection: $options.msaaSampleCount) {
+                    ForEach(ExportOptions.msaaOptions, id: \.self) { Text(Self.antialiasingName($0)).tag($0) }
                 }
+                .help("Smooths jagged edges. This choice applies to exported images only.")
             }
         }
         .formStyle(.grouped)
     }
 
-    private func msaaLabel(_ value: Int?) -> String {
-        guard let value else { return "Use Document" }
-        if value == 1 { return "Off" }
-        return "\(value)x"
-    }
-
-    private func dimensionRow(_ label: String, value: Binding<Int>) -> some View {
-        HStack {
-            Text(label)
-            Spacer()
-            TextField(label, value: value, format: .number)
-                .frame(width: 80)
-                .multilineTextAlignment(.trailing)
-            Text("px")
-                .foregroundColor(.secondary)
+    private var problem: String? {
+        do {
+            try options.validate()
+            return nil
+        } catch {
+            return error.localizedDescription
         }
     }
 
-    private var backgroundBinding: Binding<Color> {
-        Binding(
-            get: { Color(nsColor: options.backgroundColor) },
-            set: { options.backgroundColor = NSColor($0) }
-        )
+    private static func antialiasingName(_ samples: Int?) -> String {
+        guard let samples else { return "As in the window" }
+        return MSAASampleCount(rawValue: samples)?.label ?? "\(samples)x"
+    }
+
+    private func sizeRow(_ label: String, value: Binding<Int>) -> some View {
+        LabeledContent(label) {
+            HStack(spacing: 6) {
+                NumberField(label, value: value, in: ExportOptions.minDimension...ExportOptions.maxDimension)
+                    .frame(width: 80)
+                Text("px").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var background: Binding<Color> {
+        Binding(get: { Color(nsColor: options.backgroundColor) }, set: { options.backgroundColor = NSColor($0) })
     }
 }

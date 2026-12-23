@@ -547,6 +547,7 @@ final class MainWindowController: NSObject, World, NSWindowDelegate {
         }
         state.onResetKPath = { [weak self] in self?.resetKPathDefault() }
         state.onSelectKPathNode = { [weak self] index in self?.selectKPathNode(index) }
+        state.onSelectMeasurementMode = { [weak self] mode in self?.beginMeasurementMode(mode) }
         state.onShowAtomTable = { [weak self] in self?.showAtomTable() }
         state.onShowNeighborTable = { [weak self] in self?.showNeighborTable() }
         state.onShowPolyhedronTable = { [weak self] in self?.showPolyhedronTable() }
