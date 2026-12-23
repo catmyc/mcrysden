@@ -59,8 +59,10 @@ enum DOSCalculator {
     static func make(from bands: BandStructure,
                      options: DOSCalculationOptions = DOSCalculationOptions()) throws -> DensityOfStates {
         guard bands.isMesh else { throw DOSCalculationError.notMesh }
+        // `nBands` looks at every k-point, so ask only once.
+        let bandCount = bands.nBands
         guard bands.hasValidChannelLayout,
-              bands.nBands > 0,
+              bandCount > 0,
               bands.kPointsPerSpin > 0,
               bands.kPoints.count == bands.nSpin * bands.kPointsPerSpin else {
             throw DOSCalculationError.malformedBandStructure
@@ -71,8 +73,8 @@ enum DOSCalculator {
             throw DOSCalculationError.invalidOptions
         }
 
-        let values = bands.kPoints.flatMap { $0.energies.prefix(bands.nBands) }
-        guard values.count == bands.nSpin * bands.kPointsPerSpin * bands.nBands,
+        let values = bands.kPoints.flatMap { $0.energies.prefix(bandCount) }
+        guard values.count == bands.nSpin * bands.kPointsPerSpin * bandCount,
               values.allSatisfy({ $0.isFinite }) else {
             throw DOSCalculationError.malformedBandStructure
         }
@@ -113,15 +115,19 @@ enum DOSCalculator {
         let sigma = Double(options.broadeningEV)
         let inverseNormalization = 1.0 / (sigma * sqrt(2.0 * Double.pi))
         var dos = Array(repeating: 0.0, count: count)
+        // Values beyond 8 sigma are numerically negligible, so visit only the samples closer by.
+        let reach = 8 * sigma
+        let step = Double(options.energyStepEV)
         for channelPoint in bands.kPoints {
             let weight = Double(channelPoint.weight)
-            for energy in channelPoint.energies.prefix(bands.nBands) {
+            for energy in channelPoint.energies.prefix(bandCount) {
                 let center = Double(energy)
-                for index in dos.indices {
+                let offset = center - Double(lower)
+                let first = max(0, Int((offset - reach) / step))
+                let last = min(count - 1, Int((offset + reach) / step) + 1)
+                guard first <= last else { continue }
+                for index in first...last {
                     let x = (Double(energies[index]) - center) / sigma
-                    // Values beyond 8 sigma are numerically negligible and
-                    // skipping them materially reduces cost for wide grids.
-                    guard abs(x) <= 8 else { continue }
                     dos[index] += weight * inverseNormalization * exp(-0.5 * x * x)
                 }
             }
@@ -133,12 +139,14 @@ enum DOSCalculator {
         guard normalized.allSatisfy({ $0.isFinite }) else {
             throw DOSCalculationError.malformedBandStructure
         }
-        return DensityOfStates(
+        var result = DensityOfStates(
             energies: energies,
             series: [DOSSeries(label: "Total DOS", values: normalized)],
             fermiEnergy: bands.fermiEnergy,
             metadata: metadata
         )
+        if bands.fermiEnergy == nil { result.energyInGap = bands.occupationLimit }
+        return result
     }
 
     /// Public so parser and tests can validate the same dimensional geometry

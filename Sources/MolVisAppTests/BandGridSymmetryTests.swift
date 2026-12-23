@@ -19,7 +19,7 @@ final class BandGridSymmetryTests: XCTestCase {
         for y in yNodes {
             for x in xNodes {
                 let k = SIMD3<Float>(x, y, 0)
-                fullPoints.append(BandKPoint(k: k, weight: 0, label: "",
+                fullPoints.append(BandKPoint(k: k, weight: 0.125, label: "",
                                              energies: [energy, energy + 1]))
             }
         }
@@ -127,6 +127,11 @@ final class BandGridSymmetryTests: XCTestCase {
             XCTAssertEqual(kp.energies[0], 2.5, accuracy: 1e-4)
             XCTAssertEqual(kp.energies[1], 3.5, accuracy: 1e-4)
         }
+
+        // The density of states needs the weights. Together they stay the same.
+        XCTAssertTrue(expanded.kPoints.allSatisfy { $0.weight > 0 })
+        XCTAssertEqual(expanded.kPoints.reduce(0) { $0 + $1.weight }, wedge.kPoints.reduce(0) { $0 + $1.weight },
+                       accuracy: 1e-5)
 
         // The expanded structure is a complete mesh detectable by the
         // interpolation layer, and re-expanding is idempotent.

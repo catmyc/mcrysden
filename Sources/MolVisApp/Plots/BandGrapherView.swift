@@ -284,6 +284,8 @@ struct BandPlot {
         }
         guard let gap else { return "" }
         guard !gap.isMetallic else { return "Metallic: bands cross E_{F}" }
-        return "\(gap.isDirect ? "Direct" : "Indirect") gap \(PlotTicks.number(Double(gap.gap), decimals: 3)) eV"
+        let size = "\(gap.isDirect ? "Direct" : "Indirect") gap \(PlotTicks.number(Double(gap.gap), decimals: 3)) eV"
+        // Then it differs a little from the gap that the program found on the mesh.
+        return bands.isInterpolated ? "\(size), interpolated between k-points" : size
     }
 }
