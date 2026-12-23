@@ -99,12 +99,6 @@ extension MainWindowController {
     @objc func printDocument(_ sender: Any?) {
         let printInfo = NSPrintInfo.shared
         let pageRect = PrintSupport.pageRect(for: printInfo)
-        // Print renders at scale (px/pt) — compute pixel dimensions first so the
-        // label projection viewport matches the render target exactly.
-        // renderMetalScene asserts pixelViewport == pixel dimensions in debug.
-        let pixelDimensions = try? PrintSupport.pixelDimensions(for: pageRect)
-        let pixelViewport = SIMD2<Float>(Float(pixelDimensions?.width ?? Int(pageRect.width)),
-                                         Float(pixelDimensions?.height ?? Int(pageRect.height)))
         let nsImage: NSImage
         do {
             // Graph branches guard on the payload so an empty/hidden graph view
@@ -128,12 +122,11 @@ extension MainWindowController {
                 printView.exportBackground = .white
                 nsImage = try PrintSupport.renderGraph(printView, pageRect: pageRect)
             } else {
-                // Project labels for the PIXEL viewport (not points) so they land
-                // at the correct position in the print-resolution image.
-                let labels = persistentLabels(viewport: pixelViewport, camera: renderCamera())
-                nsImage = try PrintSupport.renderMetalScene(scene: scene, camera: renderCamera(),
-                                                            labels: labels, pixelViewport: pixelViewport,
-                                                            pageRect: pageRect)
+                let pixels = try PrintSupport.pixelDimensions(for: pageRect)
+                let size = CGSize(width: pixels.width, height: pixels.height)
+                let image = try PngExporter.picture(of: scene, camera: renderCamera(), size: size,
+                                                    options: try exportRenderOptions(for: size))
+                nsImage = NSImage(cgImage: image, size: size)
             }
         } catch {
             presentError(error, title: "The view could not be printed")

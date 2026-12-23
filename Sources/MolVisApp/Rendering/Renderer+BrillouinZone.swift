@@ -31,8 +31,7 @@ extension Renderer {
         drawLines(lines.edges, color: SIMD3(0.85, 0.30, 0.95), pass)
         if showBZLandmarks {
             // They can be picked, so the structure must not hide them.
-            pass.encoder.setDepthStencilState(depthStates.overlay)
-            drawLines(lines.landmarks, color: SIMD3(1, 1, 1), pass)
+            drawLines(lines.landmarks, color: SIMD3(1, 1, 1), isOnTop: true, pass)
         }
         // The path runs through landmarks and along edges at the same depth.
         pass.encoder.setDepthStencilState(depthStates.blend)

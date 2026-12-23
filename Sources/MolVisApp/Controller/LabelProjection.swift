@@ -62,12 +62,13 @@ struct LabelSizes {
     private struct Key: Hashable {
         let text: String
         let style: LabelOverlayView.Label.Style
+        let scale: CGFloat
     }
 
     private var known: [Key: CGSize] = [:]
 
     mutating func size(of label: LabelOverlayView.Label) -> CGSize {
-        let key = Key(text: label.symbol, style: label.style)
+        let key = Key(text: label.symbol, style: label.style, scale: label.fontScale)
         if let size = known[key] { return size }
         // Bond lengths in an animation hardly repeat, so do not collect them for ever.
         if known.count >= 2048 { known.removeAll(keepingCapacity: true) }

@@ -59,22 +59,29 @@ enum PngExporter {
     static func export(scene: Scene, camera: Camera?, to url: URL, size: CGSize,
                        options: RenderExportOptions = RenderExportOptions(),
                        background: NSColor? = nil, transparent: Bool = false) throws -> CGImage {
-        var renderer: Renderer?
-        let drawing = try draw(scene, camera: camera, size: size, options: options,
-                               clearColor: transparent ? MTLClearColorMake(0, 0, 0, 0) : background.map(clearColor),
-                               reusing: &renderer)
-        let image = try composite(labels: options.labels, onto: drawing, scale: options.scale)
+        let color = transparent ? MTLClearColorMake(0, 0, 0, 0) : background.map(clearColor)
+        let image = try picture(of: scene, camera: camera, size: size, options: options, clearColor: color)
         try write(cgImage: image, to: url)
         return image
+    }
+
+    /// The scene with its labels.
+    static func picture(of scene: Scene, camera: Camera?, size: CGSize, options: RenderExportOptions,
+                        clearColor: MTLClearColor? = nil) throws -> CGImage {
+        var renderer: Renderer?
+        let drawing = try draw(scene, camera: camera, size: size, options: options, clearColor: clearColor,
+                               reusing: &renderer)
+        return try composite(labels: options.labels, onto: drawing, scale: options.scale)
     }
 
     /// Draws the scene without its labels, through the same render path as the window. All image
     /// formats, the thumbnails and the animations start from here.
     ///
     /// `clearColor` replaces the background of the scene, also a gradient or a picture. Without a
-    /// camera the scene is framed like a file that was just opened.
+    /// camera the scene is framed like a file that was just opened. `recorder` receives the lines.
     static func draw(_ scene: Scene, camera: Camera?, size: CGSize, options: RenderExportOptions,
-                     clearColor: MTLClearColor?, reusing shared: inout Renderer?) throws -> CGImage {
+                     clearColor: MTLClearColor?, recorder: LineRecorder? = nil,
+                     reusing shared: inout Renderer?) throws -> CGImage {
         let (width, height) = try pixelSize(size)
         if shared == nil {
             guard let device = MTLCreateSystemDefaultDevice() else { throw PngExportError.noGPU }
@@ -92,7 +99,8 @@ enum PngExporter {
         renderer.displacementArrows = options.displacementArrows
         renderer.showDisplacementArrows = options.showDisplacementArrows
         renderer.clearColorOverride = clearColor
-        defer { renderer.clearColorOverride = nil }
+        renderer.lineRecorder = recorder
+        defer { (renderer.clearColorOverride, renderer.lineRecorder) = (nil, nil) }
 
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width,
                                                                   height: height, mipmapped: false)

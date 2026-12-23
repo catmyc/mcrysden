@@ -148,7 +148,8 @@ final class BoundaryImagesTests: XCTestCase {
         }
         let file = try String(contentsOf: url, encoding: .utf8)
         let frame = file.components(separatedBy: "\n").filter { $0.contains("#bfbfbf") }.joined()
-        XCTAssertEqual(frame.components(separatedBy: " M ").count - 1, 12)
+        // The front edges hide the back ones, and the others are seen from their ends.
+        XCTAssertEqual(frame.components(separatedBy: "M ").count - 1, 4)
         XCTAssertFalse(file.contains("#ff8c1a"))
         scene.showBrillouinZone = true
         _ = try TrueVectorExporter.export(scene: scene, camera: camera, to: url, size: CGSize(width: 128, height: 128))

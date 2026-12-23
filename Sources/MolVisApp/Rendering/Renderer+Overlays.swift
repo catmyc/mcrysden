@@ -36,9 +36,7 @@ extension Renderer {
     func drawMeasurements(_ pass: ViewPass) throws {
         guard scene.measurementMode != .none else { return }
         let lines = try cached(\.measurement) { try makeLines(measurementSegments()) }
-        pass.encoder.setDepthStencilState(depthStates.overlay)
-        drawLines(lines, color: SIMD3(0.2, 0.6, 1), pass)
-        pass.encoder.setDepthStencilState(depthStates.solid)
+        drawLines(lines, color: SIMD3(0.2, 0.6, 1), isOnTop: true, pass)
     }
 
     /// A distance is drawn to the nearest periodic image, as in its readout; other

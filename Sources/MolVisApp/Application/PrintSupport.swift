@@ -1,58 +1,18 @@
 import AppKit
-import Metal
-import MetalKit
-import simd
 
-/// Printing support for the current viewport layer.
-///
-/// `PrintSupport` renders the layer currently visible in the viewer — the live
-/// Metal canvas scene, or the displayed band/DOS/color-plane graph — to an
-/// `NSImage` at print resolution (2 px/pt) that the controller hands to
-/// `NSPrintOperation`. The Metal path mirrors `PngExporter`/`RasterExporter`:
-/// a throwaway `Renderer` encodes into an offscreen texture via the shared
-/// `Renderer.encode(to:target:viewport:camera:)` path, export labels are
-/// composited on top, and the result is wrapped in an `NSImage`. The graph path
-/// draws the view into a bitmap at the page size.
-///
-/// Validation is total: absurd page sizes throw instead of trapping on an
-/// `Int` cast or allocating a pathological buffer, and the 16 000 000
-/// total-pixel cap is enforced with overflow-checked arithmetic.
+/// Sizes and pictures for printing. A plot is drawn anew for the page; the scene is printed like an
+/// exported image.
 enum PrintSupport {
     enum PrintError: Error, LocalizedError {
         case invalidPageSize(String)
         case pixelCapExceeded
-        case noGPU
-        case noRenderTarget
-        case labelViewportMismatch(viewport: SIMD2<Float>, pixels: (width: Int, height: Int))
         case noImage
-        case noCommandQueue
-        case noCommandBuffer
-        case encodeFailed
-        case commandBufferError(Error?)
 
         var errorDescription: String? {
             switch self {
-            case .invalidPageSize(let message):
-                return message
-            case .pixelCapExceeded:
-                return "Print dimensions exceed the 16 million pixel cap"
-            case .noGPU:
-                return "No Metal GPU available for printing"
-            case .noRenderTarget:
-                return "Could not allocate a print-resolution render target"
-            case .labelViewportMismatch(let viewport, let pixels):
-                return "Print label viewport (\(viewport.x), \(viewport.y)) does not match "
-                    + "the print pixel dimensions (\(pixels.width), \(pixels.height))"
-            case .noImage:
-                return "Could not create an image from the printed output"
-            case .noCommandQueue:
-                return "Could not create a Metal command queue"
-            case .noCommandBuffer:
-                return "Could not create a Metal command buffer"
-            case .encodeFailed:
-                return "Metal render encoding failed"
-            case .commandBufferError(let error):
-                return "GPU error during printing: \(error?.localizedDescription ?? "unknown")"
+            case .invalidPageSize(let message): return message
+            case .pixelCapExceeded: return "Print dimensions exceed the 16 million pixel cap"
+            case .noImage: return "Could not create an image from the printed output"
             }
         }
     }
@@ -106,106 +66,6 @@ enum PrintSupport {
             throw PrintError.pixelCapExceeded
         }
         return (width, height)
-    }
-
-    // MARK: - Metal scene
-
-    /// Render the Metal scene to a printable image at the page rect.
-    ///
-    /// The scene is passed by value and never mutated: the renderer works on a
-    /// copy. Labels in `labels` are drawn by `PngExporter.composite` at their
-    /// `x`/`y` positions directly in the output image's pixel coordinate space,
-    /// so they MUST be projected for `pixelViewport` — the pixel dimensions of
-    /// the page (`pixelDimensions(for: pageRect)`), not the point dimensions.
-    /// Passing a point-space viewport here would land every label at half its
-    /// intended position relative to the rendered structure.
-    static func renderMetalScene(scene: Scene,
-                                 camera: Camera,
-                                 labels: [LabelOverlayView.Label],
-                                 pixelViewport: SIMD2<Float>,
-                                 pageRect: NSRect,
-                                 scale: CGFloat = scale) throws -> NSImage {
-        let (width, height) = try pixelDimensions(for: pageRect, scale: scale)
-        // The label projection viewport must match the render target in pixels;
-        // a mismatch is the scale bug this parameter name exists to prevent.
-        // This is a THROWN check, not an assert: asserts are compiled out in
-        // Release, which would let a shipping build silently print every label
-        // at the wrong position instead of reporting a recoverable failure.
-        guard pixelViewport.x == Float(width), pixelViewport.y == Float(height) else {
-            throw PrintError.labelViewportMismatch(viewport: pixelViewport,
-                                                   pixels: (width, height))
-        }
-        guard let device = MTLCreateSystemDefaultDevice() else { throw PrintError.noGPU }
-        let renderer: Renderer
-        do {
-            renderer = try Renderer(device: device)
-        } catch {
-            throw PrintError.noGPU
-        }
-        renderer.scene = scene
-        renderer.msaaSampleCount = scene.msaaSampleCount
-        renderer.showBZLandmarks = false
-        renderer.coordinationNumbers = []
-        renderer.showCoordinationColors = false
-        renderer.selectedKPathNode = nil
-        renderer.displacementArrows = []
-        renderer.showDisplacementArrows = false
-
-        let descriptor = MTLTextureDescriptor()
-        descriptor.pixelFormat = .rgba8Unorm
-        descriptor.width = width
-        descriptor.height = height
-        descriptor.usage = [.renderTarget, .shaderRead]
-        descriptor.storageMode = .shared
-        guard let texture = device.makeTexture(descriptor: descriptor) else {
-            throw PrintError.noRenderTarget
-        }
-        guard let queue = device.makeCommandQueue() else { throw PrintError.noCommandQueue }
-        guard let commandBuffer = queue.makeCommandBuffer() else { throw PrintError.noCommandBuffer }
-
-        // A zero quaternion is not a valid rotation; normalize to identity.
-        var camera = camera
-        if camera.rotation == simd_quatf(ix: 0, iy: 0, iz: 0, r: 0) {
-            camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-        }
-        let metalViewport = MTLViewport(originX: 0, originY: 0,
-                                        width: Double(width), height: Double(height),
-                                        znear: 0, zfar: 1)
-        guard renderer.encode(to: commandBuffer, target: texture,
-                              viewport: metalViewport, camera: camera) else {
-            commandBuffer.commit()
-            commandBuffer.waitUntilCompleted()
-            throw PrintError.encodeFailed
-        }
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        if let error = commandBuffer.error { throw PrintError.commandBufferError(error) }
-
-        // Read back the rendered pixels.
-        let bytesPerRow = width * 4
-        var bytes = [UInt8](repeating: 0, count: bytesPerRow * height)
-        texture.getBytes(&bytes, bytesPerRow: bytesPerRow,
-                         from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
-
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(data: &bytes, width: width, height: height,
-                                      bitsPerComponent: 8, bytesPerRow: bytesPerRow,
-                                      space: colorSpace,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                                          | CGBitmapInfo.byteOrder32Big.rawValue) else {
-            throw PrintError.noImage
-        }
-        guard let rendered = context.makeImage() else { throw PrintError.noImage }
-
-        // Composite export labels (atom symbols, bond distances, scale bar, route
-        // nodes) using the same path as PNG export. Labels are drawn at their
-        // x/y in the image's pixel space, which is why they must have been
-        // projected for the pixel viewport.
-        let composited = try PngExporter.composite(labels: labels, onto: rendered)
-
-        let image = NSImage(size: NSSize(width: width, height: height))
-        image.addRepresentation(NSBitmapImageRep(cgImage: composited))
-        return image
     }
 
     // MARK: - Graph view

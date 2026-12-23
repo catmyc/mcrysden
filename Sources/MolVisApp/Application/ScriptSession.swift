@@ -32,8 +32,10 @@ final class ScriptSession {
             if let source = document.sourceURL {
                 try App.validateExportDestination(output, input: source, state: nil)
             }
-            try App.exportScene(document.scene, camera: document.scene.camera, to: output, size: script.pictureSize,
-                                drawsPlaneInScene: true)
+            let (scene, size) = (document.scene, script.pictureSize)
+            let labels = SceneLabels.forPicture(of: scene, camera: scene.camera, size: size)
+            try App.exportScene(scene, camera: scene.camera, to: output, size: size,
+                                options: RenderExportOptions(labels: labels), drawsPlaneInScene: true)
             print("saved \(output.path)")
         }
     }

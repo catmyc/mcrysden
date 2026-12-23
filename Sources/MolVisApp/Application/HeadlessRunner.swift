@@ -32,7 +32,8 @@ struct HeadlessRunner {
         var document = try App.loadDocument(input, options: options)
         options.preset?.apply(to: &document.scene)
         // nil keeps the sample count of the scene; any value, also 1 (off), replaces it.
-        let renderOptions = RenderExportOptions(msaaSampleCount: options.msaaSampleCount)
+        let labels = SceneLabels.forPicture(of: document.scene, camera: document.view.camera, size: Self.imageSize)
+        let renderOptions = RenderExportOptions(labels: labels, msaaSampleCount: options.msaaSampleCount)
         try App.exportScene(document.scene, camera: document.view.camera, to: output,
                             size: Self.imageSize, options: renderOptions)
     }

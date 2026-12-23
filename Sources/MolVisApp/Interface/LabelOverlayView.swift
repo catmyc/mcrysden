@@ -27,16 +27,19 @@ final class LabelOverlayView: NSView {
         /// the active scene background. Kept on the label so live and export
         /// compositing use exactly the same appearance.
         let usesLightForeground: Bool
+        /// Enlarges the text of an element that has a label size of its own.
+        let fontScale: CGFloat
 
         /// Existing atom/route/tooltip call sites remain source-compatible.
         init(symbol: String, x: CGFloat, y: CGFloat, style: Style = .atom,
-             barWidth: CGFloat? = nil, usesLightForeground: Bool = true) {
+             barWidth: CGFloat? = nil, usesLightForeground: Bool = true, fontScale: CGFloat = 1) {
             self.symbol = symbol
             self.x = x
             self.y = y
             self.style = style
             self.barWidth = barWidth
             self.usesLightForeground = usesLightForeground
+            self.fontScale = fontScale
         }
 
         var isExportable: Bool { style.isExportable }
@@ -190,6 +193,7 @@ final class LabelOverlayView: NSView {
     /// Draws labels into a picture that is `scale` times as large as the view they were placed for.
     static func draw(_ labels: [Label], in context: CGContext, size: CGSize, scale: CGFloat) {
         context.saveGState()
+        NSGraphicsContext.saveGraphicsState()
         // Labels are placed from the top left corner.
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: scale, y: -scale)
@@ -197,6 +201,7 @@ final class LabelOverlayView: NSView {
         let bounds = NSRect(x: 0, y: 0, width: size.width / scale, height: size.height / scale)
         for label in labels { draw(label, in: bounds) }
         NSGraphicsContext.current?.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
         context.restoreGState()
     }
 
@@ -210,7 +215,7 @@ final class LabelOverlayView: NSView {
             elements += svgPaint("fill", backgroundColor(for: label)) + svgPaint("stroke", borderColor(for: label)) + "/>\n"
         }
         let textRect = textDrawingRect(for: label, in: rect)
-        let font = Self.font(for: label.style)
+        let font = Self.font(for: label)
         let weight = NSFontManager.shared.traits(of: font).contains(.boldFontMask) ? "bold" : "normal"
         // SVG places the baseline, AppKit the top of the line.
         elements += "<text x=\"\(svgNumber(textRect.minX))\" y=\"\(svgNumber(textRect.minY + font.ascender))\""
@@ -258,16 +263,12 @@ final class LabelOverlayView: NSView {
         }
     }
 
-    private static func font(for style: Label.Style) -> NSFont {
-        switch style {
-        case .atom:
-            return NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        case .bondDistance:
-            return NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-        case .routeNode, .selectedRouteNode, .scaleIndicator:
-            return NSFont.boldSystemFont(ofSize: NSFont.smallSystemFontSize)
-        case .tooltip:
-            return NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+    private static func font(for label: Label) -> NSFont {
+        let size = NSFont.smallSystemFontSize * label.fontScale
+        switch label.style {
+        case .atom, .tooltip: return NSFont.systemFont(ofSize: size)
+        case .bondDistance: return NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        case .routeNode, .selectedRouteNode, .scaleIndicator: return NSFont.boldSystemFont(ofSize: size)
         }
     }
 
@@ -295,7 +296,7 @@ final class LabelOverlayView: NSView {
 
     private static func textAttributes(for label: Label) -> [NSAttributedString.Key: Any] {
         var attributes: [NSAttributedString.Key: Any] = [
-            .font: font(for: label.style),
+            .font: font(for: label),
             .foregroundColor: textColor(for: label),
         ]
         if label.style != .selectedRouteNode {
@@ -409,7 +410,7 @@ final class LabelOverlayView: NSView {
             options: multilineTextOptions,
             attributes: attributes
         )
-        let font = Self.font(for: label.style)
+        let font = Self.font(for: label)
         let lineHeight = font.ascender - font.descender + font.leading
         return CGSize(width: ceil(max(0, measured.width)),
                       height: ceil(max(lineHeight, measured.height)))

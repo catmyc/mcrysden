@@ -5,7 +5,7 @@ import Compression
 @testable import MolVisApp
 
 /// Focused tests for true-vector PDF/SVG export. Verifies that the vector
-/// overlay (cell frame, axes, BZ, k-path, labels) is present as real vector
+/// overlay (cell frame, BZ, k-path, labels) is present as real vector
 /// primitives, the raster layer is unchanged, and the usual export contracts
 /// (deterministic output, absurd-size rejection, raster equivalence) hold.
 @MainActor
@@ -109,56 +109,75 @@ final class VectorExportTests: XCTestCase {
             XCTAssertTrue(streams.contains(" Tj ") || streams.contains(" TJ "),
                           "Graph PDF must contain text-showing operators")
         }
+    }
 
-        // Orientation-gizmo parity: PDF and SVG use the same gizmo center and
-        // NDC projection; the only difference is the y-flip (y_pdf = h - y_svg).
-        // A sign error in the PDF path would vertically mirror the PDF triad.
-        do {
-            var scene = try load("si110.xsf")
-            scene.background = "#000000"
-            scene.showAxes = true
-            scene.showCellFrame = false
-            scene.showBrillouinZone = false
-            scene.showStructure = false
-            let size = CGSize(width: 400, height: 300)
-
-            let svgURL = tempURL(ext: "svg")
-            _ = try TrueVectorExporter.export(scene: scene, camera: camera(dist: 12), to: svgURL, size: size)
-            let svg = try String(contentsOf: svgURL, encoding: .utf8)
-
-            let h = Double(size.height)
-            let gSize = max(72.0, Double(min(size.width, size.height)) * 0.16)
-            let margin = 14.0
-            let centerX = margin + gSize / 2
-            let centerYImg = h - margin - gSize / 2
-
-            let svgLines = svg.components(separatedBy: "\n")
-            for line in svgLines where line.contains("<line") && line.contains("#33ff33") {
-                guard let coords = Self.parseSVGLineCoords(line) else { continue }
-                if abs(coords.x1 - centerX) < 0.01 && abs(coords.y1 - centerYImg) < 0.01 {
-                    XCTAssertLessThan(coords.y2, coords.y1,
-                                      "SVG green (+y) gizmo tip must be above center")
-                    let expectedTipYPdf = h - coords.y2
-                    let centerYPdf = h - centerYImg
-                    XCTAssertGreaterThan(expectedTipYPdf, centerYPdf,
-                                         "PDF green (+y) gizmo tip must be below PDF center (y-up)")
-                }
+    /// A line ends where an atom starts to hide it, also with smoothed edges, in both projections.
+    func testAtomsHideLines() throws {
+        var scene = MolVisApp.Scene()
+        scene.cell = Cell(a: SIMD3(8, 0, 0), b: SIMD3(0, 8, 0), c: SIMD3(0, 0, 8))
+        scene.isCrystal = true
+        scene.repetitionMode = .asymmetricUnit
+        scene.atoms = [Atom(coord: SIMD3(4, 0, 9), atomicNumber: 6, label: "C")]
+        scene.displayMode = .spaceFill
+        scene.showAxes = false
+        let size = CGSize(width: 200, height: 200)
+        for (samples, perspective) in [(1, false), (4, false), (1, true), (4, true)] {
+            var camera = Camera()
+            camera.center = SIMD3(4, 0, 4)
+            camera.distance = 40
+            camera.perspective = perspective
+            let recorder = LineRecorder()
+            var renderer: Renderer?
+            var options = RenderExportOptions()
+            options.msaaSampleCount = samples
+            _ = try PngExporter.draw(scene, camera: camera, size: size, options: options, clearColor: nil,
+                                     recorder: recorder, reusing: &renderer)
+            let lines = recorder.lines()
+            XCTAssertEqual(lines.count, 1, "only the cell has lines")
+            XCTAssertEqual(lines.first?.color, SIMD3(repeating: 0.75))
+            // The atom interrupts the front edge at y = 0, and this edge covers the one behind it.
+            // One pixel may remain where another edge ends at a corner.
+            let level = (lines.first?.runs ?? []).filter { abs($0[0].y - $0[1].y) < 0.5 && abs($0[0].x - $0[1].x) > 2 }
+            let middle = Float(size.width) / 2
+            let interrupted = level.filter { abs($0[0].y - middle) < 1 }
+            XCTAssertEqual(interrupted.count, 2, "\(samples) samples, perspective \(perspective)")
+            // With perspective, the edges at y = 8 lie apart.
+            XCTAssertEqual(level.count - interrupted.count, perspective ? 2 : 1)
+            let pixelsPerUnit = camera.projectionMatrix(aspect: 1).columns.1.y * middle / (perspective ? 35 : 1)
+            let radius = scene.drawnRadius(of: 6) * pixelsPerUnit
+            XCTAssertGreaterThan(radius, 3)
+            for run in interrupted {
+                XCTAssertEqual(min(abs(run[0].x - middle), abs(run[1].x - middle)), radius, accuracy: 1.5)
             }
         }
     }
-    /// Parse x1,y1,x2,y2 from an SVG <line> element.
-    private static func parseSVGLineCoords(_ line: String) -> (x1: Double, y1: Double, x2: Double, y2: Double)? {
-        let pattern = "x1=\"([0-9.]+)\"\\s+y1=\"([0-9.]+)\"\\s+x2=\"([0-9.]+)\"\\s+y2=\"([0-9.]+)\""
-        guard let regex = try? NSRegularExpression(pattern: pattern),
-              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
-              match.numberOfRanges == 5,
-              let r1 = Range(match.range(at: 1), in: line),
-              let r2 = Range(match.range(at: 2), in: line),
-              let r3 = Range(match.range(at: 3), in: line),
-              let r4 = Range(match.range(at: 4), in: line),
-              let x1 = Double(line[r1]), let y1 = Double(line[r2]),
-              let x2 = Double(line[r3]), let y2 = Double(line[r4]) else { return nil }
-        return (x1, y1, x2, y2)
+
+    /// Pictures from the command line have the labels that a state file switches on. They stand
+    /// where the atoms are drawn, also at copies on the border of the cell.
+    func testLabelsNeedNoWindow() throws {
+        var scene = MolVisApp.Scene()
+        scene.cell = Cell(a: SIMD3(4, 0, 0), b: SIMD3(0, 4, 0), c: SIMD3(0, 0, 4))
+        scene.isCrystal = true
+        scene.atoms = [Atom(coord: SIMD3(0, 2, 2), atomicNumber: 8, label: "O"),
+                       Atom(coord: SIMD3(2, 2, 2), atomicNumber: 12, label: "Mg")]
+        scene.bonds = Scene.findBonds(scene.atoms, cell: scene.cell, isCrystal: true, periodicDim: 3, factor: 1.05).bonds
+        let size = CGSize(width: 400, height: 400)
+        XCTAssertEqual(SceneLabels.forPicture(of: scene, camera: nil, size: size).count, 0)
+        scene.showLabels = true
+        scene.showBondDistances = true
+        scene.showScaleIndicator = true
+        let labels = SceneLabels.forPicture(of: scene, camera: nil, size: size)
+        XCTAssertEqual(labels.filter { $0.style == .atom }.map(\.symbol).sorted(), ["Mg", "O", "O"])
+        XCTAssertEqual(labels.filter { $0.style == .bondDistance }.map(\.symbol), ["2.00 Å", "2.00 Å"])
+        XCTAssertEqual(labels.filter { $0.style == .scaleIndicator }.count, 1)
+        for label in labels {
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(LabelOverlayView.drawingRect(for: label)), label.symbol)
+        }
+        scene.elementOverrides = [8: ElementOverride(labelOverride: "O2-", fontScale: 2)]
+        let own = SceneLabels.forPicture(of: scene, camera: nil, size: size).first { $0.symbol == "O2-" }
+        XCTAssertEqual(own?.fontScale, 2)
+        scene.showStructure = false
+        XCTAssertEqual(SceneLabels.forPicture(of: scene, camera: nil, size: size).map(\.style), [.scaleIndicator])
     }
 
     // MARK: - PDF stream decompression

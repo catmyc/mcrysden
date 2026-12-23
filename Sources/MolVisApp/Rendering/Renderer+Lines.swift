@@ -23,10 +23,16 @@ extension Renderer {
         LineBuffer(points: try makeBuffer(points), count: points.count / 2)
     }
 
-    /// Draws segments with the given width in pixels, by default the scene's.
-    func drawLines(_ lines: LineBuffer, color: SIMD3<Float>, width: Float? = nil, _ pass: ViewPass) {
+    /// Draws segments with the given width in pixels, by default the scene's. Nothing hides
+    /// lines that are on top.
+    func drawLines(_ lines: LineBuffer, color: SIMD3<Float>, width: Float? = nil, isOnTop: Bool = false,
+                   _ pass: ViewPass) {
+        let width = width ?? pass.frame.lineWidth
+        if isOnTop { pass.encoder.setDepthStencilState(depthStates.overlay) }
         pass.encoder.setVertexBuffer(lines.points, offset: 0, index: 0)
-        drawBoundLines(count: lines.count, color: color, width: width ?? pass.frame.lineWidth, pass)
+        drawBoundLines(count: lines.count, color: color, width: width, pass)
+        if isOnTop { pass.encoder.setDepthStencilState(depthStates.solid) }
+        lineRecorder?.add(lines.points, count: lines.count, color: color, width: width, isOnTop: isOnTop, pass)
     }
 
     /// For a handful of segments that differ in every frame; Metal copies at most 4 KB.
@@ -35,6 +41,10 @@ extension Renderer {
         guard length > 0, length <= 4096 else { return }
         pass.encoder.setVertexBytes(points, length: length, index: 0)
         drawBoundLines(count: points.count / 2, color: color, width: width, pass)
+        if let lineRecorder {
+            let copy = device.makeBuffer(bytes: points, length: length)
+            lineRecorder.add(copy, count: points.count / 2, color: color, width: width, isOnTop: false, pass)
+        }
     }
 
     private func drawBoundLines(count: Int, color: SIMD3<Float>, width: Float, _ pass: ViewPass) {

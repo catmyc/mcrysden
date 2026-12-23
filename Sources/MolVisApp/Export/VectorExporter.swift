@@ -36,11 +36,9 @@ enum RasterExporter {
     static func export(scene: Scene, camera: Camera?, to url: URL, size: CGSize,
                        options: RenderExportOptions = RenderExportOptions(),
                        background: (r: Double, g: Double, b: Double, a: Double)? = nil) throws -> CGImage {
-        var renderer: Renderer?
         let clearColor = background.map { MTLClearColorMake($0.r, $0.g, $0.b, $0.a) }
-        let drawing = try PngExporter.draw(scene, camera: camera, size: size, options: options,
-                                           clearColor: clearColor, reusing: &renderer)
-        let image = try PngExporter.composite(labels: options.labels, onto: drawing, scale: options.scale)
+        let image = try PngExporter.picture(of: scene, camera: camera, size: size, options: options,
+                                            clearColor: clearColor)
         try write(cgImage: image, to: url, size: size)
         return image
     }

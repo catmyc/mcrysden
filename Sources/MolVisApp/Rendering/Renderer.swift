@@ -77,6 +77,9 @@ final class Renderer: NSObject {
 
     var showDisplacementArrows = false
 
+    /// Collects the lines of the next picture, for vector files.
+    var lineRecorder: LineRecorder?
+
     /// Pairs of consecutive points become the segments of the trajectory trails.
     var trajectoryTrails: [SIMD3<Float>] = [] {
         didSet { if trajectoryTrails != oldValue { buffers.trails = nil } }
@@ -100,6 +103,7 @@ final class Renderer: NSObject {
     private(set) var picturesInFlight = 0
 
     private var depthAttachment = Attachment()
+    private var resolvedDepth = Attachment()
     private var multisampleAttachment = Attachment()
     var shadowAttachment = Attachment()
     /// Takes the place of the shadow map while there is none; it is never read.
@@ -165,16 +169,22 @@ final class Renderer: NSObject {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: descriptor) else {
             throw RenderError.makeEncoder
         }
-        defer { encoder.endEncoding() }
         let pass = ViewPass(encoder: encoder, pipelines: pipelines, sampleCount: samples,
                             viewport: viewport, camera: camera, frame: frame)
-        encoder.setViewport(viewport)
-        encoder.setDepthStencilState(depthStates.solid)
-        encoder.setFragmentTexture(lighting.shadow?.texture ?? empty, index: 1)
-        pass.bind(frame)
-        pass.bind(lighting)
-        try drawScene(pass)
-        if scene.showAxes { drawOrientationGizmo(pass, lights: lighting.lights) }
+        do {
+            defer { encoder.endEncoding() }
+            encoder.setViewport(viewport)
+            encoder.setDepthStencilState(depthStates.solid)
+            encoder.setFragmentTexture(lighting.shadow?.texture ?? empty, index: 1)
+            pass.bind(frame)
+            pass.bind(lighting)
+            try drawScene(pass)
+            if scene.showAxes { drawOrientationGizmo(pass, lights: lighting.lights) }
+        }
+        let depth = descriptor.depthAttachment!
+        if let lineRecorder, let distances = depth.resolveTexture ?? depth.texture {
+            try lineRecorder.copyDistances(from: distances, commandBuffer)
+        }
     }
 
     private func makePassDescriptor(target: MTLTexture, sampleCount: Int) throws -> MTLRenderPassDescriptor {
@@ -198,6 +208,14 @@ final class Renderer: NSObject {
         depth.loadAction = .clear
         depth.clearDepth = 1
         depth.storeAction = .dontCare
+        guard lineRecorder != nil else { return descriptor }
+        if sampleCount > 1 {
+            depth.resolveTexture = try resolvedDepth.texture(device, format: RenderPipelines.depthFormat, width: width,
+                                                             height: height, sampleCount: 1)
+            depth.storeAction = .multisampleResolve
+        } else {
+            depth.storeAction = .store
+        }
         return descriptor
     }
 
