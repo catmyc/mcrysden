@@ -110,29 +110,17 @@ extension MainWindowController {
         }
     }
 
-    /// Vacuum thickness (c length minus slab extent) of the current scene when it
-    /// is a z-parallel 2D slab; nil otherwise. The sidebar's vacuum slider and the
-    /// live-vacuum mirrors compare against this derived value, not the c length.
-    var currentSlabVacuum: Float? {
+    /// Vacuum thickness (length of c minus the extent of the atoms) of a two-dimensional slab whose
+    /// c axis points along z; nil for anything else.
+    static func slabVacuum(of scene: Scene) -> Float? {
         guard scene.periodicDim == 2, let cell = scene.cell,
               let extent = scene.surfaceSlabExtent else { return nil }
         return cell.cLength - extent
     }
 
-    /// Live vacuum adjust for the current 2D slab via the build slider. Lightweight
-    /// (no full reinstall): just swaps the scene's c length, re-renders, and refresh
-    /// the atom table. No-op unless the scene is a z-parallel 2D slab.
+    /// The slider writes `state.surfaceVacuum`, and the sync applies it to a displayed slab.
     func surfaceVacuumDidChange() {
-        guard let currentVacuum = currentSlabVacuum else { return }
-        guard state.surfaceVacuum != currentVacuum else { return }
-        switch scene.withVacuum(state.surfaceVacuum) {
-        case .success(let next):
-            scene = next
-            setNeedsRender()
-            refreshAtomTable()
-        case .failure:
-            state.surfaceVacuum = currentVacuum
-        }
+        syncFromState()
     }
 
     /// Right-drag slab distance adjust on plane A. Mirrors the new distance into

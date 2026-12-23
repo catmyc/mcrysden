@@ -167,7 +167,7 @@ struct AnaglyphChannelMasks {
 
 /// Adjustable Phong-material lighting.  Kept in Scene so it can be driven by
 /// sidebar sliders and persisted in the state file.
-struct Lighting: Codable {
+struct Lighting: Codable, Equatable {
     var ambient: Float = 0.35
     var diffuse: Float = 0.65
     var specular: Float = 0.0       // 0 == matty; >0 adds a specular highlight

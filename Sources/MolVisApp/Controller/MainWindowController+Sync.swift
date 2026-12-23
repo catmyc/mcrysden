@@ -6,405 +6,303 @@ import UniformTypeIdentifiers
 
 /// Sidebar state -> scene synchronisation and derived H-bonds.
 extension MainWindowController {
+    /// Brings the scene, the camera and everything derived from them in line with the sidebar.
+    ///
+    /// The scene is changed in a local copy and installed once, because every assignment to `scene`
+    /// makes both renderers compare it with the previous one. The order of the steps matters: the
+    /// k-path editor is checked before anything is pushed, and the geometry is final before the
+    /// analyses and the framing look at it.
     func syncFromState() {
-        // reloadFrame mirrors its accepted index back into the published sidebar
-        // state. That assignment fires onChange synchronously, so this guard must
-        // run before the frame-dispatch branch or the same frame reloads recursively
-        // until the main-thread stack overflows.
+        // Installing a frame writes its index back into `state`, which calls this again. This check
+        // must come before the frame check, or the same frame would load forever.
         guard !isReloadingFrame else { return }
-        // AXSF animation: a new frame index means the user scrubbed or stepped —
-        // decode that frame in full, re-applying the current view/UI state so the
-        // camera, supercell, slab, etc. survive the reload. reloadFrame keeps
-        // isReloadingFrame true so the state assignment it performs does not
-        // re-enter here.
-        if state.frameCount > 1 && state.frameIndex != scene.currentFrame {
+        if state.frameCount > 1, state.frameIndex != scene.currentFrame {
             reloadFrame(state.frameIndex)
             return
         }
-        // Guard re-entrancy: below we mirror scene-derived values back into
-        // `state` (isCrystal, kPathPoints), whose @Published didSet fires
-        // onChange -> syncFromState again. Without this guard a sidebar change
-        // (which already entered here via onChange) would assign state.* and
-        // recurse infinitely. The re-entrant call returns here doing nothing,
-        // since the original invocation already performed the mirroring.
+        // The steps below also show scene values in `state`, which calls this again.
         guard !isSyncingState else { return }
         isSyncingState = true
         defer { isSyncingState = false }
 
-        let enteringReciprocalEdit = state.editKPathOnBZ && !lastEditKPathOnBZ
-        let exitingReciprocalEdit = !state.editKPathOnBZ && lastEditKPathOnBZ
-        let standardCrystalViewAvailabilityNeedsRefresh =
-            enteringReciprocalEdit || exitingReciprocalEdit
-            || state.displayMode != scene.displayMode
-        if enteringReciprocalEdit {
-            // Capture the complete pre-editor presentation before any validation
-            // or 2D->3D transition, so every failure uses the same rejection path.
+        let editor = KPathEditorTransition(wasEditing: lastEditKPathOnBZ, isEditing: state.editKPathOnBZ)
+        guard beginKPathEditorTransition(editor) else { return }
+        prepareSceneForKPathEditor()
+
+        let previous = scene
+        let projectionChanged = syncProjection(leavingEditor: editor == .leaving)
+        let change = pushSidebarIntoScene()
+        if previous.displayMode != scene.displayMode || projectionChanged {
+            clearReciprocalHover()
+            canvas.invalidateReciprocalAccessibilityFocus()
+        }
+        if editor != .none {
+            updateContentVisibility()
+            if editor == .entering, window.isVisible { window.makeFirstResponder(canvas) }
+        }
+        state.show(scene.isCrystal, in: \.isCrystal)
+        clearRouteSelectionAfterReplacement()
+
+        if change.displayedAtoms { recenterCamera(from: previous) }
+        syncCoordinationState(geometryChanged: change.displayedAtoms || change.vacuum)
+        if change.displayedAtoms {
+            // The comparison was matched against the previous atom order. This sync renders later.
+            invalidateComparisonRequest(render: false)
+        }
+        if change.displayedAtoms || change.vacuum { refreshAtomTable() }
+        syncHbondPairs()
+
+        guard finishKPathEditorTransition(editor, previousMode: previous.displayMode,
+                                          projectionChanged: projectionChanged) else { return }
+        if editor != .none || previous.displayMode != scene.displayMode {
+            refreshStandardCrystalViewAvailability()
+        }
+        if let color = colorFromHex(state.backgroundHex) {
+            renderer?.background = MTLClearColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
+        }
+        syncPlayback()
+        if state.electronicStructureEnabled {
+            updateElectronicStructureGraphs()
+            rebuildBandSurface()
+        }
+        updatePowderXRD()
+        setNeedsRender()
+    }
+
+    // MARK: - Scene
+
+    /// Parts of the displayed structure that one sync replaced.
+    private struct GeometryChange {
+        /// The supercell or the slab changed which atoms are shown.
+        var displayedAtoms = false
+        /// The vacuum of a two-dimensional slab changed.
+        var vacuum = false
+    }
+
+    /// Applies every control to a copy of the scene and installs the copy if it differs.
+    private func pushSidebarIntoScene() -> GeometryChange {
+        var next = scene
+        // The orbital comes first: it can move the iso level that is pushed after it.
+        var changed = selectOrbital(in: &next)
+        if SceneMirror.pushAll(from: state, into: &next) { changed = true }
+        if state.bondFactor != next.bondFactor {
+            next = next.withBondFactor(state.bondFactor)
+            changed = true
+        }
+        var geometry = GeometryChange()
+        geometry.displayedAtoms = applySupercellAndSlab(to: &next)
+        geometry.vacuum = applyVacuum(to: &next)
+        guard changed || geometry.displayedAtoms || geometry.vacuum else { return geometry }
+
+        let reciprocalView = geometry.displayedAtoms ? reciprocalPresentationSignature(for: scene) : nil
+        scene = next
+        if geometry.displayedAtoms,
+           reciprocalPresentationChanged(from: reciprocalView, to: reciprocalPresentationSignature(for: scene)) {
+            clearReciprocalHover()
+            canvas.invalidateReciprocalAccessibilityFocus()
+        }
+        return geometry
+    }
+
+    /// Shows the chosen orbital of a cube file with several of them, and keeps the iso level inside
+    /// that orbital's range.
+    private func selectOrbital(in next: inout Scene) -> Bool {
+        let fields = next.multiOrbitalFields
+        guard !fields.isEmpty else { return false }
+        let index = min(max(0, state.currentOrbital), fields.count - 1)
+        let field = fields[index]
+        state.show(index, in: \.currentOrbital)
+        state.show(fields.count, in: \.orbitalCount)
+        state.show(field.minValue...field.maxValue, in: \.isoRange)
+        state.show(min(field.maxValue, max(field.minValue, state.isoLevel)), in: \.isoLevel)
+        let isShown = next.currentOrbital == index
+            && next.scalarField?.values.sharesStorage(with: field.values) == true
+        guard !isShown else { return false }
+        next.currentOrbital = index
+        next.scalarField = field
+        return true
+    }
+
+    /// Applies the supercell, then the slab cut. Returns whether the displayed atoms changed.
+    private func applySupercellAndSlab(to next: inout Scene) -> Bool {
+        var changed = false
+        // Compare the three counts, not their product: 2×1×1 and 1×2×1 show different atoms.
+        let requested = SuperCell(n1: state.n1, n2: state.n2, n3: state.n3)
+        if requested != next.superCell {
+            let before = next.superCell
+            next = next.widenSuperCell(requested)
+            changed = next.superCell != before
+            // A supercell with too many atoms is refused. Show the one that is still in place.
+            state.show(next.superCell.n1, in: \.n1)
+            state.show(next.superCell.n2, in: \.n2)
+            state.show(next.superCell.n3, in: \.n3)
+        }
+        let slab = requestedSlab
+        if changed || next.slab != slab {
+            let before = next.slab
+            next = next.applySlab(slab)
+            if next.slab != before { changed = true }
+        }
+        return changed
+    }
+
+    /// The slab described by the sidebar, or nil when the slab is off.
+    var requestedSlab: Slab? {
+        guard state.slabEnabled else { return nil }
+        let planeA = Plane(h: state.slabA_h, k: state.slabA_k, l: state.slabA_l, distance: state.slabA_dist)
+        let planeB = Plane(h: state.slabB_h, k: state.slabB_k, l: state.slabB_l, distance: state.slabB_dist)
+        return Slab(planeA: planeA, planeB: planeB)
+    }
+
+    /// The vacuum slider sets the vacuum of the next slab to build and, when a slab is shown,
+    /// also the vacuum of that slab.
+    private func applyVacuum(to next: inout Scene) -> Bool {
+        guard let current = Self.slabVacuum(of: next) else { return false }
+        // The vacuum is worked out from rounded coordinates, so an exact comparison would find a
+        // difference, and rebuild the cell, on every sync.
+        guard abs(state.surfaceVacuum - current) > 1e-3 else { return false }
+        switch next.withVacuum(state.surfaceVacuum) {
+        case .success(let adjusted):
+            next = adjusted
+            return true
+        case .failure:
+            state.surfaceVacuum = current
+            return false
+        }
+    }
+
+    /// Follows a change of the displayed atoms: moves the centre and scales the distance, but keeps
+    /// the user's rotation. `applyCameraForNewSceneIfNeeded` would reset the rotation.
+    private func recenterCamera(from previous: Scene) {
+        let oldRadius = previous.boundingSphereRadius()
+        let newRadius = scene.boundingSphereRadius()
+        var moved = camera
+        moved.center = scene.framingSphere().center
+        // A slab can hide every atom. Keep the distance then, or the camera could never recover.
+        if oldRadius > 0, newRadius > 0 { moved.distance *= newRadius / oldRadius }
+        camera = moved
+    }
+
+    /// Replacing the whole route (default, undo, clear) can leave the selected node out of range.
+    /// Editing one node keeps it selected.
+    private func clearRouteSelectionAfterReplacement() {
+        guard state.routeGeneration != lastRouteGeneration else { return }
+        lastRouteGeneration = state.routeGeneration
+        selectedRouteNodeIndex = nil
+        renderer?.selectedKPathNode = nil
+        renderer2D?.selectedKPathNode = nil
+    }
+
+    // MARK: - Projection and k-path editor
+
+    /// What this sync does to the k-path editor that is drawn on the Brillouin zone.
+    private enum KPathEditorTransition {
+        case none, entering, leaving
+
+        init(wasEditing: Bool, isEditing: Bool) {
+            if wasEditing == isEditing { self = .none } else { self = isEditing ? .entering : .leaving }
+        }
+    }
+
+    /// Saves the structure view when the editor opens and asks for it again when the editor closes.
+    /// Returns false when the editor cannot open; the saved view is then already back in place.
+    private func beginKPathEditorTransition(_ transition: KPathEditorTransition) -> Bool {
+        switch transition {
+        case .none:
+            return true
+        case .entering:
+            // Save the view before any check, so that every rejection restores the same one.
             reciprocalStructureCamera = camera
             reciprocalStructureDisplayMode = state.displayMode
             reciprocalStructureShowBZ = state.showBrillouinZone
             reciprocalStructureOrthographic = state.orthographic
             guard renderer != nil else {
                 rejectReciprocalEditor(reason: "Metal renderer unavailable.")
-                return
+                return false
             }
             guard scene.isCrystal, state.reciprocalEditorAvailable else {
                 rejectReciprocalEditor()
-                return
+                return false
             }
             let (candidates, presentation) = editorLandmarks()
-            guard !candidates.isEmpty,
-                  let presentation,
-                  validBZPresentation(presentation) else {
+            guard !candidates.isEmpty, let presentation, validBZPresentation(presentation) else {
                 rejectReciprocalEditor()
-                return
+                return false
             }
             lastEditKPathOnBZ = true
-            reciprocalHoverCandidate = nil
-            reciprocalHoverCursor = nil
-            canvas.invalidateReciprocalAccessibilityFocus()
-        } else if exitingReciprocalEdit {
-            reciprocalHoverCandidate = nil
-            reciprocalHoverCursor = nil
-            canvas.invalidateReciprocalAccessibilityFocus()
-            if window.firstResponder === canvas {
-                window.makeFirstResponder(nil)
-            }
-            if let mode = reciprocalStructureDisplayMode {
-                state.displayMode = mode
-            }
-            if let showBZ = reciprocalStructureShowBZ {
-                state.showBrillouinZone = showBZ
-            }
+        case .leaving:
+            if window.firstResponder === canvas { window.makeFirstResponder(nil) }
+            if let mode = reciprocalStructureDisplayMode { state.show(mode, in: \.displayMode) }
+            if let showBZ = reciprocalStructureShowBZ { state.show(showBZ, in: \.showBrillouinZone) }
         }
+        reciprocalHoverCandidate = nil
+        reciprocalHoverCursor = nil
+        canvas.invalidateReciprocalAccessibilityFocus()
+        return true
+    }
 
-        // k-path edit mode needs the BZ visible. Force it on BEFORE the state->scene
-        // pushes below, so the scene receives true (we're inside the isSyncingState
-        // guard, so the onChange from this assignment returns early at the guard).
-        if state.editKPathOnBZ, !state.showBrillouinZone {
-            state.showBrillouinZone = true
-        }
-        // White BZ-landmark crosses draw only while editing the k-path on the BZ;
-        // the renderer keeps this non-persisted toggle in sync with the sidebar.
+    /// The editor needs the Brillouin zone, its landmark crosses, and a camera that can orbit: the
+    /// two-dimensional modes ignore rotation. Runs before the sidebar is pushed into the scene.
+    private func prepareSceneForKPathEditor() {
         renderer?.showBZLandmarks = state.editKPathOnBZ
-        // k-path editing requires an orbitable 3D camera: in a 2D display mode the
-        // renderer forces identity rotation + orthographic, so drag-to-orbit would show
-        // no visible effect. On entering edit mode from a 2D mode, switch to ballStick so
-        // the existing 2D<->3D reframe logic below restores a sensible 3D view.
-        if state.editKPathOnBZ, state.displayMode.is2D {
-            state.displayMode = .ballStick
-        }
+        guard state.editKPathOnBZ else { return }
+        state.show(true, in: \.showBrillouinZone)
+        if state.displayMode.is2D { state.displayMode = .ballStick }
+    }
 
-        let previousMode = scene.displayMode
-        let requestedPerspective = exitingReciprocalEdit
-            ? (reciprocalStructureCamera?.perspective ?? !state.orthographic)
-            : !state.orthographic
-        let projectionChanged = camera.perspective != requestedPerspective
-        if previousMode != state.displayMode || projectionChanged {
-            clearReciprocalHover()
-            canvas.invalidateReciprocalAccessibilityFocus()
-        }
-        scene.displayMode = state.displayMode
-        scene.atomScale = state.atomScale
-        scene.bondRadius = state.bondRadius
-        scene.showCellFrame = state.showCellFrame
-        scene.showAxes = state.showAxes
-        scene.showLabels = state.showLabels
-        scene.showBondDistances = state.showBondDistances
-        scene.showScaleIndicator = state.showScaleIndicator
-        // User controls push state -> scene so the renderer reads the new value.
-        // (showBrillouinZone is the renderer's source of truth via scene.* .)
-        scene.showBrillouinZone = state.showBrillouinZone
-        // Projection toggle: orthographic checked => perspective off. Bound to
-        // the live render camera (the renderer reads camera.perspective).
-        if camera.perspective != requestedPerspective {
-            camera.perspective = requestedPerspective
-        }
-        // Hide-structure toggle: suppress atoms/bonds/polyhedra, keep frame/axes/BZ.
-        scene.showStructure = state.showStructure
-        // Multi-orbital cube: selecting an orbital swaps the renderer's scalarField
-        // and updates the slider range. Preserve the current iso value where possible,
-        // clamping it when the new orbital has a narrower value range.
-        if !scene.multiOrbitalFields.isEmpty {
-            let index = min(max(0, state.currentOrbital), scene.multiOrbitalFields.count - 1)
-            let field = scene.multiOrbitalFields[index]
-            scene.currentOrbital = index
-            scene.scalarField = field
-            state.currentOrbital = index
-            state.orbitalCount = scene.multiOrbitalFields.count
-            state.isoRange = field.minValue...field.maxValue
-            state.isoLevel = min(field.maxValue, max(field.minValue, state.isoLevel))
-        }
-        // Isosurface: only the slider + toggle are meaningful when a field is
-        // present, but writing the values unconditionally is harmless (the renderer
-        // gates the draw on `scene.scalarField != nil`).
-        scene.showIsoSurface = state.showIsoSurface
-        scene.isoLevel = state.isoLevel
-        // Fermi surface: written unconditionally; the renderer gates the draw on
-        // `scene.fermiSurface != nil`.
-        scene.showFermiSurface = state.showFermiSurface
-        // Force arrows: only meaningful when a forceSet is present; the renderer
-        // gates the draw on forceSet + showForces, so writing is unconditional.
-        scene.showForces = state.showForces
-        scene.forceScale = state.forceScale
-        // Comparison displacement arrows are runtime-only renderer state (the
-        // reference structure is never persisted); push the toggle through.
-        renderer?.showDisplacementArrows = state.showComparisonArrows
-        // MSAA sample count. Validated values only (1,2,4,8); the sidebar picker
-        // can produce nothing else. Written unconditionally; the renderer gates
-        // use on the value being > 1.
-        scene.msaaSampleCount = state.msaaSampleCount
-        // Color-plane overlay: written unconditionally; the renderer/visibility
-        // gates the draw on `scene.grid2D != nil`.
-        scene.showColorPlane = state.showColorPlane
-        // Color-plane colormap + contour configuration: mirrored into the scene
-        // here so they persist via StateStore; the renderer applies them to the
-        // in-scene color-plane quad and 3D contour lines.
-        scene.colorPlaneColormap = state.colorPlaneColormap
-        scene.colorPlaneContourEnabled = state.colorPlaneContourEnabled
-        scene.colorPlaneContourCount = min(20, max(2, state.colorPlaneContourCount))
-        // Volume slices: mirror into the scene (capped at 3 in SideBarState).
-        scene.volumeSlices = Array(state.volumeSlices.prefix(3))
-        // Multiple iso specs: mirror into the scene (capped at 8 in SideBarState).
-        scene.isoSurfaces = Array(state.isoSurfaces.prefix(8))
-        // Display-only clip plane: only meaningful when a cell is present.
-        scene.clipPlane = scene.cell != nil ? state.clipPlane : nil
-        // Color-plane overlay: a 2D grid may coexist with the 3D structure. The
-        // plane is now drawn as a textured quad in the Metal scene by the renderer
-        // (gated on scene.showColorPlane), so it composites with the structure instead
-        // of swapping the canvas.
-        updateContentVisibility()
-        if enteringReciprocalEdit, window.isVisible {
-            window.makeFirstResponder(canvas)
-        }
-        scene.measurementMode = state.measurementMode
-        // Scene-derived mirrors flow state <- scene purely to keep the sidebar
-        // indicators in sync; guarded above against re-entrant onChange.
-        state.isCrystal = scene.isCrystal
-        // k-path: the edited route lives in the sidebar state; push it into the
-        // scene (never regenerate, or a sidebar sync would clobber user edits).
-        // Provenance and signature are owned by the sidebar state (user-edit
-        // mutations set them; undo/reset/restore replace them wholesale), so copy
-        // them through verbatim instead of recomputing from the geometry diff —
-        // recomputing here would wrongly re-flag an undo-restored generated route
-        // as user-edited.
-        scene.kPathProvenance = state.kPathProvenance
-        scene.kPathSignature = state.kPathSignature
-        scene.kPathPoints = state.kPathPoints
-        scene.kPathBreaks = state.kPathBreaks
-        // A whole-route replacement (Default/undo/clear) bumps routeGeneration;
-        // clear any stale node selection so an out-of-range index can't linger.
-        // Single-node edits leave the generation untouched, so editing a selected
-        // node keeps its highlight.
-        if state.routeGeneration != lastRouteGeneration {
-            lastRouteGeneration = state.routeGeneration
-            selectedRouteNodeIndex = nil
-            renderer?.selectedKPathNode = nil
-            renderer2D?.selectedKPathNode = nil
-        }
-        // lighting + background — the renderer currently uses a fixed shader and
-        // solid clear color (the richer shader is owned by another agent); we
-        // mirror state into the scene here so the values persist via StateStore
-        // and are ready the moment the renderer starts consuming them.
-        scene.lighting = state.lighting
-        scene.backgroundType = state.backgroundType
-        scene.background = state.backgroundHex
-        scene.backgroundBottom = state.backgroundBottomHex
-        scene.backgroundImagePath = state.backgroundImagePath
-        scene.anaglyphMode = state.anaglyphMode
-        // ---- Tier-1 appearance mirrors (state -> scene) ----
-        // All of these are plain value mirrors: the renderer reads them straight
-        // off the scene, and StateStore persists them through Scene's Codable
-        // conformance (whose custom decoder supplies the legacy defaults). They
-        // are written unconditionally — each field's default reproduces the
-        // pre-Tier-1 output exactly, so an untouched sidebar changes nothing.
-        // Multi-light rig: empty = legacy single light. Capped at 6 sources to
-        // match the renderer's fixed-size uniform block.
-        scene.lights = Array(state.lights.prefix(MainWindowController.maxSceneLights))
-        // H-bond criteria mirror here; the detected pair list is derived below
-        // (after supercell/slab settle) so it always matches the displayed atoms.
-        scene.hbondSettings = state.hbondSettings
-        // Molecular surface: settings only. There is no scene-side mesh field —
-        // the renderer builds and caches the mesh from these settings itself, so
-        // the controller must not compute geometry here.
-        scene.molecularSurfaceSettings = state.molecularSurfaceSettings
-        // Color scheme + per-element overrides: the renderer resolves per-atom
-        // colors/radii from these via ColorSchemes.
-        scene.atomColorScheme = state.atomColorScheme
-        scene.elementOverrides = state.elementOverrides
-        // Unit-of-repetition: `.asymmetricUnit` is a display-time filter applied
-        // by the renderer (no atom-set mutation here), so this is a pure mirror
-        // even when the supercell is (1,1,1).
-        scene.repetitionMode = state.repetitionMode
-        scene.cellRodsEnabled = state.cellRodsEnabled
-        scene.cellRodFactor = state.cellRodFactor
-        scene.unicolorBonds = state.unicolorBonds
-        scene.unicolorBondHex = state.unicolorBondHex
-        scene.tessellationFactor = state.tessellationFactor
-        let reciprocalPresentationBefore = reciprocalPresentationSignature(for: scene)
-        // supercell — compare the (n1,n2,n3) tuple, not just total, so changing
-        // replication DIRECTION (e.g. 2×1×1 → 1×2×1, same total) re-widen happens.
-        let sc = SuperCell(n1: state.n1, n2: state.n2, n3: state.n3)
-        // Snapshot the pre-change framing BEFORE any geometry mutation so the
-        // center/ratio fixup below tracks the geometry the user actually sees.
-        // Snapshotting outside the superCell branch (and applying the fixup
-        // AFTER applySlab) lets a combined supercell+slab change frame the final
-        // post-slab geometry, and a slab-only change — which also alters the
-        // displayed set — trigger a reframe too. The isReloadingFrame guard at
-        // the top of syncFromState already keeps playback/frame-slide from here.
-        let oldRadius = scene.boundingSphereRadius()
-        var superCellChanged = false
-        if sc != scene.superCell {
-            let previous = scene.superCell
-            scene = scene.widenSuperCell(sc)
-            superCellChanged = scene.superCell != previous
-            if scene.superCell != sc {
-                state.n1 = scene.superCell.n1
-                state.n2 = scene.superCell.n2
-                state.n3 = scene.superCell.n3
-            }
-        }
-        // slab — build the Slab then run the scene through applySlab so the
-        // atom set is actually filtered (Important #2 of the final review:
-        // assigning scene.slab alone left slab/vacuum inert at runtime).
-        let slab = state.slabEnabled
-            ? Slab(planeA: Plane(h: state.slabA_h, k: state.slabA_k, l: state.slabA_l, distance: state.slabA_dist),
-                   planeB: Plane(h: state.slabB_h, k: state.slabB_k, l: state.slabB_l, distance: state.slabB_dist))
-            : nil
-        let oldSlab = scene.slab
-        if superCellChanged || scene.slab != slab {
-            scene = scene.applySlab(slab)
-        }
-        let slabChanged = scene.slab != oldSlab
-        if superCellChanged || slabChanged {
-            // The displayed geometry changed: recenter on the new framing-sphere
-            // centroid and scale the distance by the radius ratio. Preserve the
-            // user's orbit quaternion exactly — only zoom/center drift is
-            // corrected, no rotation/perspective jump. (applyCameraForNewScene-
-            // IfNeeded() is intentionally NOT used: it rebuilds the camera from
-            // scratch and would reset orientation.) Guard an empty pre-change
-            // scene (oldRadius 0) with the new radius as a safe reference so the
-            // ratio is 1 and we never divide by zero.
-            let newCenter = scene.framingSphere().center
-            let newRadius = scene.boundingSphereRadius()
-            camera.center = newCenter
-            let referenceRadius = oldRadius > 0 ? oldRadius : newRadius
-            if referenceRadius > 0 {
-                camera.distance *= newRadius / referenceRadius
-            }
-        }
-        let reciprocalPresentationAfter = reciprocalPresentationSignature(for: scene)
-        if (superCellChanged || slabChanged), reciprocalPresentationChanged(
-            from: reciprocalPresentationBefore, to: reciprocalPresentationAfter) {
-            clearReciprocalHover()
-            canvas.invalidateReciprocalAccessibilityFocus()
-        }
-        syncCoordinationState(geometryChanged: superCellChanged || slabChanged)
-        if superCellChanged || slabChanged {
-            // Supercell/slab changes alter the displayed atom ordering and
-            // invalidate any installed two-structure comparison. This path
-            // renders later, so suppress the invalidation render.
-            invalidateComparisonRequest(render: false)
-            refreshAtomTable()
-        }
-        // Live-vacuum adjust for 2D slabs: the same slider doubles as the build
-        // parameter and a live vacuum control. When the scene is a z-parallel 2D
-        // slab and the slider value differs from the derived vacuum, apply it via
-        // withVacuum. Defensive (the slider's onChange also routes through
-        // onSurfaceVacuumChange); guards failures by mirroring the value back.
-        if let currentVacuum = currentSlabVacuum, state.surfaceVacuum != currentVacuum {
-            switch scene.withVacuum(state.surfaceVacuum) {
-            case .success(let next):
-                scene = next
-                setNeedsRender()
-                refreshAtomTable()
-            case .failure:
-                state.surfaceVacuum = currentVacuum
-            }
-        }
-        // H-bond pair list: derived from the FINAL displayed atom set, so it runs
-        // after supercell/slab/vacuum have settled and after scene.hbondSettings
-        // was mirrored above.
-        syncHbondPairs()
-        // Reframe when crossing the 2D↔3D boundary — after supercell/slab
-        // mutations so the camera fits the final geometry.
-        if !exitingReciprocalEdit {
-            reframeForDisplayMode(previous: previousMode)
-        }
-        if enteringReciprocalEdit {
-            // Entry framing is deliberately one-shot. It runs after a possible
-            // 2D->3D structure reframe and therefore preserves the final mode.
+    /// Applies the projection chosen in the sidebar to the live camera. Returns whether it changed.
+    private func syncProjection(leavingEditor: Bool) -> Bool {
+        var perspective = !state.orthographic
+        if leavingEditor, let saved = reciprocalStructureCamera { perspective = saved.perspective }
+        guard camera.perspective != perspective else { return false }
+        camera.perspective = perspective
+        return true
+    }
+
+    /// Frames the scene for the new mode, the Brillouin zone for the editor, or restores the saved
+    /// camera. Returns false when the editor had to be rejected.
+    private func finishKPathEditorTransition(_ transition: KPathEditorTransition, previousMode: DisplayMode,
+                                             projectionChanged: Bool) -> Bool {
+        // After the geometry changes, so that the camera fits the final structure.
+        if transition != .leaving { reframeForDisplayMode(previous: previousMode) }
+        // Frame the zone once on entry, and again when the projection changes the distance it needs.
+        if transition == .entering || (projectionChanged && state.editKPathOnBZ) {
             guard frameReciprocalEditor() else {
                 rejectReciprocalEditor()
-                return
+                return false
             }
-            state.clearReciprocalEditorStatus()
-        } else if projectionChanged && state.editKPathOnBZ {
-            // Projection changes alter the distance needed to fit the BZ. Refit
-            // once after applying the new projection, without changing rotation.
-            guard frameReciprocalEditor() else {
-                rejectReciprocalEditor()
-                return
-            }
+            if transition == .entering { state.clearReciprocalEditorStatus() }
         }
-        if exitingReciprocalEdit {
-            if let reciprocalStructureCamera {
-                camera = reciprocalStructureCamera
-                // Keep the sidebar projection mirror aligned with the restored
-                // camera while the existing sync guard is active.
-                state.orthographic = !reciprocalStructureCamera.perspective
+        if transition == .leaving {
+            if let saved = reciprocalStructureCamera {
+                camera = saved
+                state.show(!saved.perspective, in: \.orthographic)
             }
             scene.camera = camera
-            reciprocalStructureCamera = nil
-            reciprocalStructureDisplayMode = nil
-            reciprocalStructureShowBZ = nil
-            reciprocalStructureOrthographic = nil
-            lastEditKPathOnBZ = false
-        } else if !state.editKPathOnBZ {
+        }
+        if !state.editKPathOnBZ {
             lastEditKPathOnBZ = false
             reciprocalStructureCamera = nil
             reciprocalStructureDisplayMode = nil
             reciprocalStructureShowBZ = nil
             reciprocalStructureOrthographic = nil
         }
-        if standardCrystalViewAvailabilityNeedsRefresh {
-            refreshStandardCrystalViewAvailability()
-        }
-        // background clear color (solid top color today; gradient rendering is
-        // pending on the shader work).
-        if let c = colorFromHex(state.backgroundHex) {
-            renderer?.background = MTLClearColor(red: c.r, green: c.g, blue: c.b, alpha: 1)
-        }
-        // Playback timer follows the Play/Pause toggle: started on play,
-        // torn down on pause or when not animating at all.
+        return true
+    }
+
+    // MARK: - Playback
+
+    /// Starts and stops playback, and the overlays that follow the whole trajectory.
+    private func syncPlayback() {
         if state.isPlaying && playTimer == nil { startPlayback() }
         if !state.isPlaying && playTimer != nil { stopPlayback() }
-        // Trajectory-trail overlay follows its toggle. refreshTrajectoryTrails()
-        // handles both the on (load frames, publish strip) and off (disable
-        // renderer flag) cases, so just drive it whenever state and renderer
-        // disagree.
-        if state.showTrajectoryTrails != renderer?.showTrajectoryTrails {
-            refreshTrajectoryTrails()
-        }
-        // Trajectory-centroid alignment follows its toggle. When turned on, load
-        // and cache the aligned frames and immediately reload the current frame so
-        // the displayed trajectory is aligned; when turned off, clear the cache
-        // and reload to restore the original coordinates.
+        if state.showTrajectoryTrails != renderer?.showTrajectoryTrails { refreshTrajectoryTrails() }
         if state.alignTrajectory {
             if alignedFrames == nil { refreshAlignedFrames() }
         } else if alignedFrames != nil {
             alignedFrames = nil
             reloadFrame(state.frameIndex)
         }
-        // Electronic-structure graph interaction (energy window, Fermi shift) is
-        // view-only state -> push it to the grapher views and recompute readouts.
-        if state.electronicStructureEnabled {
-            updateElectronicStructureGraphs()
-            rebuildBandSurface()
-        }
-        // Powder XRD is cheap (a few ms) and gated on isCrystal internally, so it
-        // recomputes on every sidebar/scene change without a debounce.
-        updatePowderXRD()
-        setNeedsRender()
     }
 
     // MARK: - H-bond lifecycle
