@@ -87,10 +87,35 @@ extension Renderer {
         return o;
     }
 
+    struct BondOut {
+        float4 position [[position, invariant]];
+        float3 worldPos;
+        float3 normal;
+        float3 color [[flat]];
+        float3 otherColor [[flat]];
+        float split [[flat]];   // where the second color starts, as a share of the length
+        float along;
+        float2 occlusion;
+    };
+
+    // The colors of both ends of a bond and where they meet. The fourth component of
+    // an atom's color is its covalent radius, which decides on the share of each atom.
+    struct BondColors { float3 first; float3 second; float split; };
+
+    static BondColors bondColors(uint2 ends, const device float4 *colors, constant StructureStyle &style) {
+        float4 a = colors[ends.x], b = colors[ends.y];
+        float both = a.w + b.w;
+        BondColors c;
+        c.first = style.usesBondColor > 0.0 ? style.bondColor.rgb : a.rgb;
+        c.second = style.usesBondColor > 0.0 ? style.bondColor.rgb : b.rgb;
+        c.split = both > 0.0 ? a.w / both : 0.5;
+        return c;
+    }
+
     // A bond is the half of a cylinder that faces the viewer. Its ends lie inside
     // the two atoms, so it needs no caps. A mesh vertex holds the cosine and sine of
     // the angle from the facing direction and the end it belongs to (0 or 1).
-    vertex SolidOut bond_v(uint vid [[vertex_id]], uint iid [[instance_id]],
+    vertex BondOut bond_v(uint vid [[vertex_id]], uint iid [[instance_id]],
                            constant float4 *mesh [[buffer(0)]],
                            const device float4 *atoms [[buffer(1)]],
                            constant FrameData &f [[buffer(2)]],
@@ -107,19 +132,34 @@ extension Renderer {
         // Seen exactly end-on the bond is hidden by its atoms.
         side = length_squared(side) > 1e-10 ? normalize(side) : float3(0.0);
         float3 normal = m.x * cross(side, axis) + m.y * side;
-        SolidOut o;
+        BondColors c = bondColors(ends, colors, style);
+        BondOut o;
         o.worldPos = mix(a, b, m.z) + style.bondRadius * normal;
         o.normal = normal;
-        o.color = style.usesBondColor > 0.0 ? style.bondColor.rgb : colors[ends.x].rgb;
-        o.occlusion = style.usesOcclusion > 0.0 ? (occlusion[ends.x] + occlusion[ends.y]) * 0.5 : float2(1.0);
+        o.color = c.first;
+        o.otherColor = c.second;
+        o.split = c.split;
+        o.along = m.z;
+        o.occlusion = style.usesOcclusion > 0.0 ? mix(occlusion[ends.x], occlusion[ends.y], m.z) : float2(1.0);
         o.position = f.proj * f.view * float4(o.worldPos, 1.0);
         return o;
     }
 
-    fragment float4 solid_f(SolidOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
-        float3 color = applyFog(shade(in.color, in.normal, in.worldPos, f), in.worldPos, f);
-        color *= mix(1.0, in.occlusion.x, f.aoStrength) * mix(1.0, in.occlusion.y, f.shadowStrength);
+    static float4 finishSolid(float3 albedo, float3 normal, float3 worldPos, float2 occlusion,
+                              constant FrameData &f) {
+        float3 color = applyFog(shade(albedo, normal, worldPos, f), worldPos, f);
+        color *= mix(1.0, occlusion.x, f.aoStrength) * mix(1.0, occlusion.y, f.shadowStrength);
         return float4(color, f.opacity);
+    }
+
+    fragment float4 solid_f(SolidOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
+        return finishSolid(in.color, in.normal, in.worldPos, in.occlusion, f);
+    }
+
+    fragment float4 bond_f(BondOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
+        // One pixel of transition keeps the border between the colors smooth.
+        float share = clamp((in.along - in.split) / max(fwidth(in.along), 1e-6) + 0.5, 0.0, 1.0);
+        return finishSolid(mix(in.color, in.otherColor, share), in.normal, in.worldPos, in.occlusion, f);
     }
 
     // MARK: Meshes
@@ -194,6 +234,7 @@ extension Renderer {
         float3 otherColor [[flat]];
         float3 worldPos;
         float2 offset [[center_no_perspective]];   // along and across, from the first end
+        float split [[flat]];                      // where the other color starts
         float length [[flat]];
         float halfWidth [[flat]];
     };
@@ -206,6 +247,7 @@ extension Renderer {
         bool atEnd = corner >= 2;
         o.color = float3(0.0);
         o.otherColor = float3(0.0);
+        o.split = 0.0;
         o.worldPos = atEnd ? to : from;
         o.halfWidth = width * 0.5 + 0.25;   // a soft edge makes a line look thinner
         // Cut off the part behind the viewer; drop segments that lie there entirely.
@@ -249,7 +291,8 @@ extension Renderer {
     fragment float4 line_f(LineOut in [[stage_in]], constant FrameData &f [[buffer(2)]]) {
         float coverage = lineCoverage(in);
         if (coverage <= 0.0) discard_fragment();
-        return float4(applyFog(in.color, in.worldPos, f), coverage * f.opacity);
+        float3 color = mix(in.color, in.otherColor, clamp(in.offset.x - in.split + 0.5, 0.0, 1.0));
+        return float4(applyFog(color, in.worldPos, f), coverage * f.opacity);
     }
 
     // MARK: Flat display modes
@@ -263,8 +306,10 @@ extension Renderer {
                               constant LineStyle &line [[buffer(7)]]) {
         uint2 ends = bonds[iid];
         LineOut o = lineCorner(atoms[ends.x].xyz, atoms[ends.y].xyz, vid, line.width, line.viewport, f);
-        o.color = style.usesBondColor > 0.0 ? style.bondColor.rgb : line.color.rgb;
-        o.otherColor = o.color;
+        BondColors c = bondColors(ends, colors, style);
+        o.color = c.first;
+        o.otherColor = c.second;
+        o.split = c.split * o.length;
         return o;
     }
 

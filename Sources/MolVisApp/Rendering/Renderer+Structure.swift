@@ -82,8 +82,7 @@ extension Renderer {
         let structure = try structureBuffers()
         guard structure.atoms != nil else { return }
         try bind(structure, structureStyle, pass)
-        let grey = SIMD4<Float>(0.35, 0.35, 0.35, 1)
-        var line = LineStyle(color: grey, viewport: pass.viewportSize, width: scene.lineWidth + 3,
+        var line = LineStyle(color: .zero, viewport: pass.viewportSize, width: scene.lineWidth + 3,
                              minimumDisc: scene.displayMode == .point2D ? 2.5 : 3)
         pass.encoder.setVertexBytes(&line, length: MemoryLayout<LineStyle>.stride, index: 7)
         if structure.bondCount > 0, scene.displayMode != .point2D {
