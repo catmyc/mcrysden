@@ -73,8 +73,12 @@ private struct LightControls: View {
 
     var body: some View {
         HStack {
-            Toggle(isOn: light.enabled) { Text("Light \(index + 1)").fontWeight(.semibold) }
-                .disabled(state.lightCount == 1)
+            // Turning off the only light would leave the scene dark for no reason.
+            if state.lightCount > 1 || !light.wrappedValue.enabled {
+                Toggle(isOn: light.enabled) { Text("Light \(index + 1)").fontWeight(.semibold) }
+            } else {
+                Text("Light").fontWeight(.semibold)
+            }
             Spacer()
             if state.lightCount > 1 {
                 Button("Remove") { state.removeLight(at: index) }

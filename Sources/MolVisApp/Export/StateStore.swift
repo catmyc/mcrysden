@@ -342,7 +342,9 @@ enum StateStore {
                       level.isFinite, sign.isFinite else { continue }
                 let clamped: Float
                 if let field = candidate.scalarField {
-                    clamped = min(field.maxValue, max(field.minValue, level))
+                    // The surface lies at sign * level, so that is what must be in range.
+                    let side: Float = sign < 0 ? -1 : 1
+                    clamped = side * min(field.maxValue, max(field.minValue, side * level))
                 } else {
                     clamped = level
                 }

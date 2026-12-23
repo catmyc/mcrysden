@@ -77,8 +77,11 @@ private struct DistributionReadout: View {
 
     static func radial(_ result: RDFResult) -> String {
         guard result.isAvailable else { return result.unavailableReason ?? "Not available" }
-        guard let peak = result.bins.max(by: { $0.g < $1.g }), peak.g > 0 else { return "None" }
-        return "g(r) is largest at \(DecimalFormat.fixed(2).string(peak.center)) Å"
+        let format = DecimalFormat.fixed(2)
+        guard let peak = result.bins.max(by: { $0.g < $1.g }), peak.g > 0 else {
+            return "None below \(format.string(result.maxRadius)) Å"
+        }
+        return "g(r) is largest at \(format.string(peak.center)) Å"
     }
 }
 

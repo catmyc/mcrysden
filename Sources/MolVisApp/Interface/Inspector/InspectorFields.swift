@@ -31,6 +31,7 @@ struct CommitTextField: View {
     var body: some View {
         TextField(label, text: Binding(get: { draft ?? text }, set: { draft = $0 }), prompt: Text(verbatim: ""))
             .textFieldStyle(.plain)
+            .labelsHidden()   // a form would print the label inside the field
             .focused($isEditing)
             .onSubmit(finish)
             .onChange(of: isEditing) { _, editing in if !editing { finish() } }
@@ -38,7 +39,7 @@ struct CommitTextField: View {
             .onExitCommand { draft = nil }
             // Switching tabs removes the field without a focus change.
             .onDisappear(perform: finish)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, 4)
             .frame(height: InspectorLayout.rowHeight)
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
             .overlay(border)

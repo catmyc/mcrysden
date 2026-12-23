@@ -625,8 +625,8 @@ final class SideBarState {
         } else {
             hasScalarField = false
         }
-        // Cap the spec list at 8 on load; the renderer enforces the same cap.
-        isoSurfaces = Array(scene.isoSurfaces.prefix(8))
+        // The renderer draws no more than this many.
+        isoSurfaces = Array(scene.isoSurfaces.prefix(Self.maxIsoSurfaces))
         nextIsoPaletteIndex = isoSurfaces.count % SideBarState.isoPalette.count
         // Clipping plane: nil when absent or when there is no cell to filter against.
         clipPlane = scene.cell != nil ? scene.clipPlane : nil
@@ -858,13 +858,27 @@ final class SideBarState {
 
     // MARK: - Isosurface spec list helpers
 
-    /// Add a new iso spec seeded at the current isoLevel, sign +1, with the next
-    /// palette color. No-op when already at the 8-spec cap.
+    static let maxIsoSurfaces = 8
+
+    /// Add a level that differs from the ones already there, as two equal ones
+    /// would hide each other. The first ones replace the single level, with both
+    /// signs where the data has them; each later one is half of the last.
     func addIsoSurfaceSpec() {
-        guard isoSurfaces.count < 8 else { return }
+        if let last = isoSurfaces.last {
+            appendIsoSurface(level: last.signedLevel / 2)
+        } else {
+            appendIsoSurface(level: isoLevel)
+            if isoLevel != 0, isoRange.contains(-isoLevel) { appendIsoSurface(level: -isoLevel) }
+        }
+    }
+
+    private func appendIsoSurface(level: Float) {
+        guard isoSurfaces.count < Self.maxIsoSurfaces else { return }
         let color = SideBarState.isoPalette[nextIsoPaletteIndex % SideBarState.isoPalette.count]
         nextIsoPaletteIndex += 1
-        isoSurfaces.append(IsoSurfaceSpec(level: isoLevel, colorHex: color, sign: 1, enabled: true))
+        var surface = IsoSurfaceSpec(level: 0, colorHex: color, sign: 1, enabled: true)
+        surface.signedLevel = min(isoRange.upperBound, max(isoRange.lowerBound, level))
+        isoSurfaces.append(surface)
     }
 
     /// Remove the spec at `index`. No-op for an out-of-range index.
@@ -899,6 +913,18 @@ final class SideBarState {
     func removeVolumeSlice(at index: Int) {
         guard volumeSlices.indices.contains(index) else { return }
         volumeSlices.remove(at: index)
+    }
+}
+
+extension IsoSurfaceSpec {
+    /// The data value on the surface. It is stored as a magnitude and a sign, and
+    /// the sign makes the side with the larger magnitudes the inside.
+    var signedLevel: Float {
+        get { sign * level }
+        set {
+            level = abs(newValue)
+            sign = newValue < 0 ? -1 : 1
+        }
     }
 }
 

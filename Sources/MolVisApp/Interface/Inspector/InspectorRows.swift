@@ -48,11 +48,11 @@ struct SliderRow: View {
     }
 
     var body: some View {
-        let value = value()
+        let binding = value()
         InspectorRow(label) {
             HStack(spacing: 6) {
-                ValueSlider(label, value: value, in: range, step: step)
-                NumberField(label, value: value, in: range, format: format, unit: unit)
+                ValueSlider(label, value: binding, in: range, step: step)
+                NumberField(label, value: binding, in: range, format: format, unit: unit)
                     .frame(width: InspectorLayout.fieldWidth)
                 UnitText(unit)
             }
@@ -136,11 +136,11 @@ struct ColorRow: View {
     }
 
     var body: some View {
-        let hex = hex()
+        let binding = hex()
         InspectorRow(label) {
             HStack(spacing: 6) {
-                ColorWell(label: label, hex: hex)
-                HexField(label: label, hex: hex).frame(width: 72)
+                ColorWell(label: label, hex: binding)
+                HexField(label: label, hex: binding).frame(width: 72)
             }
         }
     }
@@ -177,14 +177,14 @@ struct TripleNumberRow: View {
     }
 
     var body: some View {
-        let values = values()
+        let bindings = values()
         VStack(alignment: .leading, spacing: 4) {
             if !label.isEmpty { Text(label) }
             HStack(spacing: 8) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     HStack(spacing: 3) {
                         AxisName(name)
-                        NumberField("\(label) \(name)", value: values[index], in: range, format: format)
+                        NumberField("\(label) \(name)", value: bindings[index], in: range, format: format)
                     }
                 }
             }
@@ -208,14 +208,14 @@ struct TripleIndexRow: View {
     }
 
     var body: some View {
-        let values = values()
+        let bindings = values()
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
             HStack(spacing: 10) {
                 ForEach(Array(names.enumerated()), id: \.offset) { index, name in
                     HStack(spacing: 3) {
                         AxisName(name)
-                        StepperField(label: "\(label) \(name)", value: values[index], range: range)
+                        StepperField(label: "\(label) \(name)", value: bindings[index], range: range)
                     }
                 }
             }

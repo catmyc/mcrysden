@@ -122,8 +122,8 @@ private struct KPathPointEditor: View {
             InspectorRow("Label") {
                 CommitTextField("Label", text: point.label) { update(label: $0) }.frame(width: 72)
             }
-            // Up to nine decimals, which is every digit a coordinate can hold.
-            TripleNumberRow("", ["x", "y", "z"], (0..<3).map(coordinate), in: -1000...1000, format: .decimals(6))
+            // Digits beyond these are kept, because an unchanged field writes nothing.
+            TripleNumberRow("", ["x", "y", "z"], (0..<3).map(coordinate), in: -1000...1000, format: .fixed(5))
             if let distance = state.kPathDistanceReadouts.element(at: index), !distance.isComponentStart {
                 ReadoutRow("From previous", KPathText.distance(distance.incomingDistance))
             }

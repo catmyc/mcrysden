@@ -115,6 +115,34 @@ final class InspectorTests: XCTestCase {
         XCTAssertEqual(state.lightCount, SideBarState.maxLights - 1)
     }
 
+    func testIsosurfaceLevelsStartWhereTheyCanBeSeen() throws {
+        XCTAssertEqual(SideBarState.firstIsoLevel(in: 0...63), 31.5)
+        XCTAssertEqual(SideBarState.firstIsoLevel(in: -0.2...0.5), 0.05, "zero would show the noise of an orbital")
+
+        let state = SideBarState()
+        state.isoRange = -0.2...0.5
+        state.isoLevel = 0.05
+        state.addIsoSurfaceSpec()
+        XCTAssertEqual(state.isoSurfaces.map(\.signedLevel), [0.05, -0.05], "both lobes, as with the single level")
+        state.addIsoSurfaceSpec()
+        XCTAssertEqual(state.isoSurfaces.map(\.signedLevel), [0.05, -0.05, -0.025])
+        for _ in 0..<10 { state.addIsoSurfaceSpec() }
+        XCTAssertEqual(state.isoSurfaces.count, SideBarState.maxIsoSurfaces)
+
+        // A negative level beyond the largest positive value survives saving.
+        var scene = Scene()
+        scene.scalarField = ScalarField(nx: 2, ny: 2, nz: 2, origin: .zero,
+                                        vec: [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)],
+                                        values: [-0.5, 0, 0, 0, 0, 0, 0, 0.2], minValue: -0.5, maxValue: 0.2)
+        scene.isoSurfaces = [IsoSurfaceSpec(level: 0.4, colorHex: "#FF0000", sign: -1, enabled: true)]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("levels-\(UUID().uuidString).mvis-state")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try StateStore.save(scene, camera: nil, sourceURL: nil, to: url)
+        var camera: Camera?
+        _ = try StateStore.load(into: &scene, camera: &camera, from: url)
+        XCTAssertEqual(scene.isoSurfaces.map(\.signedLevel), [-0.4])
+    }
+
     func testKPathEditsAreSingleUndoStepsAndKeepTheirGaps() {
         let state = SideBarState()
         let points = (0..<5).map { KPoint(SIMD3(Float($0) / 10, 0, 0), "P\($0)") }

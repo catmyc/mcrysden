@@ -320,12 +320,12 @@ struct EditingSection: View {
 
     @ViewBuilder private var lattice: some View {
         TripleNumberRow("Cell lengths (Å)", ["a", "b", "c"], [$state.latticeA, $state.latticeB, $state.latticeC],
-                        in: 0.1...10_000, format: .decimals(4))
+                        in: 0.1...10_000, format: .fixed(4))
         TripleNumberRow("Cell angles (°)", ["α", "β", "γ"],
                         [$state.latticeAlpha, $state.latticeBeta, $state.latticeGamma], in: 1...179)
         FlowLayout {
             Button("Apply to cell") { state.onApplyLattice?() }
-            Button("Undo typing") { state.onResetLattice?() }
+            Button("Reset") { state.onResetLattice?() }
                 .help("Show the current cell again.")
         }
     }

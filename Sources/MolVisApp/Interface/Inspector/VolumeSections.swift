@@ -23,7 +23,7 @@ struct IsosurfaceSection: View {
             ReadoutRow("Data range", "\(text(state.isoRange.lowerBound)) to \(text(state.isoRange.upperBound))")
             FlowLayout {
                 Button(state.isoSurfaces.isEmpty ? "Use separate levels" : "Add level") { state.addIsoSurfaceSpec() }
-                    .disabled(state.isoSurfaces.count >= 8)
+                    .disabled(state.isoSurfaces.count >= SideBarState.maxIsoSurfaces)
                 if !state.isoSurfaces.isEmpty {
                     Button("Back to one ± level") { state.resetIsoSurfaces() }
                 }
@@ -49,8 +49,8 @@ private struct IsosurfaceLevelRow: View {
         HStack(spacing: 6) {
             Toggle("Show level \(index + 1)", isOn: level.enabled).labelsHidden()
             ColorWell(label: "Color of level \(index + 1)", hex: level.colorHex)
-            ValueSlider("Level \(index + 1)", value: level.level, in: state.isoRange, step: nil)
-            NumberField("Level \(index + 1)", value: level.level, in: state.isoRange, format: .significant(4))
+            ValueSlider("Level \(index + 1)", value: level.signedLevel, in: state.isoRange, step: nil)
+            NumberField("Level \(index + 1)", value: level.signedLevel, in: state.isoRange, format: .significant(4))
                 .frame(width: InspectorLayout.fieldWidth)
             Button { state.removeIsoSurfaceSpec(at: index) } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
