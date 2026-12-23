@@ -120,12 +120,12 @@ extension App {
         revertItem?.isEnabled = (mainWC?.currentSourceURL != nil)
         guard let recentItem else { return }
         let submenu = NSMenu(title: "Open Recent")
-        for url in NSDocumentController.shared.recentDocumentURLs {
+        for url in RecentFiles.urls {
             let item = submenu.addItem(withTitle: url.lastPathComponent, action: #selector(openRecentFile(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = url
         }
-        if !NSDocumentController.shared.recentDocumentURLs.isEmpty {
+        if !RecentFiles.urls.isEmpty {
             submenu.addItem(NSMenuItem.separator())
         }
         let clearItem = submenu.addItem(withTitle: "Clear Menu", action: #selector(clearRecentDocuments(_:)), keyEquivalent: "")
@@ -135,7 +135,7 @@ extension App {
         if menu.title == "Window" {
             // Remove the per-window items (everything after the 4 standard items).
             while menu.items.count > 4 { menu.removeItem(at: menu.items.count - 1) }
-            let windows = windowRegistry.windows
+            let windows = windowRegistry.controllers.map(\.window)
             if windows.count > 1 { menu.addItem(NSMenuItem.separator()) }
             for w in windows {
                 var name = w.title

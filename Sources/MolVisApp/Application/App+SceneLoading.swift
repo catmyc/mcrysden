@@ -1,7 +1,28 @@
-import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
+import Foundation
 import simd
+
+/// A file that has been read, with what a saved state restores besides the scene.
+struct LoadedDocument {
+    var scene: Scene
+    /// The structure file, read again for other frames. nil for a project, which holds everything.
+    var sourceURL: URL?
+    var format: ParseFormat?
+    /// The state or project the user opened, if it was not the structure file itself.
+    var savedURL: URL?
+    var camera: Camera?
+    var cameraBookmarks = [CameraBookmark?](repeating: nil, count: CameraBookmark.slotCount)
+    var kPathSampling = 20
+}
+
+/// The plots requested on the command line: `--bands`, `--dos` and `--band-surf`. The window
+/// controller keeps them, because the derived data must survive a change of frame and a revert.
+struct ElectronicStructureFlags: Equatable {
+    var bandPlot = false
+    var dosPlot = false
+    var bandSurf = false
+
+    var isAny: Bool { bandPlot || dosPlot || bandSurf }
+}
 
 /// Scene loading shared by the CLI and the GUI.
 extension App {
@@ -93,134 +114,177 @@ extension App {
         }
     }
 
-    /// Parse a structure at the CLI frame, apply a companion state (which widens
-    /// the supercell, applies the slab, and may encode a saved animation frame),
-    /// then — if the state restored a saved frame — re-parse THAT frame and
-    /// re-apply the structural transforms. Without this, the saved currentFrame
-    /// would be metadata-only and the saved frame's geometry would never show.
-    static func loadScene(
-        from url: URL,
-        format: ParseFormat?,
-        cliFrame: Int,
-        stateURL: URL?,
-        kPathImportURL: URL? = nil,
-        kPathSampling: inout Int,
-        electronicFlags: ElectronicStructureFlags = ElectronicStructureFlags()
-    ) throws -> (scene: Scene, camera: Camera?, cameraBookmarks: [CameraBookmark?]) {
-        if let stateURL, sameFile(url, stateURL) {
+    /// File name extensions of what this app saves itself.
+    static let stateExtension = "mvis-state"
+    static let projectExtension = "mvis"
+
+    static func canOpen(_ url: URL) -> Bool {
+        if url.hasDirectoryPath { return false }
+        return [stateExtension, projectExtension, "tcl"].contains(url.pathExtension.lowercased())
+            || ParseFormat.from(url: url) != nil
+    }
+
+    /// Reads a file that the user opens in a window: a structure, or a state or project saved by
+    /// this app.
+    static func readDocument(_ url: URL, as format: ParseFormat? = nil) throws -> LoadedDocument {
+        var options = LaunchOptions()
+        switch url.pathExtension.lowercased() {
+        case projectExtension:
+            return LoadedDocument(scene: try ProjectStore.load(from: url), savedURL: url)
+        case stateExtension:
+            options.stateURL = url
+            var document = try loadDocument(try structureFile(ofState: url), options: options)
+            document.savedURL = url
+            return document
+        default:
+            options.format = format
+            return try loadDocument(url, options: options)
+        }
+    }
+
+    /// A state names the structure file it belongs to. If that has moved, look next to the state.
+    private static func structureFile(ofState state: URL) throws -> URL {
+        let text = try readCappedText(state, cap: 64 * 1024 * 1024)
+        let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        guard let path = object?["source"] as? String, !path.isEmpty else {
+            throw ParseError.io(path: state.path, reason: "it does not name a structure file")
+        }
+        let file = URL(fileURLWithPath: path)
+        let neighbour = state.deletingLastPathComponent().appendingPathComponent(file.lastPathComponent)
+        let found = [file, neighbour].first { FileManager.default.fileExists(atPath: $0.path) }
+        guard let found else {
+            throw ParseError.io(path: state.path, reason: "its structure file \(path) was not found")
+        }
+        return found
+    }
+
+    /// Reads `url` again after it has changed, and keeps the settings and the frame of `shown`.
+    /// If that was the last frame, the new last one is shown, so that new steps appear.
+    static func readAgain(_ url: URL, as format: ParseFormat?, keeping shown: Scene,
+                          frameCount shownCount: Int) throws -> LoadedDocument {
+        let lastFrame = max(0, Parser.frameCount(url, as: format) - 1)
+        let wasLast = shown.currentFrame >= shownCount - 1
+        let frame = wasLast ? lastFrame : min(max(0, shown.currentFrame), lastFrame)
+        var scene = Scene(loaded: try Parser.load(url, as: format, frameIndex: frame))
+        keepSettings(of: shown, in: &scene)
+        scene.currentFrame = frame
+        // The atoms may have moved, so measure again.
+        if scene.measurementResult != nil {
+            scene.measurementResult = Scene.computeMeasurement(
+                mode: scene.measurementMode, atoms: scene.atoms, selected: scene.selectedAtoms,
+                cell: scene.cell, periodicDim: scene.periodicDim)
+        }
+        return LoadedDocument(scene: scene, sourceURL: url, format: format)
+    }
+
+    /// Reads `url` as the command line asks: frame, companion state, k-path and plots.
+    static func loadDocument(_ url: URL, options: LaunchOptions = LaunchOptions()) throws -> LoadedDocument {
+        if let state = options.stateURL, sameFile(url, state) {
             throw CLIError.invalid("input and state alias the same file: \(url.path)")
         }
-        let fc = Parser.frameCount(url, as: format)
-        if cliFrame >= 0, fc == 0 || cliFrame >= fc {
-            throw CLIError.invalid("--frame \(cliFrame) is out of range for \(url.lastPathComponent)")
+        let frameCount = Parser.frameCount(url, as: options.format)
+        if options.frame >= 0, options.frame >= frameCount {
+            throw CLIError.invalid("--frame \(options.frame) is out of range for \(url.lastPathComponent)")
         }
-        // The frame the initial load actually shows: cliFrame is -1 (default open) or an
-        // explicit --frame N (>= 0). Record it on the scene so the GUI scrubber and the
-        // displayed geometry agree -- without this the scene always reports frame 0 no
-        // matter which cycle is shown.
-        let loadedFrame = cliFrame < 0 ? 0 : cliFrame
-        var scene = Scene(loaded: try Parser.load(url, as: format, frameIndex: cliFrame))
+        // Without --frame the parser shows the first frame. Record what is shown, so that the
+        // frame slider and the geometry agree.
+        let loadedFrame = max(0, options.frame)
+        var scene = Scene(loaded: try Parser.load(url, as: options.format, frameIndex: options.frame))
         scene.currentFrame = loadedFrame
-        var camera: Camera? = nil
-        var cameraBookmarks = Array<CameraBookmark?>(
-            repeating: nil,
-            count: CameraBookmark.slotCount
-        )
-        if let stateURL {
-            kPathSampling = try StateStore.load(
-                into: &scene,
-                camera: &camera,
-                cameraBookmarks: &cameraBookmarks,
-                from: stateURL
-            )
+        var document = LoadedDocument(scene: scene, sourceURL: url, format: options.format)
+        if let state = options.stateURL {
+            document.kPathSampling = try StateStore.load(into: &document.scene, camera: &document.camera,
+                                                         cameraBookmarks: &document.cameraBookmarks, from: state)
         }
-        // Resolve the displayed frame (clamp a saved frame + reparse it) via the shared
-        // helper so the GUI path and the frame-state tests run IDENTICAL logic.
-        try resolveAnimationFrame(scene: &scene, from: url, format: format,
-                                  loadedFrame: loadedFrame, fc: fc)
-        // A --kpath import wins over any route restored from a companion state file,
-        // so apply it last (after the state's route has been carried onto the scene).
-        if let kPathImportURL {
-            try applyKPathImport(to: &scene, from: kPathImportURL, kPathSampling: &kPathSampling)
+        try resolveAnimationFrame(scene: &document.scene, from: url, format: options.format,
+                                  loadedFrame: loadedFrame, fc: frameCount)
+        // An imported route wins over the one in the state, so it comes after it.
+        if let route = options.kPathImportURL {
+            try applyKPathImport(to: &document.scene, from: route, kPathSampling: &document.kPathSampling)
         }
-        if electronicFlags.bandPlot || electronicFlags.dosPlot || electronicFlags.bandSurf {
-            try applyElectronicStructureFlags(scene: &scene, flags: electronicFlags, kPathSampling: kPathSampling)
+        if options.electronicFlags.isAny {
+            try applyElectronicStructureFlags(scene: &document.scene, flags: options.electronicFlags,
+                                              kPathSampling: document.kPathSampling)
         }
-        return (scene, camera, cameraBookmarks)
+        return document
     }
 
     /// Resolve which animation frame a scene (just loaded, and optionally state-restored)
     /// should display. A saved `currentFrame` is clamped into `0..<fc` (and warned on); if
     /// it differs from the frame we initially loaded, that cycle is re-parsed and the
-    /// appearance/structural settings restored from state are carried over. INTERNAL so
-    /// the frame-state tests exercise the EXACT production logic instead of a mirror.
+    /// appearance/structural settings restored from state are carried over.
     static func resolveAnimationFrame(scene: inout Scene, from url: URL, format: ParseFormat?,
                                       loadedFrame: Int, fc: Int) throws {
         if fc == 0 {
             // Non-animated file: a malformed saved state or --frame N must never leave a
             // stale nonzero/negative index in the scene (it would desync the scrubber).
             if scene.currentFrame != 0 {
-                print("[mcrysden] warning: saved frame \(scene.currentFrame) on a non-animated file; reset to 0")
+                Console.error("warning: saved frame \(scene.currentFrame) on a non-animated file; reset to 0")
                 scene.currentFrame = 0
             }
         } else if scene.currentFrame < 0 || scene.currentFrame >= fc {
             // Animated file: clamp a saved index into the valid range.
             let clamped = min(max(0, scene.currentFrame), fc - 1)
-            print("[mcrysden] warning: saved frame \(scene.currentFrame) out of range (0..<\(fc)); clamped to \(clamped)")
+            Console.error("warning: saved frame \(scene.currentFrame) out of range (0..<\(fc)); clamped to \(clamped)")
             scene.currentFrame = clamped
         }
         // Honor a saved frame that differs from what we loaded (a saved 0 overrides --frame N).
         if scene.currentFrame != loadedFrame, scene.currentFrame < fc {
             let restored = scene
             scene = Scene(loaded: try Parser.load(url, as: format, frameIndex: scene.currentFrame))
-            if restored.superCell.total > 1 { scene = scene.widenSuperCell(restored.superCell) }
-            if let sl = restored.slab { scene = scene.applySlab(sl) }
-            // Carry over every appearance/display/quality setting the user can
-            // control in the sidebar (kept while only geometry changes). This
-            // replaces the per-field list that previously dropped showBondDistances,
-            // isoSurfaces, clipPlane, colorPlane*, volumeSlices, msaa, opacity,
-            // lineWidth, depth/shadow/AO strength and quality, hbond/molecular-
-            // surface settings, color scheme, element overrides, repetition mode,
-            // cell rods, unicolor bonds, tessellation and anaglyph mode.
-            scene.adoptAppearance(from: restored)
-            // measurementMode is not an appearance field; carry it explicitly.
-            scene.measurementMode = restored.measurementMode
-            // The freshly parsed frame may carry a scalar field whose value range differs
-            // from the frame we carried the level over (e.g. animated XSF). Clamp the
-            // carried level into the new field's range so it stays meaningful; when the
-            // level already fits, its value passes through unchanged. With a no-field
-            // frame the level is inert (the renderer gates on scalarField), so leave it
-            // untouched. Mirrors the reloadFrame clamp in MainWindowController.
-            if let field = scene.scalarField {
-                scene.isoLevel = min(field.maxValue, max(field.minValue, scene.isoLevel))
-            }
-            // A rebuilt frame may have a different input reciprocal basis even
-            // when its standardized symmetry signature is unchanged (for example
-            // a physically rotated cell). Generated paths stay with the freshly
-            // parsed frame; user paths are carried with their breaks/provenance
-            // and safely remapped through Cartesian reciprocal space when possible.
-            scene.transferKPathAcrossGeometryChange(from: restored)
-            // A selection/measurement is only portable when EVERY saved index still
-            // points at a real atom in the REBUILT frame (a different animation frame —
-            // or a supercell/slab it predates — may shrink the atom count). Carry a
-            // valid selection intact (preserving the saved picks and the locked
-            // measurement); clear the lock and the selection if ANY saved index is
-            // out of range for the new atom set. This mirrors the supercell/slab guards
-            // in Scene+Init, which already cleared selectedAtoms when they rebuild.
-            let atomCount = scene.atoms.count
-            var savedIndices = restored.selectedAtoms
-            if let r = restored.measurementResult { savedIndices.append(contentsOf: r.atomIndices) }
-            if savedIndices.allSatisfy({ $0 >= 0 && $0 < atomCount }) {
-                scene.selectedAtoms = restored.selectedAtoms
-                scene.measurementResult = restored.measurementResult
-            } else {
-                scene.selectedAtoms = []
-                scene.measurementResult = nil
-            }
+            keepSettings(of: restored, in: &scene)
             scene.currentFrame = restored.currentFrame
-            // Do NOT restore scalarField/fermiSurface from the initial scene: the freshly
-            // parsed frame carries its own volumetric data; keep the new frame's fields.
         }
+    }
+
+    /// Gives a freshly read scene the settings, the route and the selection of `restored`.
+    private static func keepSettings(of restored: Scene, in scene: inout Scene) {
+        if restored.superCell.total > 1 { scene = scene.widenSuperCell(restored.superCell) }
+        if let sl = restored.slab { scene = scene.applySlab(sl) }
+        // Carry over every appearance/display/quality setting the user can
+        // control in the sidebar (kept while only geometry changes). This
+        // replaces the per-field list that previously dropped showBondDistances,
+        // isoSurfaces, clipPlane, colorPlane*, volumeSlices, msaa, opacity,
+        // lineWidth, depth/shadow/AO strength and quality, hbond/molecular-
+        // surface settings, color scheme, element overrides, repetition mode,
+        // cell rods, unicolor bonds, tessellation and anaglyph mode.
+        scene.adoptAppearance(from: restored)
+        // measurementMode is not an appearance field; carry it explicitly.
+        scene.measurementMode = restored.measurementMode
+        // The freshly parsed frame may carry a scalar field whose value range differs
+        // from the frame we carried the level over (e.g. animated XSF). Clamp the
+        // carried level into the new field's range so it stays meaningful; when the
+        // level already fits, its value passes through unchanged. With a no-field
+        // frame the level is inert (the renderer gates on scalarField), so leave it
+        // untouched. Mirrors the reloadFrame clamp in MainWindowController.
+        if let field = scene.scalarField {
+            scene.isoLevel = min(field.maxValue, max(field.minValue, scene.isoLevel))
+        }
+        // A rebuilt frame may have a different input reciprocal basis even
+        // when its standardized symmetry signature is unchanged (for example
+        // a physically rotated cell). Generated paths stay with the freshly
+        // parsed frame; user paths are carried with their breaks/provenance
+        // and safely remapped through Cartesian reciprocal space when possible.
+        scene.transferKPathAcrossGeometryChange(from: restored)
+        // A selection/measurement is only portable when EVERY saved index still
+        // points at a real atom in the REBUILT frame (a different animation frame —
+        // or a supercell/slab it predates — may shrink the atom count). Carry a
+        // valid selection intact (preserving the saved picks and the locked
+        // measurement); clear the lock and the selection if ANY saved index is
+        // out of range for the new atom set. This mirrors the supercell/slab guards
+        // in Scene+Init, which already cleared selectedAtoms when they rebuild.
+        let atomCount = scene.atoms.count
+        var savedIndices = restored.selectedAtoms
+        if let r = restored.measurementResult { savedIndices.append(contentsOf: r.atomIndices) }
+        if savedIndices.allSatisfy({ $0 >= 0 && $0 < atomCount }) {
+            scene.selectedAtoms = restored.selectedAtoms
+            scene.measurementResult = restored.measurementResult
+        } else {
+            scene.selectedAtoms = []
+            scene.measurementResult = nil
+        }
+        // Do NOT restore scalarField/fermiSurface from the initial scene: the freshly
+        // parsed frame carries its own volumetric data; keep the new frame's fields.
     }
 
     /// Apply a --kpath import to a freshly-loaded scene. The imported route is marked
@@ -240,20 +304,5 @@ extension App {
         if imported.format == .vasp {
             kPathSampling = min(200, max(2, imported.path.pointsPerSegment))
         }
-    }
-
-    /// Resolve which file to open at launch. An explicit CLI input always wins;
-    /// with no CLI input, fall back to the stored lastOpenedURL (implicit reopen).
-    /// The `isReopen` flag lets the caller treat an implicit reopen failure as
-    /// non-fatal (clear the key, open an empty viewer) rather than exiting.
-    static func resolveLaunchURL(options: LaunchOptions) -> (url: URL?, isReopen: Bool) {
-        if let explicit = options.inputURL {
-            return (explicit, false)
-        }
-        guard let path = UserDefaults.standard.string(forKey: lastOpenedURLKey),
-              !path.isEmpty else {
-            return (nil, false)
-        }
-        return (URL(fileURLWithPath: path), true)
     }
 }

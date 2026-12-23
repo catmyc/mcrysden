@@ -70,6 +70,35 @@ extension MainWindowController {
         lastBandSurfaceBuildKey = (displayed, meshContentHash(mesh))
     }
 
+    /// Hands the band, DOS and band-surface data of a new frame to the graph views.
+    func showGraphs(of next: Scene, after previous: Scene) {
+        func hasGraphs(_ scene: Scene) -> Bool {
+            scene.bandStructure != nil || scene.densityOfStates != nil || scene.bandSurface != nil
+        }
+        guard hasGraphs(next) || hasGraphs(previous) else { return }
+        bandGrapher.bandStructure = next.bandStructure
+        bandGrapher.highSymmetryIndices = next.bandStructure.map { bands in
+            bands.kPoints.indices.filter { !bands.kPoints[$0].label.isEmpty }
+        } ?? []
+        dosGrapher.densityOfStates = next.densityOfStates
+        bandSurfaceView.bandSurface = next.bandSurface
+        state.show(hasGraphs(next), in: \.electronicStructureEnabled)
+        let chosen = state.bandSurfaceBandSelection
+        refreshBandSurfaceBandUI()
+        selectBands(chosen)
+        updateElectronicStructureGraphs()
+    }
+
+    /// Shows the bands that the user picked in the previous frame, as far as this frame has them.
+    /// Without such a choice, the sheets that came with the frame stay.
+    private func selectBands(_ chosen: Set<Int>) {
+        let available = Set(state.bandSurfaceCandidates.map(\.selectionKey))
+        let kept = chosen.intersection(available)
+        guard !kept.isEmpty, kept != state.bandSurfaceBandSelection else { return }
+        state.bandSurfaceBandSelection = kept
+        rebuildBandSurface()
+    }
+
     func rebuildBandSurface() {
         guard scene.bandSurface != nil, let mesh = scene.bandStructure, mesh.isMesh,
               let surface = scene.bandSurface, surface.region.count == 4 else { return }
@@ -144,6 +173,14 @@ extension MainWindowController {
                 self.presentExportError(error, title: "Electronic analysis export failed")
             }
         }
+    }
+
+    /// Tells the user about a problem that is not the answer to a click, such as a damaged frame
+    /// during playback. Without a visible window it only goes to the log.
+    func reportProblem(_ error: Error, title: String) {
+        print("[mcrysden] \(title): \(error)")
+        guard window.isVisible, window.attachedSheet == nil else { return }
+        presentExportError(error, title: title)
     }
 
     func presentExportError(_ error: Error, title: String) {

@@ -11,15 +11,21 @@ extension MainWindowController {
     /// from `installScene` after `syncFromScene`, so the sidebar's structure-tools
     /// availability mirrors the just-installed scene.
     func refreshBasisTransformAvailability() {
-        let sym = scene.crystalSymmetry?.symmetry
+        let symmetry = scene.crystalSymmetry?.symmetry
         let is3D = scene.isCrystal && scene.periodicDim == 3 && scene.cell != nil && !scene.atoms.isEmpty
-        let primAvail = is3D && (sym?.primitiveStructure.atomCount ?? 0) < scene.atoms.count
-        let convAvail = is3D && sym != nil && currentCellRepresentation != .conventional
-        state.applyBasisTransformAvailability(
-            primitive: primAvail || (is3D && sym != nil && currentCellRepresentation == .conventional),
-            conventional: convAvail,
-            help: is3D && sym == nil ? (scene.crystalSymmetry?.reasonDescription ?? "symmetry analysis unavailable") : "",
-            representation: currentCellRepresentation)
+        let isConventional = currentCellRepresentation == .conventional
+        let hasSmallerCell = (symmetry?.primitiveStructure.atomCount ?? 0) < scene.atoms.count
+        let primitive = is3D && (hasSmallerCell || (symmetry != nil && isConventional))
+        let conventional = is3D && symmetry != nil && !isConventional
+        var help = ""
+        if is3D && symmetry == nil {
+            help = scene.crystalSymmetry?.reasonDescription ?? "symmetry analysis unavailable"
+        }
+        // Runs for every frame of a playback, so leave the sidebar alone when nothing changed.
+        guard state.primitiveTransformAvailable != primitive || state.conventionalTransformAvailable != conventional
+                || state.basisTransformHelp != help || state.cellRepresentation != currentCellRepresentation else { return }
+        state.applyBasisTransformAvailability(primitive: primitive, conventional: conventional, help: help,
+                                              representation: currentCellRepresentation)
     }
 
     /// Apply a primitive/conventional basis transform, or restore the input cell.
@@ -110,29 +116,17 @@ extension MainWindowController {
         }
     }
 
-    /// Vacuum thickness (c length minus slab extent) of the current scene when it
-    /// is a z-parallel 2D slab; nil otherwise. The sidebar's vacuum slider and the
-    /// live-vacuum mirrors compare against this derived value, not the c length.
-    var currentSlabVacuum: Float? {
+    /// Vacuum thickness (length of c minus the extent of the atoms) of a two-dimensional slab whose
+    /// c axis points along z; nil for anything else.
+    static func slabVacuum(of scene: Scene) -> Float? {
         guard scene.periodicDim == 2, let cell = scene.cell,
               let extent = scene.surfaceSlabExtent else { return nil }
         return cell.cLength - extent
     }
 
-    /// Live vacuum adjust for the current 2D slab via the build slider. Lightweight
-    /// (no full reinstall): just swaps the scene's c length, re-renders, and refresh
-    /// the atom table. No-op unless the scene is a z-parallel 2D slab.
+    /// The slider writes `state.surfaceVacuum`, and the sync applies it to a displayed slab.
     func surfaceVacuumDidChange() {
-        guard let currentVacuum = currentSlabVacuum else { return }
-        guard state.surfaceVacuum != currentVacuum else { return }
-        switch scene.withVacuum(state.surfaceVacuum) {
-        case .success(let next):
-            scene = next
-            setNeedsRender()
-            refreshAtomTable()
-        case .failure:
-            state.surfaceVacuum = currentVacuum
-        }
+        syncFromState()
     }
 
     /// Right-drag slab distance adjust on plane A. Mirrors the new distance into

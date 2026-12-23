@@ -26,6 +26,16 @@ enum PngExporter {
     /// encoders) consume the CGImage directly.
     static func render(scene: Scene, camera: Camera?, size: CGSize,
                        background: NSColor? = nil, transparent: Bool = false) throws -> CGImage {
+        var renderer: Renderer?
+        return try render(scene: scene, camera: camera, size: size, background: background,
+                          transparent: transparent, reusing: &renderer)
+    }
+
+    /// Like `render(scene:camera:size:)`, but leaves the renderer in `shared` for the next image.
+    /// Setting up a renderer takes longer than drawing one frame of an animation.
+    static func render(scene: Scene, camera: Camera?, size: CGSize,
+                       background: NSColor? = nil, transparent: Bool = false,
+                       reusing shared: inout Renderer?) throws -> CGImage {
         // Validate the rounded dimensions are representable as Int BEFORE converting
         // (greatestFiniteMagnitude.rounded() still overflows Int → trap), then enforce
         // the per-axis Metal texture cap and an overflow-checked total-pixel cap.
@@ -38,8 +48,12 @@ enum PngExporter {
         let w = Int(rw), h = Int(rh)
         let total = w.multipliedReportingOverflow(by: h)
         guard !total.overflow, total.partialValue <= 16_000_000 else { throw PngExportError.noTex }
-        guard let device = MTLCreateSystemDefaultDevice() else { throw PngExportError.noGPU }
-        let renderer = try Renderer(device: device)
+        if shared == nil {
+            guard let device = MTLCreateSystemDefaultDevice() else { throw PngExportError.noGPU }
+            shared = try Renderer(device: device)
+        }
+        guard let renderer = shared else { throw PngExportError.noGPU }
+        let device = renderer.device
         renderer.scene = scene
         renderer.msaaSampleCount = scene.msaaSampleCount
         let desc = MTLTextureDescriptor()
@@ -48,8 +62,7 @@ enum PngExporter {
         desc.usage = [.renderTarget, .shaderRead]
         desc.storageMode = .shared
         guard let tex = device.makeTexture(descriptor: desc) else { throw PngExportError.noTex }
-        guard let q = device.makeCommandQueue() else { throw PngExportError.noQueue }
-        guard let cb = q.makeCommandBuffer() else { throw PngExportError.noCommandBuffer }
+        guard let cb = renderer.commandQueue.makeCommandBuffer() else { throw PngExportError.noCommandBuffer }
         // Only override the clear color when the caller explicitly requests a
         // custom background or transparency; otherwise leave clearColorOverride
         // nil so the scene's own background (including gradients) is preserved.

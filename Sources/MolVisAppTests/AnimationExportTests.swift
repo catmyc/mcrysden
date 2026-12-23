@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 import simd
 @testable import MolVisApp
@@ -99,6 +100,52 @@ final class AnimationExportTests: XCTestCase {
         } catch {
             XCTFail("MP4 export threw: \(error)")
         }
+
+        // Every format must decode to the picture that was drawn, the right way up.
+        let drawn = try frames.map { try PngExporter.render(scene: $0, camera: fixedCamera, size: size) }
+        for url in [gifURL, apngURL] {
+            let decoded = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+            XCTAssertEqual(CGImageSourceGetCount(decoded), 3, url.pathExtension)
+            for (index, expected) in drawn.enumerated() {
+                let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(decoded, index, nil),
+                                          "\(url.pathExtension) frame \(index) does not decode")
+                assertShows(image, expected, "\(url.pathExtension) frame \(index)")
+            }
+        }
+        let movie = AVAssetImageGenerator(asset: AVURLAsset(url: mp4URL))
+        movie.requestedTimeToleranceBefore = .zero
+        movie.requestedTimeToleranceAfter = .zero
+        for (index, expected) in drawn.enumerated() {
+            let time = CMTime(value: CMTimeValue(index), timescale: 10)
+            let image = try movie.copyCGImage(at: time, actualTime: nil)
+            assertShows(image, expected, "movie frame \(index)")
+        }
+    }
+
+    /// Compression changes the colours a little, so this compares with the wrong way up too.
+    private func assertShows(_ image: CGImage, _ expected: CGImage, _ message: String, line: UInt = #line) {
+        let upright = Self.difference(image, expected)
+        XCTAssertLessThan(upright, 6, message, line: line)
+        XCTAssertLessThan(upright, Self.difference(image, expected, flipped: true), message, line: line)
+    }
+
+    /// Mean difference of two pictures, in steps of an 8-bit channel.
+    private static func difference(_ a: CGImage, _ b: CGImage, flipped: Bool = false) -> Double {
+        func pixels(_ image: CGImage, flipped: Bool) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 64 * 64 * 4)
+            let context = CGContext(data: &bytes, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            if flipped {
+                context?.translateBy(x: 0, y: 64)
+                context?.scaleBy(x: 1, y: -1)
+            }
+            context?.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+            return bytes
+        }
+        var sum = 0
+        for (x, y) in zip(pixels(a, flipped: false), pixels(b, flipped: flipped)) { sum += abs(Int(x) - Int(y)) }
+        return Double(sum) / Double(64 * 64 * 4)
     }
 
     func testPngExporterRenderMemoryOnly() throws {

@@ -58,9 +58,13 @@ extension Scene {
         return MeasurementResult(mode: mode, atomIndices: selected, value: value, summary: summary)
     }
 
-    init(loaded: LoadedScene, displayMode: DisplayMode = .ballStick) {
+    /// - Parameter analyzeSymmetry: Pass false for a frame of an animation. The search for the space
+    ///   group can take longer than everything else together, so the window does it only once the
+    ///   user stays on a frame.
+    init(loaded: LoadedScene, displayMode: DisplayMode = .ballStick, analyzeSymmetry: Bool = true) {
         self.atoms = loaded.atoms
         self.bonds = loaded.bonds
+        self.bondProblem = loaded.bondProblem
         self.cell = loaded.cell
         self.title = loaded.title
         self.displayMode = displayMode
@@ -88,6 +92,7 @@ extension Scene {
         self.kPathBreaks = []
         self.kPathProvenance = .generated
         self.kPathSignature = nil
+        guard analyzeSymmetry else { return }
         self.crystalSymmetry = CrystalSymmetryAnalyzer.analyze(
             cell: loaded.cell,
             atoms: loaded.atoms,
@@ -218,7 +223,8 @@ extension Scene {
     }
 
     /// Displayed-atom limit; larger supercells are refused and leave the scene unchanged.
-    static let superCellAtomCap = 500_000
+    /// Bonds are found for structures of up to the same size.
+    static let superCellAtomCap = Int(MOLENV_BOND_ATOM_LIMIT)
 
     func widenSuperCell(_ sc: SuperCell) -> Scene {
         guard let cell else { return self }
@@ -236,7 +242,14 @@ extension Scene {
             // use bond emptiness to decide whether it is present.
             let hasBaseSnapshot = !baseAtoms.isEmpty
             out.atoms = hasBaseSnapshot ? baseAtoms : atoms
-            out.bonds = hasBaseSnapshot ? baseBonds : bonds
+            if hasBaseSnapshot {
+                out.bonds = baseBonds
+                // Without bonds, say why; an empty snapshot itself is kept.
+                out.bondProblem = baseBonds.isEmpty
+                    ? Self.findBonds(baseAtoms, cell: cell, isCrystal: isCrystal,
+                                     periodicDim: periodicDim, factor: bondFactor).problem
+                    : nil
+            }
             out.preslabAtoms = out.atoms
             out.superCell = SuperCell()
             // Shrinking to (1,1,1) restores the base atom set; selection indices into
@@ -294,8 +307,8 @@ extension Scene {
         // Otherwise every translated copy is compared through the primitive
         // minimum image and produces duplicate/phantom cross-image matches.
         let bondCell = Self.bondCell(cell, superCell: sc, periodicDim: periodicDim)
-        out.bonds = Self.rebond(newAtoms, cell: bondCell, isCrystal: true, periodicDim: periodicDim,
-                                factor: bondFactor)
+        out.setBonds(Self.findBonds(newAtoms, cell: bondCell, isCrystal: true, periodicDim: periodicDim,
+                                    factor: bondFactor))
         out.preslabAtoms = newAtoms    // snapshot for `applySlab`
         out.superCell = sc
         // For a hand-built scene (no pristine base yet), snapshot the pre-expansion
@@ -328,10 +341,10 @@ extension Scene {
             s.atoms = preslabAtoms.isEmpty ? s.atoms : preslabAtoms
             if let c = s.cell {
                 let bondCell = Self.bondCell(c, superCell: s.superCell, periodicDim: s.periodicDim)
-                s.bonds = Self.rebond(s.atoms, cell: bondCell,
-                                      isCrystal: s.isCrystal, periodicDim: s.periodicDim,
-                                      factor: s.bondFactor)
-            } else { s.bonds = [] }
+                s.setBonds(Self.findBonds(s.atoms, cell: bondCell,
+                                          isCrystal: s.isCrystal, periodicDim: s.periodicDim,
+                                          factor: s.bondFactor))
+            } else { s.setBonds(BondSearch()) }
             s.slab = nil
             // Restoring the pre-slab set invalidates indices into the filtered set;
             // leave selection untouched only when the set is genuinely unchanged.
@@ -365,8 +378,8 @@ extension Scene {
         if out.preslabAtoms.isEmpty { out.preslabAtoms = src }
         out.atoms = kept
         let bondCell = Self.bondCell(cell, superCell: out.superCell, periodicDim: out.periodicDim)
-        out.bonds = Self.rebond(kept, cell: bondCell, isCrystal: true, periodicDim: out.periodicDim,
-                                factor: bondFactor)
+        out.setBonds(Self.findBonds(kept, cell: bondCell, isCrystal: true, periodicDim: out.periodicDim,
+                                    factor: bondFactor))
         out.slab = slab
         // A filter that drops atoms invalidates selection indices; if the filtered
         // set is identical to the current one the indices are still valid.

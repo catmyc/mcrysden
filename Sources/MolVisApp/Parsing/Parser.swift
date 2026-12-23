@@ -8,8 +8,16 @@ enum ParseError: Error, CustomStringConvertible {
     case io(path: String, reason: String)
     var description: String {
         switch self {
-        case .parse(let p, let line, let r): return "\(p):\(line): \(r)"
+        case .parse(let p, let line, let r): return line > 0 ? "\(p):\(line): \(r)" : "\(p): \(r)"
         case .io(let p, let r): return "\(p): \(r)"
+        }
+    }
+
+    /// The description without the path, for text that names the file elsewhere.
+    var reason: String {
+        switch self {
+        case .parse(_, let line, let reason): return line > 0 ? "line \(line): \(reason)" : reason
+        case .io(_, let reason): return reason
         }
     }
 }
@@ -91,7 +99,7 @@ internal func readCappedText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws ->
     while true {
         let chunk: Data
         do {
-            guard let read = try handle.read(upToCount: 8192), read.isEmpty == false else { break }
+            guard let read = try handle.read(upToCount: 1 << 20), read.isEmpty == false else { break }
             chunk = read
         } catch {
             throw ParseError.io(path: url.path, reason: "read failed: \(error.localizedDescription)")
@@ -101,10 +109,32 @@ internal func readCappedText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws ->
             throw ParseError.io(path: url.path, reason: "file exceeds \(cap) byte limit")
         }
     }
-    guard let text = String(data: data, encoding: .utf8) else {
-        throw ParseError.io(path: url.path, reason: "file is not valid UTF-8")
+    return decodeText(data)
+}
+
+/// Reads the part of an animated file that belongs to one frame.
+internal func readText(_ url: URL, of frame: MolEnvFrame) throws -> String {
+    do {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(max(0, frame.offset)))
+        let length = Int(max(0, frame.end - frame.offset))
+        return decodeText(try handle.read(upToCount: length) ?? Data())
+    } catch {
+        throw ParseError.io(path: url.path, reason: "read failed: \(error.localizedDescription)")
     }
-    return text
+}
+
+/// A stray byte in a comment must not keep the numbers from being read, so invalid
+/// UTF-8 is replaced. The parsers split lines at "\n": other line ends become that.
+private func decodeText(_ data: Data) -> String {
+    let text = String(decoding: data, as: UTF8.self)
+    let carriageReturn: Int32 = 13
+    let hasReturns = data.withUnsafeBytes { bytes in
+        bytes.count > 0 && memchr(bytes.baseAddress, carriageReturn, bytes.count) != nil
+    }
+    guard hasReturns else { return text }
+    return text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
 }
 
 /// Whether the loaded atom list is sufficient for a truthful space-group
@@ -145,6 +175,11 @@ enum SymmetryInputCompleteness: Equatable {
 struct LoadedScene {
     var atoms: [Atom] = []
     var bonds: [Bond] = []
+    /// Why there are no bonds, as a sentence for the user; nil after a complete search.
+    var bondProblem: String?
+    /// What the user should know about parts of the file that are missing or not shown,
+    /// as sentences.
+    var notices: [String] = []
     var cell: Cell?
     var isCrystal: Bool = false
     var periodicDim: Int = 3
@@ -157,279 +192,187 @@ struct LoadedScene {
     var grid2D: Grid2D?
     var multiOrbitalFields: [ScalarField] = []
     var symmetryInputCompleteness: SymmetryInputCompleteness = .complete
+
+    /// Every format gets its bonds here, whichever parser read it.
+    mutating func findBonds() {
+        let search = Scene.findBonds(atoms, cell: cell, isCrystal: isCrystal,
+                                     periodicDim: periodicDim, factor: Scene.defaultBondFactor)
+        bonds = search.bonds
+        bondProblem = search.problem
+    }
 }
 
 enum Parser {
-    /// Load a structure file. When `format` is nil, the parser is chosen from
-    /// the URL's path extension; otherwise the forced format wins.
-    /// Load a structure file, optionally forcing the parser format AND/OR a
-    /// specific animation frame. A negative `frameIndex` means "no frame was
-    /// explicitly requested" (the default-open path): for the animated formats
-    /// the single-frame path is used (ORCA shows its final geometry, AXSF/pwo show
-    /// cycle 0). A non-negative index ( INCLUDING zero) means a specific cycle was
-    /// requested via --frame N and is always routed through the indexed loader, so
-    /// --frame 0 returns the first cycle rather than ORCA's final geometry. This is
-    /// what lets the open view, the scrubber and --frame N agree on frame N.
+    /// Loads a structure file. The reader follows from the file name unless
+    /// `format` names one.
+    ///
+    /// Frames of an animated file count from 0. A negative `frameIndex` means
+    /// that no frame was asked for and shows the first one. Formats with a single
+    /// structure ignore the index.
     static func load(_ url: URL, as format: ParseFormat? = nil, frameIndex: Int = -1,
-                      computeMeshDOS: Bool = false) throws -> LoadedScene {
-        if frameIndex >= 0 {
-            // An explicit frame was requested -- honor the forced format too (e.g. a
-            // renamed .pwo passed as --pwo --frame 1) and route to the per-format
-            // frame loader (only orca/pwo/axsf are multi-frame; for anything else the
-            // index is simply ignored by the single-frame path below).
-            let effective = format ?? ParseFormat.from(url: url)
-            switch effective {
-            case .orca, .pwo, .axsf:
-                return try load(url, frameIndex: frameIndex, as: format, computeMeshDOS: computeMeshDOS)
-            default:
-                break   // non-animated format: fall through to the single-frame path
-            }
-        }
-        return try load(url, as: format, computeMeshDOS: computeMeshDOS)
-    }
-
-    static func load(_ url: URL, as format: ParseFormat? = nil, computeMeshDOS: Bool = false) throws -> LoadedScene {
+                     computeMeshDOS: Bool = false) throws -> LoadedScene {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ParseError.io(path: url.path, reason: "file not found")
         }
-        // Uniform 200 MB size cap at the load entry: the C-backed formats are
-        // dispatched to C parsers with no size cap, so reject oversized files
-        // here before any parser runs. Mirrors readCappedText's bound (the gzip
-        // XSF path also caps via gunzipData; redundant-but-harmless there).
+        // The C parsers have no limit of their own.
         try validateInputSize(url)
-        let effective = format ?? ParseFormat.from(url: url)
-        guard let effective else {
+        guard let format = format ?? ParseFormat.from(url: url) else {
             throw ParseError.io(path: url.path, reason: "unknown extension \(url.pathExtension)")
         }
-        // The C XSF parser uses fopen and cannot consume gzip bytes directly.
-        // Decompress to a short-lived file, then use the normal bridge so all
-        // structure and DATAGRID copying still follows one path.
-        if effective == .xsf, url.pathExtension.lowercased() == "gz" {
+        var loaded = try read(url, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
+        loaded.findBonds()
+        return loaded
+    }
+
+    /// Loads one frame of an animated file.
+    static func load(_ url: URL, frameIndex: Int, as format: ParseFormat?,
+                     computeMeshDOS: Bool = false) throws -> LoadedScene {
+        try load(url, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
+    }
+
+    /// Number of animation frames: steps of an AXSF file, ionic steps of a QE
+    /// output, optimization cycles of an ORCA output. 0 for every other file, and
+    /// for one that cannot be read; loading it reports the reason.
+    static func frameCount(_ url: URL, as format: ParseFormat? = nil) -> Int {
+        guard (try? validateInputSize(url)) != nil,
+              let format = format ?? ParseFormat.from(url: url),
+              let list = try? FrameList(url, as: format) else { return 0 }
+        return list.frames.count
+    }
+
+    /// Reads everything but the bonds.
+    private static func read(_ url: URL, as format: ParseFormat, frameIndex: Int,
+                             computeMeshDOS: Bool) throws -> LoadedScene {
+        let frame = max(0, frameIndex)
+        switch format {
+        case .xsf:
+            return try loadXSF(url, frameIndex: frameIndex)
+        case .axsf, .orca, .pwo:
+            return try loadFrame(url, as: format, frame, computeMeshDOS: computeMeshDOS)
+        case .xyz:
+            return try readWithC(url, parse_xyz)
+        case .pdb:
+            return try readWithC(url, parse_pdb)
+        case .pwi:
+            return try readWithC(url, parse_pwi)
+        case .cif:
+            return try readWithC(url, parse_cif)
+        case .poscar:
+            return try readWithC(url, parse_poscar)
+        case .bands:
+            return try loadBands(url, computeMeshDOS: computeMeshDOS)
+        case .cube:
+            return try loadCube(url)
+        case .bxsf:
+            return try loadBXSF(url)
+        case .struct_:
+            return try loadWIEN2kStruct(url)
+        case .crystal:
+            return try loadCRYSCALr1(url)
+        case .fhi:
+            return try loadFHIaims(url)
+        case .gzmat:
+            return try loadZMatrix(url)
+        case .dos, .crystalDOS, .crystalBand:
+            return try loadCurves(url, as: format)
+        }
+    }
+
+    /// Loads one frame of an animated file.
+    private static func loadFrame(_ url: URL, as format: ParseFormat, _ frame: Int,
+                                  computeMeshDOS: Bool) throws -> LoadedScene {
+        guard let list = try FrameList(url, as: format) else {
+            throw ParseError.io(path: url.path, reason: "the format has no frames")
+        }
+        // `.out` is ambiguous: QE's bands.x writes one with bands only.
+        if format == .pwo, list.frames.isEmpty {
+            return try loadBands(url, computeMeshDOS: computeMeshDOS)
+        }
+        var loaded = try list.read(frame, bands: try list.bands())
+        if computeMeshDOS { try addMeshDOS(to: &loaded, url: url) }
+        return loaded
+    }
+
+    /// Loads an XSF file, which may be compressed or hold an animation.
+    private static func loadXSF(_ url: URL, frameIndex: Int) throws -> LoadedScene {
+        // The C parser opens the file itself and cannot read compressed bytes.
+        if url.pathExtension.lowercased() == "gz" {
             let temporary = FileManager.default.temporaryDirectory
                 .appendingPathComponent("mcrysden-\(UUID().uuidString).xsf")
             try gunzipData(url).write(to: temporary, options: .atomic)
             defer { try? FileManager.default.removeItem(at: temporary) }
-            return try load(temporary, as: .xsf)
+            return try loadXSF(temporary, frameIndex: frameIndex)
         }
-        // Gaussian cube is a pure-text volumetric format parsed entirely in Swift
-        // (it produces atoms + a scalarField but no C MolEnvScene).
-        if effective == .cube {
-            return try loadCube(url)
+        if frameIndex >= 0, let list = try FrameList(url, as: .xsf), !list.frames.isEmpty {
+            return try list.read(frameIndex, bands: nil)
         }
-        // Fermi-surface BXSF: parsed in Swift into bands (a FermiSurface) that
-        // Renderer surfaces is the Fermi level — no C MolEnvScene needed.
-        if effective == .bxsf {
-            return try loadBXSF(url)
+        return try readWithC(url, parse_xsf)
+    }
+
+    /// Gaussian Z-matrix: internal coordinates of a molecule.
+    private static func loadZMatrix(_ url: URL) throws -> LoadedScene {
+        guard let atoms = GZMatrixParser.parse(try readCappedText(url)), !atoms.isEmpty else {
+            throw ParseError.parse(path: url.path, line: 0,
+                                   reason: GZMatrixError.get() ?? "invalid Gaussian Z-matrix")
         }
-        // WIEN2k .struct: a crystal structure in WIEN2k's own text layout — parsed
-        // in Swift (XCrySDen shells to an external struct2xsf for this format).
-        if effective == .struct_ {
-            return try loadWIEN2kStruct(url)
+        var out = LoadedScene()
+        out.title = url.lastPathComponent
+        out.atoms = atoms
+        out.periodicDim = 0
+        return out
+    }
+
+    /// Band and density-of-states tables. They have no structure and fill a plot.
+    private static func loadCurves(_ url: URL, as format: ParseFormat) throws -> LoadedScene {
+        let text = try readCappedText(url)
+        var out = LoadedScene()
+        out.title = url.lastPathComponent
+        let kind: String
+        switch format {
+        case .crystalBand:
+            out.bandStructure = CrystalBandParser.parse(text)
+            kind = "CRYSTAL band file"
+        case .crystalDOS:
+            out.densityOfStates = CrystalDOSParser.parse(text)
+            kind = "CRYSTAL DOS file"
+        default:
+            out.densityOfStates = DOSParser.parse(text, sourceName: url.lastPathComponent)
+            kind = "DOS data"
         }
-        // CRYSCAL .r1: XCrySDe's own crystal/molecule/slab input — parsed in Swift.
-        if effective == .crystal {
-            return try loadCRYSCALr1(url)
+        guard out.bandStructure != nil || out.densityOfStates != nil else {
+            throw ParseError.parse(path: url.path, line: 0, reason: "invalid \(kind)")
         }
-        // Orca .out geometry-optimization log: parsed in Swift. Each optimization
-        // cycle is a CARTESIAN COORDINATES (ANGSTROEM) block => multi-frame. The
-        // indexed loader (reached via load(_:frameIndex:)) honors an explicit cycle;
-        // the default-open path shows the first cycle, matching AXSF/pwo so the
-        // scrubber (which starts at frame 0) and the open view agree on frame N.
-        if effective == .orca {
-            return try loadOrca(url, frameIndex: 0)
-        }
-        // FHI-aims coord.out: a structure file (lattice vectors + species blocks)
-        // parsed in Swift (XCrySDen shells to an external fhi_coord2xcr for this).
-        if effective == .fhi {
-            return try loadFHIaims(url)
-        }
-        // QE PWscf band structure: parsed in Swift into a BandStructure for the
-        // 2D Grapher. A uniform mesh's total DOS is reconstructed only when
-        // explicitly requested (`computeMeshDOS`, i.e. the --dos CLI flag).
-        if effective == .bands {
-            return try loadBands(url, computeMeshDOS: computeMeshDOS)
-        }
-        // Total/projected DOS text is parsed in Swift and displayed by the DOS
-        // grapher; it intentionally carries no atom or cell geometry.
-        if effective == .dos {
-            let text = try readCappedText(url)
-            guard let densityOfStates = DOSParser.parse(text, sourceName: url.lastPathComponent) else {
-                throw ParseError.parse(path: url.path, line: 0, reason: "invalid DOS data")
-            }
-            var out = LoadedScene()
-            out.title = url.lastPathComponent
-            out.densityOfStates = densityOfStates
-            return out
-        }
-        // Gaussian Z-matrix (.gzmat): internal coordinates (bonds/angles/
-        // dihedrals) converted to Cartesian by GZMatrixParser. Molecule only —
-        // no cell, no periodicity.
-        if effective == .gzmat {
-            let text = try readCappedText(url)
-            guard let atoms = GZMatrixParser.parse(text), !atoms.isEmpty else {
-                let detail = GZMatrixError.get() ?? "invalid Gaussian Z-matrix"
-                throw ParseError.parse(path: url.path, line: 0, reason: detail)
-            }
-            var out = LoadedScene()
-            out.title = url.lastPathComponent
-            out.atoms = atoms
-            out.isCrystal = false
-            out.periodicDim = 0
-            return out
-        }
-        // CRYSTAL band-structure properties file (BAND, historically fort.9):
-        // parsed in Swift into a BandStructure for the 2D grapher.
-        if effective == .crystalBand {
-            let text = try readCappedText(url)
-            guard let bands = CrystalBandParser.parse(text) else {
-                throw ParseError.parse(path: url.path, line: 0, reason: "invalid CRYSTAL band file")
-            }
-            var out = LoadedScene()
-            out.title = url.lastPathComponent
-            out.bandStructure = bands
-            return out
-        }
-        // CRYSTAL DOS properties file (DOSS, historically fort.8): energy grid +
-        // total/projected DOS tables, rendered by the DOS grapher.
-        if effective == .crystalDOS {
-            let text = try readCappedText(url)
-            guard let dos = CrystalDOSParser.parse(text) else {
-                throw ParseError.parse(path: url.path, line: 0, reason: "invalid CRYSTAL DOS file")
-            }
-            var out = LoadedScene()
-            out.title = url.lastPathComponent
-            out.densityOfStates = dos
-            return out
-        }
-        // QE PWscf output (.pwo): structure (atoms/cell) via the C parser, plus
-        // forces/energy/stress parsed in Swift from the raw text and attached to
-        // the scene. Forces correspond to the final SCF iteration (the one the
-        // user sees). Without this the .pwo path would return forces nowhere.
-        if effective == .pwo {
-            do {
-                return try loadPWO(url, frameIndex: 0, computeMeshDOS: computeMeshDOS)
-            } catch let error as ParseError {
-                // QE `bands.x` commonly writes a band-only `.out` with no
-                // ATOMIC_POSITIONS block. `.out` is intentionally routed to
-                // PWO first because it is ambiguous; recover that specific
-                // case through the Swift band/DOS reader without masking other
-                // structural parse failures.
-                if case .parse(_, _, let reason) = error,
-                   reason.contains("no (target) ATOMIC_POSITIONS found") {
-                    return try loadBands(url, computeMeshDOS: computeMeshDOS)
-                }
-                throw error
-            }
-        }
-        let cPath = url.path.cString(using: .utf8)!
-        let scene: UnsafeMutablePointer<MolEnvScene>?
-        switch effective {
-        case .xsf: scene = parse_xsf(cPath)
-        case .xyz: scene = parse_xyz(cPath)
-        case .pdb: scene = parse_pdb(cPath)
-        case .axsf: scene = parse_axsf(cPath, 0)
-        case .pwi: scene = parse_pwi(cPath)
-        case .pwo: scene = parse_pwo(cPath, 0)
-        case .cif: scene = parse_cif(cPath)
-        case .poscar: scene = parse_poscar(cPath)
-        case .cube: scene = nil   // Gaussian cube is parsed in Swift (see loadCube)
-        case .bxsf: scene = nil   // Fermi-surface BXSF is parsed in Swift (see loadBXSF)
-        case .struct_: scene = nil   // WIEN2k .struct is parsed in Swift (see loadWIEN2kStruct)
-        case .crystal: scene = nil   // CRYSCAL .r1 is parsed in Swift (see loadCRYSCALr1)
-        case .orca: scene = nil   // Orca .out is parsed in Swift (see loadOrca)
-        case .fhi: scene = nil   // FHI-aims coord.out is parsed in Swift (see loadFHIaims)
-        case .bands: scene = nil   // QE bands are parsed in Swift (see loadBands)
-        case .dos: scene = nil     // DOS is parsed in Swift above
-        case .gzmat: scene = nil   // Z-matrix is parsed in Swift (see GZMatrixParser)
-        case .crystalBand: scene = nil   // CRYSTAL band is parsed in Swift
-        case .crystalDOS: scene = nil    // CRYSTAL DOS is parsed in Swift
-        }
-        guard let scene else {
-            let msg = String(cString: molenv_last_error())
-            // "path:line: reason" (line may be 0, written as "path: reason").
-            // Locate the last "<digits>:" group before the reason.
-            var path = url.path, line = 0, reason = msg
-            if let match = msg.range(of: #"^(.+):(\d+):\s?(.*)$"#, options: .regularExpression) {
-                let body = String(msg[match])
-                let parts = body.components(separatedBy: ":")
-                if parts.count >= 3, let n = Int(parts[parts.count-2]) {
-                    path = parts[0..<parts.count-2].joined(separator: ":")
-                    line = n
-                    reason = parts[parts.count-1].trimmingCharacters(in: .whitespaces)
-                }
-            }
-            throw ParseError.parse(path: path, line: line, reason: reason)
+        return out
+    }
+
+    /// Runs a C parser on a file and copies its result into Swift values.
+    static func readWithC(_ url: URL,
+                          _ parse: (UnsafePointer<CChar>) -> UnsafeMutablePointer<MolEnvScene>?
+    ) throws -> LoadedScene {
+        guard let scene = url.path.withCString(parse) else {
+            throw lastCError(for: url) ?? .io(path: url.path, reason: "the file cannot be read")
         }
         defer { molenv_scene_free(scene) }
         return copyOut(scene.pointee)
     }
 
-    /// Number of animation frames in an animated file: ANIMSTEPS for AXSF, or
-    /// ATOMIC_POSITIONS-block count for QE .pwo output. 0 for any single-frame
-    /// / non-animated / unreadable file. Lets the GUI decide whether to show
-    /// the playback controls at all. `format` forces the parser when the
-    /// extension is ambiguous or was renamed.
-    static func frameCount(_ url: URL, as format: ParseFormat? = nil) -> Int {
-        // Non-throwing API: treat an oversized or unreadable file as "not
-        // animated" here. The actual load path calls validateInputSize again and
-        // reports the precise error.
-        guard (try? validateInputSize(url)) != nil else { return 0 }
-        let cPath = url.path.cString(using: .utf8)!
-        let effective = format ?? ParseFormat.from(url: url)
-        switch effective {
-        case .pwo: return Int(molenv_pwo_frame_count(cPath))
-        case .orca: return orcaCycleCount(url)
-        case .bands, .dos, .gzmat, .struct_, .crystal, .crystalBand, .crystalDOS:
-            return 0
-        default: return Int(molenv_axsf_frame_count(cPath))
-        }
-    }
-
-    static func load(_ url: URL, frameIndex: Int, as format: ParseFormat? = nil,
-                      computeMeshDOS: Bool = false) throws -> LoadedScene {
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw ParseError.io(path: url.path, reason: "file not found")
-        }
-        try validateInputSize(url)
-        let cPath = url.path.cString(using: .utf8)!
-        // Choose the per-format frame loader honoring a forced format. AXSF is
-        // the original animated format; QE .pwo output adds ionic steps as
-        // frames via parse_pwo.
-        let effective = format ?? ParseFormat.from(url: url)
-        // Orca is parsed in Swift (its own multi-frame path) — route it before
-        // the C parsers so frameIndex reaches loadOrca.
-        if effective == .orca {
-            return try loadOrca(url, frameIndex: frameIndex)
-        }
-        // QE .pwo: structure via C, forces/energy/stress in Swift. Routed here
-        // (before the C switch) so frameIndex reaches loadPWO for animated output.
-        if effective == .pwo {
-            return try loadPWO(url, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
-        }
-        let scene: UnsafeMutablePointer<MolEnvScene>?
-        switch effective {
-        case .pwo: scene = parse_pwo(cPath, Int32(frameIndex))
-        case .axsf: scene = parse_axsf(cPath, Int32(frameIndex))
-        default: scene = parse_axsf(cPath, Int32(frameIndex))
-        }
-        guard let scene else {
-            let msg = String(cString: molenv_last_error())
-            var path = url.path, line = 0, reason = msg
-            if let match = msg.range(of: #"^(.+):(\d+):\s?(.*)$"#, options: .regularExpression) {
-                let body = String(msg[match]); let parts = body.components(separatedBy: ":")
-                if parts.count >= 3, let n = Int(parts[parts.count-2]) {
-                    path = parts[0..<parts.count-2].joined(separator: ":"); line = n
-                    reason = parts[parts.count-1].trimmingCharacters(in: .whitespaces)
-                }
+    /// The error a C parser has just recorded, as "path:line: reason" or "path: reason".
+    /// nil when it recorded none.
+    static func lastCError(for url: URL) -> ParseError? {
+        var reason = String(cString: molenv_last_error())
+        guard !reason.isEmpty else { return nil }
+        var line = 0
+        if reason.hasPrefix(url.path + ":") {
+            reason.removeFirst(url.path.count + 1)
+            let parts = reason.split(separator: ":", maxSplits: 1)
+            if parts.count == 2, let number = Int(parts[0]) {
+                line = number
+                reason = String(parts[1])
             }
-            throw ParseError.parse(path: path, line: line, reason: reason)
         }
-        defer { molenv_scene_free(scene) }
-        return copyOut(scene.pointee)
+        return .parse(path: url.path, line: line, reason: reason.trimmingCharacters(in: .whitespaces))
     }
 }
-
-// MARK: - CRYSCAL slab construction
 
 // Element-symbol helper used by the cube + WIEN2k readers. Delegates to the
 // full ElementTable (Z=0..118, pure data — no renderer dependency) so heavy

@@ -94,8 +94,8 @@ extension Scene {
         var out = self
         out.cell = newCell
         out.atoms = newAtoms
-        out.bonds = Scene.rebond(newAtoms, cell: newCell, isCrystal: true, periodicDim: 3,
-                                 factor: bondFactor)
+        out.setBonds(Scene.findBonds(newAtoms, cell: newCell, isCrystal: true, periodicDim: 3,
+                                     factor: bondFactor))
         out.isCrystal = true
         out.periodicDim = 3
         out.superCell = SuperCell()
@@ -162,8 +162,8 @@ extension Scene {
         var out = self
         out.cell = newCell
         out.atoms = newAtoms
-        out.bonds = Scene.rebond(newAtoms, cell: newCell, isCrystal: isCrystal, periodicDim: periodicDim,
-                                 factor: bondFactor)
+        out.setBonds(Scene.findBonds(newAtoms, cell: newCell, isCrystal: isCrystal, periodicDim: periodicDim,
+                                     factor: bondFactor))
         out.superCell = SuperCell()
         out.slab = nil
         out.selectedAtoms = []
@@ -204,8 +204,8 @@ extension Scene {
         out.isCrystal = false
         out.periodicDim = 0
         out.atoms = kept
-        out.bonds = Scene.rebond(kept, cell: nil, isCrystal: false, periodicDim: 0,
-                                 factor: bondFactor)
+        out.setBonds(Scene.findBonds(kept, cell: nil, isCrystal: false, periodicDim: 0,
+                                     factor: bondFactor))
         out.superCell = SuperCell()
         out.slab = nil
         out.selectedAtoms = []

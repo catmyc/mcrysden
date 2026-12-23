@@ -40,26 +40,34 @@ extension FrameMetric {
 
 enum FrameMetrics {
     static func compute(frames: [Scene]) -> [FrameMetric] {
-        var result: [FrameMetric] = []
-        result.reserveCapacity(frames.count)
-        var prevCoords: [SIMD3<Float>]? = nil
-        for (i, scene) in frames.enumerated() {
-            let volume: Float? = scene.cell.map { abs(simd_dot($0.a, simd_cross($0.b, $0.c))) }
-            let energy = scene.forceSet?.totalEnergy
-            let force = scene.forceSet?.totalForce
-            let coords = scene.atoms.map(\.coord)
-            let rmsd: Float?
-            if let prev = prevCoords, prev.count == coords.count {
-                rmsd = FrameMetrics.rmsd(between: prev, and: coords)
-            } else {
-                rmsd = nil
-            }
-            result.append(FrameMetric(frameIndex: i, volume: volume,
-                                      totalEnergy: energy, totalForce: force,
-                                      rmsdFromPrevious: rmsd))
-            prevCoords = coords
+        var collector = Collector()
+        for frame in frames {
+            collector.add(positions: frame.atoms.map(\.coord), cell: frame.cell, forces: frame.forceSet)
         }
-        return result
+        return collector.metrics
+    }
+
+    /// Works out the metrics one frame at a time. Only the previous positions stay in memory, so a
+    /// long trajectory does not have to be held as a whole.
+    struct Collector {
+        private(set) var metrics: [FrameMetric] = []
+        private var previous: [SIMD3<Float>]?
+
+        mutating func add(positions: [SIMD3<Float>], cell: Cell?, forces: ForceSet?) {
+            let volume: Float? = cell.map { abs(simd_dot($0.a, simd_cross($0.b, $0.c))) }
+            let rmsd = previous.flatMap { FrameMetrics.rmsd(between: $0, and: positions) }
+            metrics.append(FrameMetric(frameIndex: metrics.count, volume: volume,
+                                       totalEnergy: forces?.totalEnergy, totalForce: forces?.totalForce,
+                                       rmsdFromPrevious: rmsd))
+            previous = positions
+        }
+
+        /// A frame that cannot be read leaves a gap in the plots.
+        mutating func addMissingFrame() {
+            metrics.append(FrameMetric(frameIndex: metrics.count, volume: nil, totalEnergy: nil,
+                                       totalForce: nil, rmsdFromPrevious: nil))
+            previous = nil
+        }
     }
 
     static func rmsd(between a: [SIMD3<Float>], and b: [SIMD3<Float>]) -> Float? {

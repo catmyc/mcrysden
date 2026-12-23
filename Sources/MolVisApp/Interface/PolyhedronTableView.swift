@@ -1,29 +1,7 @@
-import Foundation
-import simd
 import AppKit
 
-/// A virtualized table of first-shell polyhedron metrics (volume, bond-length
-/// distortion, angle deviation) for every atom of the coordination analysis.
-/// Data-source backed like the neighbor table; never builds one view per row.
-final class PolyhedronTableView: NSView, NSTableViewDataSource, NSTableViewDelegate {
-
-    /// Maximum number of rows retained (mirrors the analyzer's atom cap).
-    static let displayCap = 4_096
-
-    let searchField: NSSearchField
-    let tableView: NSTableView
-    let statusField: NSTextField
-    private let scrollView: NSScrollView
-
-    private var atoms: [Atom] = []
-    private var metrics: [PolyhedronMetrics] = []
-    private var displayIndices: [Int] = []
-    private var rawTotalCount = 0
-
-    internal private(set) var filterRebuildCount = 0
-
-    // MARK: - Column identifiers
-
+/// Shape of the coordination polyhedron around each atom.
+final class PolyhedronTableView: DataTableView {
     static let colIndex = NSUserInterfaceItemIdentifier("index")
     static let colElement = NSUserInterfaceItemIdentifier("element")
     static let colCoordination = NSUserInterfaceItemIdentifier("cn")
@@ -32,155 +10,65 @@ final class PolyhedronTableView: NSView, NSTableViewDataSource, NSTableViewDeleg
     static let colAngle = NSUserInterfaceItemIdentifier("angle")
     static let colRatio = NSUserInterfaceItemIdentifier("ratio")
 
-    // MARK: - Init
+    private var atoms: [Atom] = []
+    private var metrics: [PolyhedronMetrics] = []
 
-    override init(frame frameRect: NSRect) {
-        searchField = NSSearchField()
-        scrollView = NSScrollView()
-        tableView = NSTableView()
-        statusField = NSTextField(labelWithString: "")
-        super.init(frame: frameRect)
-        setup()
-    }
-
-    required init?(coder: NSCoder) {
-        searchField = NSSearchField()
-        scrollView = NSScrollView()
-        tableView = NSTableView()
-        statusField = NSTextField(labelWithString: "")
-        super.init(coder: coder)
-        setup()
-    }
-
-    private func setup() {
-        searchField.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        statusField.translatesAutoresizingMaskIntoConstraints = false
-        statusField.font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        statusField.textColor = .secondaryLabelColor
-        searchField.placeholderString = "Filter by element or label"
-
-        searchField.target = self
-        searchField.action = #selector(searchChanged(_:))
-
-        addSubview(searchField)
-        addSubview(scrollView)
-        addSubview(statusField)
-
-        NSLayoutConstraint.activate([
-            searchField.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            searchField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            searchField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            scrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: statusField.topAnchor, constant: -4),
-            statusField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            statusField.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            statusField.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
-        ])
-
-        scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .bezelBorder
-
-        for (id, title, width) in [
-            (Self.colIndex, "#", CGFloat(44)),
-            (Self.colElement, "Element", CGFloat(64)),
-            (Self.colCoordination, "CN", CGFloat(44)),
-            (Self.colVolume, "V (Å³)", CGFloat(84)),
-            (Self.colDistortion, "D", CGFloat(64)),
-            (Self.colAngle, "σθ (°)", CGFloat(64)),
-            (Self.colRatio, "V/Videal", CGFloat(72)),
-        ] {
-            let col = NSTableColumn(identifier: id)
-            col.title = title
-            col.width = width
-            col.minWidth = 40
-            col.isEditable = false
-            tableView.addTableColumn(col)
-        }
-
-        tableView.usesAlternatingRowBackgroundColors = true
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.allowsMultipleSelection = false
-        tableView.dataSource = self
-        tableView.delegate = self
-
-        scrollView.documentView = tableView
-    }
-
-    // MARK: - Public API
-
-    /// Refresh atoms + metrics. `metrics` must be aligned to `atoms` (one entry
-    /// per atom); a shorter array is treated as unavailable and clears the table.
+    /// Show one entry per atom. Metrics that do not belong to these atoms clear the table.
     func update(atoms: [Atom], metrics: [PolyhedronMetrics]?) {
         self.atoms = atoms
-        self.metrics = (metrics?.count == atoms.count) ? metrics! : []
-        rawTotalCount = self.metrics.count
-        rebuildFilter()
+        self.metrics = metrics.flatMap { $0.count == atoms.count ? $0 : nil } ?? []
+        updateRows()
     }
 
-    // MARK: - Filtering
-
-    @objc private func searchChanged(_ sender: NSSearchField) {
-        rebuildFilter()
+    override var columns: [DataColumn] {
+        [
+            DataColumn(id: Self.colIndex, title: "Atom", width: 56),
+            DataColumn(id: Self.colElement, title: "Element", width: 64, isText: true),
+            DataColumn(id: Self.colCoordination, title: "Neighbors", width: 72, help: "Coordination number"),
+            DataColumn(id: Self.colVolume, title: "Volume (Å³)", width: 90, help: "Volume between the neighbors"),
+            DataColumn(id: Self.colRatio, title: "Volume / ideal", width: 98,
+                       help: "Volume divided by that of the regular polyhedron with the same average bond length"),
+            DataColumn(id: Self.colDistortion, title: "Bond variation (%)", width: 118,
+                       help: "Average difference between a bond length and the mean bond length"),
+            DataColumn(id: Self.colAngle, title: "Angle deviation (°)", width: 122,
+                       help: "Root-mean-square difference from the angles of the regular polyhedron, or from the mean angle when there is none"),
+        ]
     }
 
-    private func rebuildFilter() {
-        filterRebuildCount += 1
-        let terms = searchField.stringValue.split(whereSeparator: { $0.isWhitespace })
-            .map { $0.lowercased() }
-        displayIndices = metrics.indices.filter { index in
-            guard terms.allSatisfy({ term in
-                let symbol = ElementTable.symbol(atoms[index].atomicNumber).lowercased()
-                let label = atoms[index].label.lowercased()
-                return symbol.contains(term) || label.contains(term)
-            }) else { return false }
-            return true
-        }
-        tableView.reloadData()
-        if rawTotalCount > Self.displayCap {
-            statusField.stringValue = "Showing \(displayIndices.count) of \(rawTotalCount) atoms"
-                + " (display capped at \(Self.displayCap))"
-        } else {
-            statusField.stringValue = "\(displayIndices.count) of \(rawTotalCount) atoms"
-        }
-    }
-
-    // MARK: - NSTableViewDataSource
-
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        displayIndices.count
-    }
-
-    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
-        guard let id = tableColumn?.identifier,
-              row >= 0, row < displayIndices.count else { return nil }
-        let originalIndex = displayIndices[row]
-        guard originalIndex >= 0, originalIndex < atoms.count,
-              originalIndex < metrics.count else { return nil }
-        let atom = atoms[originalIndex]
-        let metric = metrics[originalIndex]
-
-        switch id {
-        case Self.colIndex:
-            return "\(originalIndex + 1)"
-        case Self.colElement:
-            return atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
-        case Self.colCoordination:
-            return "\(metric.neighborCount)"
-        case Self.colVolume:
-            return metric.volume.map { String(format: "%.3f", $0) } ?? "—"
-        case Self.colDistortion:
-            return metric.bondLengthDistortion.map { String(format: "%.4f", $0) } ?? "—"
-        case Self.colAngle:
-            return metric.angleDeviation.map { String(format: "%.2f", $0) } ?? "—"
-        case Self.colRatio:
-            return metric.volumeRatio.map { String(format: "%.3f", $0) } ?? "—"
+    override func text(of atom: Int, in column: NSUserInterfaceItemIdentifier) -> String? {
+        switch column {
+        case Self.colIndex: return String(atom + 1)
+        case Self.colElement: return atoms[atom].displayName
+        case Self.colCoordination: return String(metrics[atom].neighborCount)
         default:
-            return nil
+            let decimals = column == Self.colVolume || column == Self.colRatio ? 3 : 2
+            return sortValue(of: atom, in: column).map { DecimalFormat.fixed(decimals).string($0) } ?? "\u{2014}"
         }
+    }
+
+    override func sortValue(of atom: Int, in column: NSUserInterfaceItemIdentifier) -> Double? {
+        let metric = metrics[atom]
+        switch column {
+        case Self.colIndex: return Double(atom)
+        case Self.colElement: return Double(atoms[atom].atomicNumber)
+        case Self.colCoordination: return Double(metric.neighborCount)
+        case Self.colVolume: return metric.volume.map { Double($0) }
+        case Self.colRatio: return metric.volumeRatio.map { Double($0) }
+        case Self.colDistortion: return metric.bondLengthDistortion.map { Double($0) * 100 }
+        case Self.colAngle: return metric.angleDeviation.map { Double($0) }
+        default: return nil
+        }
+    }
+
+    override var searchHint: String { "Element or label" }
+
+    override func matchingRecords() -> [Int] {
+        let terms = searchField.stringValue.lowercased().split(whereSeparator: { $0.isWhitespace }).map { String($0) }
+        return metrics.indices.filter { atom in terms.allSatisfy { atoms[atom].symbolContains($0) } }
+    }
+
+    override var statusText: String {
+        if metrics.isEmpty { return "No polyhedra. Turn on the neighbor search in the Coordination section." }
+        return rows.count == metrics.count ? "\(rows.count) atoms." : "\(rows.count) of \(metrics.count) atoms."
     }
 }

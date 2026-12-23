@@ -28,16 +28,17 @@ final class AnimationControllerTests: XCTestCase {
         let gridURL = URL(fileURLWithPath: #file)
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/si.anim_grid.axsf")
-        let gridController = MainWindowController(scene: Scene(), showWindow: false)
-        gridController.loadFile(try Scene(loaded: Parser.load(gridURL, as: nil, frameIndex: 0)),
+        // Setting up a window takes most of a second, so one opens all further files in turn.
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        controller.loadFile(try Scene(loaded: Parser.load(gridURL, as: nil, frameIndex: 0)),
                                 from: gridURL, format: nil, frameIndex: 0)
-        XCTAssertEqual(gridController.state.frameCount, 2)
-        gridController.state.frameIndex = 1
-        XCTAssertEqual(gridController.scene.currentFrame, 1)
-        XCTAssertEqual(gridController.state.frameIndex, 1)
-        gridController.state.frameIndex = 0
-        XCTAssertEqual(gridController.scene.currentFrame, 0)
-        XCTAssertEqual(gridController.state.frameIndex, 0)
+        XCTAssertEqual(controller.state.frameCount, 2)
+        controller.state.frameIndex = 1
+        XCTAssertEqual(controller.scene.currentFrame, 1)
+        XCTAssertEqual(controller.state.frameIndex, 1)
+        controller.state.frameIndex = 0
+        XCTAssertEqual(controller.scene.currentFrame, 0)
+        XCTAssertEqual(controller.state.frameIndex, 0)
 
         // MARK: - Atom-coordinate editing regression coverage
         // Populate the atom table so commitAtomEdit can resolve filtered rows.
@@ -162,40 +163,39 @@ final class AnimationControllerTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/h2o.xyz")
         let molScene = Scene(loaded: try Parser.load(molURL))
-        let molController = MainWindowController(scene: Scene(), showWindow: false)
-        molController.loadFile(molScene, from: molURL, format: nil, frameIndex: 0)
-        XCTAssertNil(molController.scene.cell, "h2o.xyz is a molecule")
-        molController.atomTable.update(atoms: molController.scene.atoms,
-                                        cell: molController.scene.cell,
-                                        selectedAtoms: molController.scene.selectedAtoms)
-        let molBondsBefore = molController.scene.bonds
+        controller.loadFile(molScene, from: molURL, format: nil, frameIndex: 0)
+        XCTAssertNil(controller.scene.cell, "h2o.xyz is a molecule")
+        controller.atomTable.update(atoms: controller.scene.atoms,
+                                        cell: controller.scene.cell,
+                                        selectedAtoms: controller.scene.selectedAtoms)
+        let molBondsBefore = controller.scene.bonds
         XCTAssertFalse(molBondsBefore.isEmpty, "molecule must have bonds after loading")
-        let molOrigX = molController.scene.atoms[0].coord.x
-        let molResult = molController.commitAtomEdit(
+        let molOrigX = controller.scene.atoms[0].coord.x
+        let molResult = controller.commitAtomEdit(
             row: 0, columnIdentifier: AtomTableView.colX,
             value: String(format: "%.3f", molOrigX + 0.5))
         XCTAssertEqual(molResult, .accepted)
-        XCTAssertFalse(molController.scene.bonds.isEmpty,
+        XCTAssertFalse(controller.scene.bonds.isEmpty,
                        "molecule bonds must be recomputed after edit")
-        XCTAssertEqual(molController.scene.atoms[0].coord.x, molOrigX + 0.5, accuracy: 1e-4)
+        XCTAssertEqual(controller.scene.atoms[0].coord.x, molOrigX + 0.5, accuracy: 1e-4)
 
         // --- Asymmetric-unit symmetry completeness preserved after edit ---
-        let asuController = AnimationControllerTests.findAsymmetricUnitController()
-        let asuCompletenessBefore = asuController.scene.crystalSymmetry?.inputCompleteness ?? .complete
+        try openAsymmetricUnitFile(in: controller)
+        let asuCompletenessBefore = controller.scene.crystalSymmetry?.inputCompleteness ?? .complete
         XCTAssertNotEqual(asuCompletenessBefore, .complete,
                           "fixture should be parsed as asymmetric-unit")
-        asuController.atomTable.update(atoms: asuController.scene.atoms,
-                                        cell: asuController.scene.cell,
-                                        selectedAtoms: asuController.scene.selectedAtoms)
-        let asuOrigX = asuController.scene.atoms[0].coord.x
-        let asuResult = asuController.commitAtomEdit(
+        controller.atomTable.update(atoms: controller.scene.atoms,
+                                        cell: controller.scene.cell,
+                                        selectedAtoms: controller.scene.selectedAtoms)
+        let asuOrigX = controller.scene.atoms[0].coord.x
+        let asuResult = controller.commitAtomEdit(
             row: 0, columnIdentifier: AtomTableView.colX,
             value: String(format: "%.3f", asuOrigX + 0.1))
         XCTAssertEqual(asuResult, .accepted)
-        let asuCompletenessAfter = asuController.scene.crystalSymmetry?.inputCompleteness ?? .complete
+        let asuCompletenessAfter = controller.scene.crystalSymmetry?.inputCompleteness ?? .complete
         XCTAssertEqual(asuCompletenessAfter, asuCompletenessBefore,
                        "edit must preserve asymmetric-unit completeness")
-        XCTAssertNil(asuController.scene.crystalSymmetry?.symmetry,
+        XCTAssertNil(controller.scene.crystalSymmetry?.symmetry,
                      "incomplete input must not gain symmetry after edit")
         // --- Frame metadata sync (merged regression) ---
         do {
@@ -207,7 +207,6 @@ final class AnimationControllerTests: XCTestCase {
         XCTAssertNil(try Parser.load(url, as: nil, frameIndex: 0).scalarField)
         XCTAssertNotNil(try Parser.load(url, as: nil, frameIndex: 1).scalarField)
 
-        let controller = MainWindowController(scene: Scene(), showWindow: false)
         controller.loadFile(try Scene(loaded: Parser.load(url, as: nil, frameIndex: 0)),
                             from: url, format: nil, frameIndex: 0)
         XCTAssertEqual(controller.state.frameCount, 2)
@@ -241,22 +240,21 @@ final class AnimationControllerTests: XCTestCase {
         XCTAssertNil(try Parser.load(planeURL, as: nil, frameIndex: 0).grid2D)
         XCTAssertNotNil(try Parser.load(planeURL, as: nil, frameIndex: 1).grid2D)
 
-        let planeController = MainWindowController(scene: Scene(), showWindow: false)
-        planeController.loadFile(try Scene(loaded: Parser.load(planeURL, as: nil, frameIndex: 0)),
+        controller.loadFile(try Scene(loaded: Parser.load(planeURL, as: nil, frameIndex: 0)),
                                  from: planeURL, format: nil, frameIndex: 0)
-        XCTAssertEqual(planeController.state.frameCount, 2)
+        XCTAssertEqual(controller.state.frameCount, 2)
 
-        planeController.state.frameIndex = 1
-        XCTAssertEqual(planeController.scene.currentFrame, 1)
-        XCTAssertNotNil(planeController.scene.grid2D, "grid data must be present on a grid frame")
-        XCTAssertEqual(planeController.scene.grid2D?.ident, "density")
+        controller.state.frameIndex = 1
+        XCTAssertEqual(controller.scene.currentFrame, 1)
+        XCTAssertNotNil(controller.scene.grid2D, "grid data must be present on a grid frame")
+        XCTAssertEqual(controller.scene.grid2D?.ident, "density")
         // The color plane now lives in the Metal scene; the canvas stays visible.
-        XCTAssertFalse(planeController.canvas.isHidden, "canvas must stay visible (plane composites in 3D)")
+        XCTAssertFalse(controller.canvas.isHidden, "canvas must stay visible (plane composites in 3D)")
 
-        planeController.state.frameIndex = 0
-        XCTAssertEqual(planeController.scene.currentFrame, 0)
-        XCTAssertNil(planeController.scene.grid2D, "grid data must be cleared on a no-grid frame")
-        XCTAssertFalse(planeController.canvas.isHidden, "canvas must stay visible when no grid")
+        controller.state.frameIndex = 0
+        XCTAssertEqual(controller.scene.currentFrame, 0)
+        XCTAssertNil(controller.scene.grid2D, "grid data must be cleared on a no-grid frame")
+        XCTAssertFalse(controller.canvas.isHidden, "canvas must stay visible when no grid")
 
         // The same reload transaction must also apply the preserved multi-orbital
         // selection and clamp the carried iso level against the selected field.
@@ -273,37 +271,19 @@ final class AnimationControllerTests: XCTestCase {
         XCTAssertEqual(after, original, "export must not overwrite the loaded source")
     }
 
-    /// Find a CRYSCAL fixture that parses as asymmetric-unit (incomplete).
-    /// The parser expands numeric space groups (1-230) to `.complete`; files
-    /// with space group 0 or unrecognized symbols stay `.asymmetricUnit`.
-    static func findAsymmetricUnitController() -> MainWindowController {
-        let candidates = [
-            "crystal_argonite.r1",
-            "crystal_calcite.r1",
-            "crystal_chabazite.r1",
-            "crystal_cluster.r1",
-            "crystal_corundum.r1",
-            "crystal_cuprite.r1",
-            "crystal_graphite.r1",
-            "crystal_mgo.r1",
-            "crystal_polymer.r1",
-            "crystal_pyrite.r1",
-            "crystal_rutile.r1",
-            "crystal_zro2.r1",
-        ]
-        for name in candidates {
-            let url = URL(fileURLWithPath: #file)
-                .deletingLastPathComponent()
-                .appendingPathComponent("Fixtures/\(name)")
-            let scene = try! Scene(loaded: Parser.load(url))
-            let completeness = scene.crystalSymmetry?.inputCompleteness ?? .complete
-            if completeness != .complete {
-                let controller = MainWindowController(scene: Scene(), showWindow: false)
-                controller.loadFile(scene, from: url, format: nil, frameIndex: 0)
-                return controller
-            }
+    /// Opens a CRYSTAL fixture that lists only the asymmetric unit. The parser completes files with
+    /// a numeric space group from 1 to 230; space group 0 and unknown symbols stay incomplete.
+    private func openAsymmetricUnitFile(in controller: MainWindowController) throws {
+        let folder = URL(fileURLWithPath: #file).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let names = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        for name in names.sorted() where name.hasPrefix("crystal_") && name.hasSuffix(".r1") {
+            let url = folder.appendingPathComponent(name)
+            let loaded = try Parser.load(url)
+            guard loaded.symmetryInputCompleteness != .complete else { continue }
+            controller.loadFile(Scene(loaded: loaded), from: url, format: nil, frameIndex: 0)
+            return
         }
-        fatalError("no asymmetric-unit CRYSCAL fixture found")
+        XCTFail("no fixture with only the asymmetric unit found")
     }
 
     // MARK: - Per-frame metadata gates + orbital/iso selection must track the
@@ -330,15 +310,13 @@ final class AnimationControllerTests: XCTestCase {
                                  values: Array(repeating: 5.0, count: 8),
                                  minValue: 2.0, maxValue: 6.0)
 
-        let controller = MainWindowController(scene: Scene(), showWindow: false)
-
         // Clamp carries the slider's preserved level (out of range for field1) and the
         // prior selection (2) into the new frame.
         var next = Scene()
         next.multiOrbitalFields = [field0, field1]
         next.currentOrbital = 0          // parsed default — still orbital 0 on install
         next.isoLevel = 10.0             // out-of-range for BOTH fields
-        controller.applySelectedOrbitalAndClampIso(scene: &next, currentOrbital: 2)
+        next.showOrbital(2)
         // The preserved selection clips to index 1; scene now selects field1.
         XCTAssertEqual(next.currentOrbital, 1)
         XCTAssertEqual(next.scalarField?.minValue ?? .nan, 2.0, accuracy: 1e-4)
@@ -351,7 +329,7 @@ final class AnimationControllerTests: XCTestCase {
         var next2 = Scene()
         next2.multiOrbitalFields = [field0, field1]
         next2.isoLevel = 0.5
-        controller.applySelectedOrbitalAndClampIso(scene: &next2, currentOrbital: 0)
+        next2.showOrbital(0)
         XCTAssertEqual(next2.currentOrbital, 0)
         XCTAssertEqual(next2.scalarField?.minValue ?? .nan, 0.0, accuracy: 1e-4)
         XCTAssertEqual(next2.scalarField?.maxValue ?? .nan, 1.0, accuracy: 1e-4)
@@ -366,7 +344,7 @@ final class AnimationControllerTests: XCTestCase {
         var nextNeg = Scene()
         nextNeg.multiOrbitalFields = [field0, field1]
         nextNeg.isoLevel = 0.25
-        controller.applySelectedOrbitalAndClampIso(scene: &nextNeg, currentOrbital: -3)
+        nextNeg.showOrbital(-3)
         XCTAssertEqual(nextNeg.currentOrbital, 0, "negative injected selection clamps to 0")
         XCTAssertEqual(nextNeg.scalarField?.minValue ?? .nan, 0.0, accuracy: 1e-4)
         XCTAssertEqual(nextNeg.scalarField?.maxValue ?? .nan, 1.0, accuracy: 1e-4)
@@ -377,7 +355,7 @@ final class AnimationControllerTests: XCTestCase {
         var next3 = Scene()
         next3.scalarField = field0
         next3.isoLevel = -5.0
-        controller.applySelectedOrbitalAndClampIso(scene: &next3, currentOrbital: 7)
+        next3.showOrbital(7)
         XCTAssertEqual(next3.currentOrbital, 0, "single-field reload leaves selection at default")
         XCTAssertEqual(next3.isoLevel, 0.0, accuracy: 1e-4,
                        "single-field clamp bounds the iso level")
