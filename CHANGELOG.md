@@ -136,7 +136,7 @@ All notable changes to mcrysden will be documented in this file. The format is b
 - **Project save alias guard** — Save Project now refuses to overwrite the loaded source file, matching the GUI structure/animation export guards.
 - **Script runner + Converter alias guards** — the `--script` `convert` and `export-anim` commands now run the same inode-based `sameFile` check as the CLI argument path; `Converter.convert`'s internal alias check resolves symlinks/hardlinks via inodes instead of a path-string comparison.
 - **Uniform 200 MB input cap** — all parsers, including the C-backed XSF/XYZ/PDB/AXSF/PWI/CIF/POSCAR paths that previously had no cap, now reject oversized files at the load entry.
-- **ORCA fail-closed atom cap** — the ORCA loader now throws on >500K atoms instead of silently truncating, matching FHI-aims/CRYSCAL.
+- **ORCA fail-closed atom cap** — the ORCA loader now throws on >500K atoms instead of silently truncating, matching FHI-aims/CRYSTAL.
 - **FHI-aims geometry.in incremental cap** — the 500K-atom check now fires per-atom during collection rather than only after.
 - **CIF token leak** — the unterminated-CIF-token error path now frees accumulated loop-data row tokens, matching the EOF partial-row path.
 - **Heavy-element covalent radii** — the bond-radii table now covers Z=101..118 (Md–Og) instead of stopping at Z=100, so superheavy elements form bonds.
@@ -175,7 +175,7 @@ All notable changes to mcrysden will be documented in this file. The format is b
 - **CRYSTAL band/DOS parsing** — leading count pairs use checked integer conversion (no `Int(Float)` trap on huge values) and unit-scaled energies are rejected when they overflow to non-finite.
 - **QE band parsing** — a numeric token that is NaN/inf now fails the whole parse instead of silently shortening the row and misaligning every later band.
 - **Z-matrix import** — `0`/`-` placeholder references are only accepted in the first three rows before any real reference (malformed later placeholders are rejected), and Cartesian positions are validated finite after the Double→Float conversion.
-- **Heavy elements** — cube/CRYSCAL/WIEN2k symbol resolution now uses the full 118-element table instead of the 36/42-entry subset.
+- **Heavy elements** — cube/CRYSTAL/WIEN2k symbol resolution now uses the full 118-element table instead of the 36/42-entry subset.
 - **Export destinations** — GUI structure export, GUI animation export, and headless animation export refuse to overwrite the loaded source/state file (same-file alias check).
 - **State/project/BXSF reads** — file-size caps (50 MB state, 200 MB project/BXSF) before unbounded `Data`/`String` allocation; `.mvis-state` now round-trips H-bond, molecular-surface, color-scheme, element-override, repetition-mode, rod, unicolor-bond and tessellation settings.
 - **Supercell of 1D/2D structures** — expanding a non-periodic axis is refused with a warning instead of creating physically invalid replicas; rebonding uses the scene's own `periodicDim`.
@@ -306,14 +306,14 @@ All notable changes to mcrysden will be documented in this file. The format is b
 - Primitive/conventional transformations: a Representation picker converts the displayed crystal to the spglib-standardized primitive or conventional cell (Cartesian-equivalent positions, labels preserved through the input-to-primitive mapping), or back to the input cell via the source file; user-edited k-paths are remapped through Cartesian reciprocal space, generated paths regenerate.
 - Elastic cell deformation: a 3×3 row-major deformation matrix applies v′ = M·v to the cell and all atom coordinates, with finite/±100-entry/singularity validation, reset-to-identity, and transactional application through the same install path as a file load.
 - Cluster cutting: keeps atoms within a user-set radius of a chosen center and converts the result into a non-periodic molecule (cell dropped, bonds recomputed); empty clusters and invalid centers/radii fail with explicit status text.
-- Miller-index surface-cell builder: exact integer-lattice construction (gcd reduction, extended-GCD step vector, Bezout in-plane kernel basis) shared with the CRYSCAL `SLAB` parser path, generating a 2D surface cell from any 3D crystal — h/k/l steppers, atomic-layer count, termination selection (which consecutive block of atomic planes to keep, with the available range reported), multi-slab stacking (contiguous repeats along the surface normal), and vacuum control that both parametrizes the build and live-adjusts the current slab's vacuum (c-length − slab extent), including a syncFromState mirror with derived-vacuum comparisons.
+- Miller-index surface-cell builder: exact integer-lattice construction (gcd reduction, extended-GCD step vector, Bezout in-plane kernel basis) shared with the CRYSTAL `SLAB` parser path, generating a 2D surface cell from any 3D crystal — h/k/l steppers, atomic-layer count, termination selection (which consecutive block of atomic planes to keep, with the available range reported), multi-slab stacking (contiguous repeats along the surface normal), and vacuum control that both parametrizes the build and live-adjusts the current slab's vacuum (c-length − slab extent), including a syncFromState mirror with derived-vacuum comparisons.
 - Surface builder reports built-plane count and slab extent to bound the termination stepper and confirm the result in status text; the old fractional-plane Slab filter remains unchanged.
 
 ### Changed
 
-- `CRYSCALSlabBuilder` extracted from `Parser.swift` into the shared `SurfaceCellBuilder` engine (same algorithm and caps; file-level SLAB validation and error messages preserved); the `crystal_Pt322.r1` SLAB fixture remains byte-equivalent.
+- `CRYSTALSlabBuilder` extracted from `Parser.swift` into the shared `SurfaceCellBuilder` engine (same algorithm and caps; file-level SLAB validation and error messages preserved); the `crystal_Pt322.r1` SLAB fixture remains byte-equivalent.
 - `loadFile` split into bookkeeping + `installScene(_:frameIndex:frameCount:)` so derived structures (transforms, clusters, slabs) install through the identical scene-install path without re-opening the source file; recent-document and file-watching semantics unchanged.
-- Test suite remains at exactly 32 focused tests; seven new structure-tool regressions (surface-cell construction + CRYSCAL extraction, termination/stacking, primitive/conventional round-trip, deformation/cluster, vacuum control, controller basis/surface/vacuum, controller deformation/cluster) replaced lower-value print, anaglyph-orientation, state-round-trip, and renderer-cache cases.
+- Test suite remains at exactly 32 focused tests; seven new structure-tool regressions (surface-cell construction + CRYSTAL extraction, termination/stacking, primitive/conventional round-trip, deformation/cluster, vacuum control, controller basis/surface/vacuum, controller deformation/cluster) replaced lower-value print, anaglyph-orientation, state-round-trip, and renderer-cache cases.
 
 ## [1.1.41] — 2026-08-06
 
@@ -345,9 +345,9 @@ All notable changes to mcrysden will be documented in this file. The format is b
 
 ### Fixed
 
-- CRYSCAL files whose space group cannot be resolved (unknown or ambiguous symbol) now fail with a useful `ParseError` instead of silently defaulting to a cubic cell and misparsing the lattice constants and coordinates.
+- CRYSTAL files whose space group cannot be resolved (unknown or ambiguous symbol) now fail with a useful `ParseError` instead of silently defaulting to a cubic cell and misparsing the lattice constants and coordinates.
 - FHI-aims `coord.out` species names resolve through the complete 118-element name table plus the full element-symbol fallback, fixing wrong assignments such as "Silver" → Si (14) and "Platinum" → P (15) for names absent from the old table.
-- Swift text loaders (PWO, ORCA, bands, FHI-aims, cube, CRYSCAL, WIEN2k struct, DOS) now bound input size to 200 MB like the gzip path, instead of unbounded `String(contentsOf:)`.
+- Swift text loaders (PWO, ORCA, bands, FHI-aims, cube, CRYSTAL, WIEN2k struct, DOS) now bound input size to 200 MB like the gzip path, instead of unbounded `String(contentsOf:)`.
 - ORCA coordinate blocks that yield no atoms now fail instead of silently loading an empty molecule.
 - DOS files with a duplicated energy row load with the duplicate dropped (first occurrence kept) instead of being rejected; genuinely decreasing energies still fail.
 
@@ -400,18 +400,18 @@ All notable changes to mcrysden will be documented in this file. The format is b
 ### Added
 
 - Completed coordination analysis with a bounded virtualized neighbor table, bond-length and bond-angle histograms/CSV, normalized 3D radial distribution functions, and periodic minimum-image angle/dihedral measurements for skew lower- and full-dimensional cells.
-- Completed CRYSCAL structure expansion across space groups 1–230 using convention-compatible spglib Hall settings, plus bounded primitive hkl `SLAB` generation with layer/vacuum controls and finite 1D-periodic `POLYMER` representation.
+- Completed CRYSTAL structure expansion across space groups 1–230 using convention-compatible spglib Hall settings, plus bounded primitive hkl `SLAB` generation with layer/vacuum controls and finite 1D-periodic `POLYMER` representation.
 - Added transactional Cartesian/fractional editing in the atom table with finite/singular-cell validation, molecule/crystal rebonding, bounded document undo/redo, and symmetry, k-path, BZ, summary, coordination, and distribution invalidation.
 - Added persisted rendering-quality controls for line width, scene opacity, depth cueing, bounded ambient occlusion and soft shadows, quality levels, publication presets, and the `--preset` CLI override across live and exported render paths.
 
 ### Fixed
 
 - Preserved asymmetric-unit completeness across coordinate edits, bounded dense AO/shadow and RDF work, corrected transparent-object ordering and line alpha, and made thick lines pixel/aspect/depth correct.
-- Hardened CRYSCAL surface integer arithmetic, candidate limits, periodic in-plane deduplication, malformed-record diagnostics, and lower-dimensional cell semantics.
+- Hardened CRYSTAL surface integer arithmetic, candidate limits, periodic in-plane deduplication, malformed-record diagnostics, and lower-dimensional cell semantics.
 
 ### Tests
 
-- Kept 32 focused tests while extending consolidated cases for all-system CRYSCAL expansion, multi-layer slabs, coordinate edit/undo lifecycle, periodic coordination distributions and RDF oracles, renderer layout/quality/transparency, and state round trips.
+- Kept 32 focused tests while extending consolidated cases for all-system CRYSTAL expansion, multi-layer slabs, coordinate edit/undo lifecycle, periodic coordination distributions and RDF oracles, renderer layout/quality/transparency, and state round trips.
 
 ## [1.1.34] — 2026-08-02
 
@@ -433,22 +433,22 @@ All notable changes to mcrysden will be documented in this file. The format is b
 
 ### Tests
 
-- Consolidated the tracked suite from 100 to 32 focused tests while retaining parser-family and scene workflows, Metal/raster/vector rendering, snapshots, state and camera-bookmark persistence, HPKOT's complete 29-variant oracle, periodic measurements, animation lifecycle behavior, CRYSCAL expansion, and QE `tpiba_b` export.
+- Consolidated the tracked suite from 100 to 32 focused tests while retaining parser-family and scene workflows, Metal/raster/vector rendering, snapshots, state and camera-bookmark persistence, HPKOT's complete 29-variant oracle, periodic measurements, animation lifecycle behavior, CRYSTAL expansion, and QE `tpiba_b` export.
 
 ## [1.1.32] — 2026-08-02
 
 ### Added
 
 - QE `K_POINTS tpiba_b` card-body export with the same sampling and weight-0 break semantics as `crystal_b`. Route points are converted through the active reciprocal cell into Cartesian `2π/alat` units using the explicit convention `alat = |cell.a|`; missing, singular, non-finite, and unrepresentable inputs fail descriptively. The sidebar exposes a dedicated save action and filename.
-- CRYSCAL numeric and unambiguous symbolic cubic `CRYSTAL` asymmetric-unit expansion for space groups 195–230 now uses caller-owned operations copied synchronously from the spglib database; symbolic Hermann–Mauguin names resolve through a normalized HM lookup. Expansion wraps and periodic-deduplicates sites by species, enforces input/operation/atom bounds, and enables downstream symmetry and canonical k-path analysis. Unknown, ambiguous, or non-cubic symbolic inputs are never guessed and remain incomplete; non-cubic numeric groups, `SLAB`, and `POLYMER` inputs remain incomplete.
+- CRYSTAL numeric and unambiguous symbolic cubic `CRYSTAL` asymmetric-unit expansion for space groups 195–230 now uses caller-owned operations copied synchronously from the spglib database; symbolic Hermann–Mauguin names resolve through a normalized HM lookup. Expansion wraps and periodic-deduplicates sites by species, enforces input/operation/atom bounds, and enables downstream symmetry and canonical k-path analysis. Unknown, ambiguous, or non-cubic symbolic inputs are never guessed and remain incomplete; non-cubic numeric groups, `SLAB`, and `POLYMER` inputs remain incomplete.
 
 ### Fixed
 
-- CRYSCAL parsing now reports one-based lines consistently, rejects unknown record kinds, and handles the actual `POLYMER` layout, which has a period record but no space-group record.
+- CRYSTAL parsing now reports one-based lines consistently, rejects unknown record kinds, and handles the actual `POLYMER` layout, which has a period record but no space-group record.
 
 ### Tests
 
-- Reduced the tracked suite from 1,286 to 100 focused tests, retaining scene and format loading, Metal rendering and export, snapshots, state persistence, HPKOT's 29-variant oracle, periodic measurements, animation-frame lifecycle behavior, CRYSCAL cubic expansion, and QE `tpiba_b` export.
+- Reduced the tracked suite from 1,286 to 100 focused tests, retaining scene and format loading, Metal rendering and export, snapshots, state persistence, HPKOT's 29-variant oracle, periodic measurements, animation-frame lifecycle behavior, CRYSTAL cubic expansion, and QE `tpiba_b` export.
 
 ### Documentation
 
@@ -666,7 +666,7 @@ All notable changes to mcrysden will be documented in this file. The format is b
 ## [1.1.14] — 2026-07-16
 
 ### Fixed
-- Hardened XSF/AXSF, Quantum Espresso, CIF, FHI-aims, PDB, WIEN2k, and CRYSCAL parsing against malformed, truncated, non-finite, and ambiguous input while preserving useful `ParseError` diagnostics.
+- Hardened XSF/AXSF, Quantum Espresso, CIF, FHI-aims, PDB, WIEN2k, and CRYSTAL parsing against malformed, truncated, non-finite, and ambiguous input while preserving useful `ParseError` diagnostics.
 - Corrected Quantum Espresso `ibrav` lattice orientations, case-insensitive `celldm` handling, direct DATAGRID forms, CIF loop boundaries, and symbol-based XSF atom rows.
 - Added overflow-safe limits for bond generation, supercell expansion, cell rendering, isosurface generation, and offscreen export allocation.
 - Made renderer and export failures graceful, including unsupported graph formats, invalid dimensions, Metal allocation failures, and EPS overwrite failures.

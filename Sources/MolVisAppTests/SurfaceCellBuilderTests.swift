@@ -5,7 +5,7 @@ import XCTest
 
 /// Surface-slab construction tests. Covers the core (1 1 1) construction from
 /// an in-code fcc bulk, plus the new termination and stacking behaviors on a
-/// rock-salt NaCl-like 2-species bulk. Also guards the CRYSCAL SLAB extraction
+/// rock-salt NaCl-like 2-species bulk. Also guards the CRYSTAL SLAB extraction
 /// path in Parser against regressions from the extraction.
 final class SurfaceCellBuilderTests: XCTestCase {
 
@@ -47,7 +47,7 @@ final class SurfaceCellBuilderTests: XCTestCase {
     }
 
     func testSurfaceSlabConstruction() throws {
-        // --- (I) Core (1 1 1) Si slab + CRYSCAL SLAB extraction regression ---
+        // --- (I) Core (1 1 1) Si slab + CRYSTAL SLAB extraction regression ---
         let (atoms, cell) = siFccBulk()
         let request = SurfaceCellRequest(h: 1, k: 1, l: 1, layers: 4, vacuum: 12,
                                           termination: 0, stackCount: 1)
@@ -71,7 +71,7 @@ final class SurfaceCellBuilderTests: XCTestCase {
         // planeCount should exceed the requested layers.
         XCTAssertGreaterThan(built.planeCount, 0)
 
-        // --- CRYSCAL SLAB extraction regression ---
+        // --- CRYSTAL SLAB extraction regression ---
         // SLAB 3 2 2 / 1 10 in the .r1 fixture reduces the 3D crystal to a 2D
         // surface cell through the same builder the GUI uses.
         let loaded = try Parser.load(fixture("crystal_Pt322.r1"))
@@ -84,7 +84,6 @@ final class SurfaceCellBuilderTests: XCTestCase {
 
         // --- (II) Termination and stacking on a rock-salt NaCl-like bulk ---
         let (naClAtoms, naClCell) = naClBulk()
-        let a = SurfaceCellBuilderTests.naClA
 
         // (a) layers=2 vs layers=4 give different atom counts.
         let r2 = SurfaceCellBuilder.build(atoms: naClAtoms, cell: naClCell,

@@ -22,74 +22,11 @@ enum ParseError: Error, CustomStringConvertible {
     }
 }
 
-/// Decompress a gzip file without loading a C parser with compressed bytes.
-/// Read stdout before waiting so large files cannot deadlock on a full pipe.
-internal func gunzipData(_ url: URL) throws -> Data {
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip")
-    process.arguments = ["-c", url.path]
-    let output = Pipe()
-    process.standardOutput = output
-    do {
-        try process.run()
-    } catch {
-        throw ParseError.io(path: url.path, reason: "could not launch gunzip: \(error)")
-    }
-    var total = 0
-    let limit = 200 * 1024 * 1024
-    var data = Data()
-    func finish() {
-        process.terminate()
-        process.waitUntilExit()
-        try? output.fileHandleForReading.close()
-    }
-    var capped = false
-    while true {
-        let bytes = output.fileHandleForReading.availableData
-        if bytes.isEmpty { break }
-        total += bytes.count
-        if total > limit {
-            capped = true
-            finish()
-            throw ParseError.io(path: url.path, reason: "decompressed data exceeds 200 MB limit")
-        }
-        data.append(bytes)
-    }
-    finish()
-    guard !capped, process.terminationStatus == 0 else {
-        throw ParseError.io(path: url.path, reason: "gunzip failed (exit \(process.terminationStatus))")
-    }
-    return data
-}
-
-/// Fail-closed size validation used by every parser entry point, including the
-/// frame-indexed overload and frame counting. The previous cap lived only in
-/// the single-frame `load`, so the GUI scrubber, animation export, and `--frame`
-/// could feed an arbitrarily large AXSF file directly to the C parser.
-internal func validateInputSize(_ url: URL, cap: Int = 200 * 1024 * 1024) throws {
-    let attributes: [FileAttributeKey: Any]
-    do {
-        attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-    } catch {
-        throw ParseError.io(path: url.path, reason: "could not inspect file size: \(error.localizedDescription)")
-    }
-    guard let number = attributes[.size] as? NSNumber else {
-        throw ParseError.io(path: url.path, reason: "could not determine file size")
-    }
-    let fileSize = number.int64Value
-    if fileSize < 0 {
-        throw ParseError.io(path: url.path, reason: "invalid negative file size \(fileSize)")
-    }
-    if fileSize > Int64(cap) {
-        throw ParseError.io(path: url.path, reason: "file size \(fileSize) exceeds \(cap) byte limit")
-    }
-}
-
-/// Read a text file with a size cap, mirroring gunzipData's 200 MB bound.
+/// Read a text file with a size cap.
 /// Pre-checks the on-disk size, then reads through FileHandle so a malformed
 /// file cannot allocate unbounded memory before the cap is detected. Read
 /// errors are surfaced instead of being mistaken for EOF.
-internal func readCappedText(_ url: URL, cap: Int = 200 * 1024 * 1024) throws -> String {
+internal func readCappedText(_ url: URL, cap: Int = SourceFile.sizeLimit) throws -> String {
     try validateInputSize(url, cap: cap)
     guard let handle = try? FileHandle(forReadingFrom: url) else {
         throw ParseError.io(path: url.path, reason: "could not open file for reading")
@@ -140,7 +77,7 @@ private func decodeText(_ data: Data) -> String {
 
 /// Whether the atom list holds the whole cell, which the search for the space group needs. CIF and
 /// CRYSTAL files may list only the asymmetric unit.
-enum SymmetryInputCompleteness: Equatable {
+enum SymmetryInputCompleteness: String, Codable {
     case complete
     /// The other atoms could not be made; `LoadedScene.notices` says why.
     case asymmetricUnit
@@ -198,14 +135,15 @@ enum Parser {
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw ParseError.io(path: url.path, reason: "file not found")
         }
-        // The C parsers have no limit of their own.
-        try validateInputSize(url)
-        guard let format = format ?? ParseFormat.from(url: url) else {
-            throw ParseError.io(path: url.path, reason: "unknown extension \(url.pathExtension)")
+        return try SourceFile.open(url).read { file in
+            try validateInputSize(file)
+            guard let format = format ?? ParseFormat.from(url: file) else {
+                throw ParseError.io(path: url.path, reason: "its name and content fit none of the known formats")
+            }
+            var loaded = try read(file, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
+            loaded.findBonds()
+            return loaded
         }
-        var loaded = try read(url, as: format, frameIndex: frameIndex, computeMeshDOS: computeMeshDOS)
-        loaded.findBonds()
-        return loaded
     }
 
     /// Loads one frame of an animated file.
@@ -219,9 +157,7 @@ enum Parser {
     /// for every other file, and for one that cannot be read; loading it reports
     /// the reason.
     static func frameCount(_ url: URL, as format: ParseFormat? = nil) -> Int {
-        guard (try? validateInputSize(url)) != nil,
-              let format = format ?? ParseFormat.from(url: url),
-              let list = try? FrameList(url, as: format) else { return 0 }
+        guard let list = try? SourceFile.open(url).read({ try FrameList($0, as: format) }) else { return 0 }
         return list.frames.count
     }
 
@@ -278,16 +214,8 @@ enum Parser {
         return loaded
     }
 
-    /// Loads an XSF file, which may be compressed or hold an animation.
+    /// Loads an XSF file, which may hold an animation.
     private static func loadXSF(_ url: URL, frameIndex: Int) throws -> LoadedScene {
-        // The C parser opens the file itself and cannot read compressed bytes.
-        if url.pathExtension.lowercased() == "gz" {
-            let temporary = FileManager.default.temporaryDirectory
-                .appendingPathComponent("mcrysden-\(UUID().uuidString).xsf")
-            try gunzipData(url).write(to: temporary, options: .atomic)
-            defer { try? FileManager.default.removeItem(at: temporary) }
-            return try loadXSF(temporary, frameIndex: frameIndex)
-        }
         if frameIndex >= 0, let list = try FrameList(url, as: .xsf), !list.frames.isEmpty {
             return try list.read(frameIndex, bands: nil)
         }

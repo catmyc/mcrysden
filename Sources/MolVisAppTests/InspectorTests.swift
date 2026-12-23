@@ -143,8 +143,12 @@ final class InspectorTests: XCTestCase {
     }
 
     func testIsosurfaceLevelsStartWhereTheyCanBeSeen() throws {
-        XCTAssertEqual(SideBarState.firstIsoLevel(in: 0...63), 31.5)
-        XCTAssertEqual(SideBarState.firstIsoLevel(in: -0.2...0.5), 0.05, "zero would show the noise of an orbital")
+        func firstLevel(_ range: ClosedRange<Float>) -> Float {
+            ScalarField(nx: 1, ny: 1, nz: 1, origin: .zero, vec: [], values: [],
+                        minValue: range.lowerBound, maxValue: range.upperBound).firstLevel
+        }
+        XCTAssertEqual(firstLevel(0...63), 31.5)
+        XCTAssertEqual(firstLevel(-0.2...0.5), 0.05, "zero would show the noise of an orbital")
 
         let state = SideBarState()
         state.isoRange = -0.2...0.5
@@ -164,9 +168,8 @@ final class InspectorTests: XCTestCase {
         scene.isoSurfaces = [IsoSurfaceSpec(level: 0.4, colorHex: "#FF0000", sign: -1, enabled: true)]
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("levels-\(UUID().uuidString).mvis-state")
         defer { try? FileManager.default.removeItem(at: url) }
-        try StateStore.save(scene, camera: nil, sourceURL: nil, to: url)
-        var camera: Camera?
-        _ = try StateStore.load(into: &scene, camera: &camera, from: url)
+        try StateStore.save(scene, view: SavedView(), sourceURL: nil, to: url)
+        _ = try StateStore.load(into: &scene, from: url)
         XCTAssertEqual(scene.isoSurfaces.map(\.signedLevel), [-0.4])
     }
 

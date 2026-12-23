@@ -93,7 +93,7 @@ struct SurfaceCellResult: Equatable {
     let slabExtent: Float
 }
 
-/// CRYSCAL/YCrySDen slab construction from an expanded bulk crystal.
+/// CRYSTAL/XCrySDen slab construction from an expanded bulk crystal.
 ///
 /// Construction uses exact integer-lattice algebra:
 ///   1. Reduce (h,k,l) by gcd.

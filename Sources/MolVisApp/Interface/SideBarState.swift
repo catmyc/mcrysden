@@ -98,9 +98,8 @@ final class SideBarState {
     var slabB_k: Int = -1 { didSet { onChange?() } }
     var slabB_l: Int = 0 { didSet { onChange?() } }
     var slabB_dist: Float = 0 { didSet { onChange?() } }
-    /// Coordination analysis is a runtime-only opt-in. It is deliberately not
-    /// mirrored into Scene or persisted state: changing files must not serialize
-    /// derived neighbor data into a document.
+    /// Coordination analysis is opt-in. A saved view holds these settings
+    /// (`AnalysisSettings`), but never the neighbors found with them.
     var coordinationEnabled: Bool = false { didSet { onChange?() } }
     var coordinationRadiusScale: Float = CoordinationAnalyzer.defaultRadiusScale {
         didSet {
@@ -135,7 +134,7 @@ final class SideBarState {
     var comparisonCalculating: Bool = false
     // --- Electronic-structure graph interaction ---------------------------------
     // View-only state driving the band/DOS grapher views. None of these are scene
-    // fields, so they do not participate in state-file persistence. The controller
+    // fields; a saved view holds the settings as `AnalysisSettings`. The controller
     // mirrors them into the grapher views from syncFromState() / the onChange hook.
     /// Master enable for the electronic-structure section. Hides the section when false.
     var electronicStructureEnabled: Bool = false { didSet { onChange?() } }
@@ -286,7 +285,7 @@ final class SideBarState {
     /// 3D volume slices: sample the scalar field on arbitrary fractional planes.
     /// Empty = none; cap 3. Synced from scene.volumeSlices.
     var volumeSlices: [VolumeSlice] = [] { didSet { onChange?() } }
-    // --- Region integration (view-state only, NOT persisted) ---------------------
+    // --- Region integration (a saved view holds the region, not the result) -------
     /// Gated on hasScalarField. The controller recomputes the integral when these
     /// inputs change and writes the summary back into `regionResultSummary`.
     var regionShape: RegionShape = .box { didSet { onRegionChange?() } }
@@ -424,12 +423,12 @@ final class SideBarState {
     var isPlaying: Bool = false { didSet { onChange?() } }
     var frameIndex: Int = 0 { didSet { onChange?() } }
     var frameCount: Int = 0 { didSet { onChange?() } }
-    /// Per-frame playback multiplier. View-only (not persisted). The playback
+    /// Per-frame playback multiplier, part of a saved view. The playback
     /// timer's interval is `0.1 / max(0.1, playbackSpeed)` (clamped 0.1...20
     /// defensively in the controller).
     var playbackSpeed: Float = 1.0 { didSet { onChange?() } }
     /// When true the playback timer wraps from the last frame back to 0 instead
-    /// of stopping. View-only (not persisted).
+    /// of stopping. Part of a saved view.
     var loopPlayback: Bool = false { didSet { onChange?() } }
     /// Whether to draw the trajectory-trail line strip through each atom's
     /// per-frame positions. View-only; the controller computes the vertex strip
@@ -518,7 +517,7 @@ final class SideBarState {
     /// Export the electronic-analysis report as CSV. The controller presents a
     /// save panel and writes `csv`. Not a scene field.
     @ObservationIgnored var onExportElectronicAnalysisCSV: ((ElectronicAnalysisReport) -> Void)?
-    // --- Powder XRD (view-state only, NOT persisted) -------------------------------
+    // --- Powder XRD (a saved view holds the settings, not the pattern) -------------
     /// Index into PowderXRD.wavelengthOptions for the selected incident radiation.
     var xrdWavelengthIndex: Int = 0 { didSet { onChange?() } }
     /// Maximum 2θ (degrees) computed and displayed.
@@ -620,7 +619,7 @@ final class SideBarState {
         if let field = scene.scalarField {
             hasScalarField = true
             isoRange = field.minValue...field.maxValue
-            isoLevel = scene.isoLevel != 0 ? scene.isoLevel : Self.firstIsoLevel(in: isoRange)
+            isoLevel = scene.isoLevel
             showIsoSurface = scene.showIsoSurface
         } else {
             hasScalarField = false
@@ -885,14 +884,6 @@ final class SideBarState {
     func removeIsoSurfaceSpec(at index: Int) {
         guard isoSurfaces.indices.contains(index) else { return }
         isoSurfaces.remove(at: index)
-    }
-
-    /// The level to show first. The middle of the range suits a density. For an
-    /// orbital, whose values lie on both sides of zero, the middle is close to zero
-    /// and would show noise, so that a tenth of the largest value is used.
-    static func firstIsoLevel(in range: ClosedRange<Float>) -> Float {
-        guard range.lowerBound < 0, range.upperBound > 0 else { return (range.lowerBound + range.upperBound) / 2 }
-        return min(range.upperBound, max(-range.lowerBound, range.upperBound) / 10)
     }
 
     /// Clear the spec list back to the legacy ±pair behavior.

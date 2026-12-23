@@ -96,7 +96,7 @@ enum HelpText {
         return section("""
             Input formats. The file name selects the format, and for .out the content does. One of
             these options overrides it:
-            """, rows) + "\n\nLengths given in bohr are converted to angstrom."
+            """, rows) + "\n\nAll of them may be compressed (.gz). Lengths given in bohr are converted to angstrom."
     }()
 
     private static func orList(_ words: [String]) -> String {

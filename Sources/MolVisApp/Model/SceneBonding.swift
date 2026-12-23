@@ -13,6 +13,8 @@ struct BondSearch {
 extension Scene {
     /// XCrySDen's default chemical connectivity factor.
     static let defaultBondFactor: Float = 1.05
+    /// The only factor of the versions that did not write it to state and project files.
+    static let bondFactorOfOldFiles: Float = 1.05
     /// Range offered to the user and accepted from saved state files.
     static let bondFactorRange: ClosedRange<Float> = 0.80...1.50
 

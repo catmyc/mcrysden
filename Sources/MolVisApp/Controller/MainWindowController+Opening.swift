@@ -36,14 +36,11 @@ extension MainWindowController {
     /// settings and the frame stay, so that a running calculation can be followed.
     func reloadChangedFile() {
         guard let source = sourceURL, let documentURL else { return }
-        let (shown, format, camera, bookmarks) = (scene, forcedFormat, camera, cameraBookmarks)
-        let (sampling, frameCount) = (state.kPathSampling, state.frameCount)
+        let (shown, format, view, frameCount) = (scene, forcedFormat, savedView, state.frameCount)
         load(documentURL) {
             var document = try App.readAgain(source, as: format, keeping: shown, frameCount: frameCount)
             document.savedURL = documentURL
-            document.camera = camera
-            document.cameraBookmarks = bookmarks
-            document.kPathSampling = sampling
+            document.view = view
             return document
         }
     }

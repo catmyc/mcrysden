@@ -4,14 +4,11 @@ import simd
 
 /// A structure-export format. `label`/`fileExtension` feed the export UI's
 /// picker and the on-disk filename; the writer matches each format to what
-/// makes it usable in the target program. Only XSF/CIF/POSCAR/XYZ/QE and
-/// WIEN2k struct have in-app readers and therefore round-trip; the CRYSTAL
-/// d12 variants are output-only (their reader side is the CRYSTAL band/dos
-/// analysis parsers, not a structure loader).
+/// makes it usable in the target program. The app reads every one of them.
 enum StructureExportFormat: String, CaseIterable, Equatable {
     case xsf, cif, poscar, xyz, qeInput
     case wienStruct
-    case crystal95, crystal98, crystal03, crystalNew
+    case crystalInput
     var label: String {
         switch self {
         case .xsf: return "XSF"
@@ -20,10 +17,7 @@ enum StructureExportFormat: String, CaseIterable, Equatable {
         case .xyz: return "XYZ"
         case .qeInput: return "QE PWscf input"
         case .wienStruct: return "WIEN2k struct"
-        case .crystal95: return "CRYSTAL-95 input"
-        case .crystal98: return "CRYSTAL-98 input"
-        case .crystal03: return "CRYSTAL-03 input"
-        case .crystalNew: return "New CRYSTAL input"
+        case .crystalInput: return "CRYSTAL input"
         }
     }
     var fileExtension: String {
@@ -34,7 +28,7 @@ enum StructureExportFormat: String, CaseIterable, Equatable {
         case .xyz: return "xyz"
         case .qeInput: return "in"
         case .wienStruct: return "struct"
-        case .crystal95, .crystal98, .crystal03, .crystalNew: return "d12"
+        case .crystalInput: return "d12"
         }
     }
 }
@@ -68,12 +62,6 @@ enum StructureWriter {
     /// Lower-level variant for callers without a Scene.
     static func write(atoms: [Atom], cell: Cell?, title: String, isCrystal: Bool,
                       periodicDim: Int, as format: StructureExportFormat) throws -> String {
-        // "New CRYSTAL input" is an empty template: no atoms, no cell, no geometry
-        // checks. Emit it before the empty-atoms guard so the scene need not carry a
-        // real structure.
-        if format == .crystalNew {
-            return writeCRYSTALNew(title: title)
-        }
         guard !atoms.isEmpty else { throw StructureWriteError.emptyAtoms }
         // Skip atoms with an invalid atomic number (Z outside 1...118 — e.g. a
         // dummy "X" atom with Z=0 or an unrecognized symbol) rather than fail the
@@ -113,15 +101,9 @@ enum StructureWriter {
             let cell = try requireCell(cell, format)
             try validateCell(cell)
             return writeWIEN2kStruct(exportAtoms, cell: cell, title: title)
-        case .crystal95, .crystal98, .crystal03:
-            let cell = try requireCell(cell, format)
-            try validateCell(cell)
-            let version: String = format == .crystal95 ? "95" : format == .crystal98 ? "98" : "03"
-            return writeCRYSTAL(exportAtoms, cell: cell, title: title, version: version)
-        case .crystalNew:
-            // Unreachable: handled above the empty-atoms guard, but kept for
-            // exhaustiveness so the switch stays valid if the early path moves.
-            return writeCRYSTALNew(title: title)
+        case .crystalInput:
+            if isCrystal, periodicDim > 0 { try validateCell(try requireCell(cell, format)) }
+            return writeCRYSTAL(exportAtoms, cell: isCrystal ? cell : nil, title: title, periodicDim: periodicDim)
         }
     }
 
@@ -307,44 +289,44 @@ enum StructureWriter {
 
     // MARK: - CRYSTAL input
 
-    /// CRYSTAL-95/98/03 input skeleton. This is a geometry-transfer form, not a
-    /// runnable quantum input: it carries the lattice (Angstrom + degrees) and the
-    /// fractional atomic layout so a CRYSTAL user can graft in keywords. Layout:
-    ///   <title>
-    ///   CRYSTAL <version>
-    ///   LATTICE
-    ///   <a> <b> <c> <alpha> <beta> <gamma>
-    ///   FRACCOORD
-    ///   <symbol> <fx> <fy> <fz>
-    ///   END
-    private static func writeCRYSTAL(_ atoms: [Atom], cell: Cell, title: String, version: String) -> String {
-        let (a, b, c) = cellLengths(cell)
-        let (alpha, beta, gamma) = cellAngles(cell)
-        var out = "\(sanitizeTitle(title))\n"
-        out += "CRYSTAL \(version)\n"
-        out += "LATTICE\n"
-        out += "\(fmt(a)) \(fmt(b)) \(fmt(c)) \(fmt(alpha)) \(fmt(beta)) \(fmt(gamma))\n"
-        out += "FRACCOORD\n"
-        let inv = cellInverse(cell)
-        for atom in atoms {
-            let f = inv * SIMD3(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
-            let sym = atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
-            out += "\(sym) \(frac(f.x)) \(frac(f.y)) \(frac(f.z))\n"
+    /// The geometry block of a CRYSTAL input, which all versions of the program read, see
+    /// `loadCRYSTAL`. Every atom is a site of its own in the group without symmetry. A position is a
+    /// fraction along the periodic directions and in Å along the others.
+    private static func writeCRYSTAL(_ atoms: [Atom], cell: Cell?, title: String, periodicDim: Int) -> String {
+        let kinds = ["MOLECULE", "POLYMER", "SLAB", "CRYSTAL"]
+        let dimensions = cell == nil ? 0 : min(3, max(0, periodicDim))
+        var lines = [sanitizeTitle(title), kinds[dimensions]]
+        if dimensions == 3 { lines.append("0 0 0") }
+        lines.append("1")
+        var toAxes = matrix_identity_double3x3
+        if let cell, dimensions > 0 {
+            let (a, b, c) = cellLengths(cell)
+            let (alpha, beta, gamma) = cellAngles(cell)
+            let constants = dimensions == 3 ? [a, b, c, alpha, beta, gamma] : dimensions == 2 ? [a, b, gamma] : [a]
+            lines.append(constants.map(fmt).joined(separator: " "))
+            toAxes = axesOfCRYSTAL(cell, dimensions: dimensions)
         }
-        out += "END\n"
-        return out
+        lines.append("\(atoms.count)")
+        for atom in atoms {
+            let position = toAxes * SIMD3(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
+            lines.append("\(atom.atomicNumber) \(frac(position.x)) \(frac(position.y)) \(frac(position.z))")
+        }
+        return lines.joined(separator: "\n") + "\nEND\n"
     }
 
-    /// "New CRYSTAL input" empty template — mirrors XCrySDen's fresh-file form.
-    /// Carries only the title and an empty lattice block; no atoms and no
-    /// FRACCOORD block.
-    private static func writeCRYSTALNew(title: String) -> String {
-        var out = "\(sanitizeTitle(title))\n"
-        out += "CRYSTAL NEW\n"
-        out += "LATTICE\n"
-        out += "\(fmt(0)) \(fmt(0)) \(fmt(0)) \(fmt(90)) \(fmt(90)) \(fmt(90))\n"
-        out += "END\n"
-        return out
+    /// Turns Cartesian positions into those of a CRYSTAL input. The directions without a period are
+    /// at right angles to the others there, whatever the cell of the scene has in their place.
+    private static func axesOfCRYSTAL(_ cell: Cell, dimensions: Int) -> simd_double3x3 {
+        var axes = [cell.a, cell.b, cell.c].map { SIMD3(Double($0.x), Double($0.y), Double($0.z)) }
+        if dimensions == 1 {
+            let direction = simd_normalize(axes[0])
+            let helper = abs(direction.z) < 0.9 ? SIMD3<Double>(0, 0, 1) : SIMD3<Double>(0, 1, 0)
+            axes[1] = simd_normalize(simd_cross(helper, direction))
+            axes[2] = simd_cross(direction, axes[1])
+        } else if dimensions == 2 {
+            axes[2] = simd_normalize(simd_cross(axes[0], axes[1]))
+        }
+        return simd_double3x3(columns: (axes[0], axes[1], axes[2])).inverse
     }
 
     // MARK: - Geometry helpers

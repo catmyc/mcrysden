@@ -42,14 +42,15 @@ extension MainWindowController {
     /// Shows a document read by `App.loadDocument`, with what its state restores besides the scene.
     func show(_ document: LoadedDocument) {
         loadFile(document.scene, from: document.sourceURL, format: document.format,
-                 frameIndex: document.scene.currentFrame, cameraBookmarks: document.cameraBookmarks)
+                 frameIndex: document.scene.currentFrame, cameraBookmarks: document.view.cameraBookmarks)
         if let savedURL = document.savedURL {
             documentURL = savedURL
             documentDidChange()
         }
         // The scene does not hold the sampling density, so it did not reach the sidebar yet.
-        state.kPathSampling = document.kPathSampling
-        guard let camera = document.camera else { return }
+        state.kPathSampling = document.view.kPathSampling
+        document.view.analysis?.install(in: state)
+        guard let camera = document.view.camera else { return }
         self.camera = camera
         scene.camera = camera
         // Set the switch from the restored camera, or the next sidebar change would undo it.

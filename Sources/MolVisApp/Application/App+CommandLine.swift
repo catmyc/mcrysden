@@ -65,7 +65,7 @@ extension App {
 
     static let formatTable: [FormatInfo] = [
         FormatInfo(flag: "--xsf", name: "XCrySDen structure (XSF)",
-                   extensions: ["xsf", "xsf.gz"], format: .xsf),
+                   extensions: ["xsf"], format: .xsf),
         FormatInfo(flag: "--axsf", name: "XCrySDen animation (AXSF)",
                    extensions: ["axsf"], format: .axsf),
         FormatInfo(flag: "--xyz", name: "XYZ coordinates",
@@ -83,7 +83,7 @@ extension App {
         FormatInfo(flag: "--cube", name: "Gaussian cube",
                    extensions: ["cube", "g98"], format: .cube),
         FormatInfo(flag: "--bxsf", name: "Fermi surface (BXSF)",
-                   extensions: ["bxsf", "bxsf.gz"], format: .bxsf),
+                   extensions: ["bxsf"], format: .bxsf),
         FormatInfo(flag: "--struct", name: "WIEN2k structure",
                    extensions: ["struct"], format: .struct_),
         FormatInfo(flag: "--crystal", name: "CRYSTAL input",
@@ -107,17 +107,9 @@ extension App {
     /// Force-format flags (take no value).
     static let formatFlags: Set<String> = Set(formatTable.map { $0.flag })
 
-    /// All extensions the Open panel should offer, in display order (primary
-    /// extension of each format first, then alternates).
-    static let openPanelExtensions: [String] = {
-        var seen = Set<String>()
-        return formatTable.flatMap { $0.extensions }.compactMap { advertised in
-            // NSOpenPanel matches the final extension, so `xsf.gz`/`bxsf.gz` must
-            // contribute `gz`; Parser.from validates the inner extension after open.
-            let ext = advertised.split(separator: ".").last.map(String.init) ?? advertised
-            return seen.insert(ext).inserted ? ext : nil
-        }
-    }()
+    /// All extensions the Open panel should offer. It looks at the last one only, so "gz"
+    /// stands for every compressed file; the reader looks at the name inside.
+    static let openPanelExtensions: [String] = formatTable.flatMap(\.extensions) + ["gz"]
 
     static func parseArguments(_ args: [String]) throws -> LaunchOptions {
         try ArgumentParser.parse(args)
@@ -132,7 +124,7 @@ extension App {
         case "xyz": return .xyz
         case "qe": return .qeInput
         case "struct": return .wienStruct
-        case "d12", "crystal": return .crystal03
+        case "d12", "crystal": return .crystalInput
         default: return nil
         }
     }
@@ -149,7 +141,7 @@ extension App {
         case .xyz: return "xyz"
         case .qeInput: return "qe"
         case .wienStruct: return "struct"
-        case .crystal95, .crystal98, .crystal03, .crystalNew: return "d12"
+        case .crystalInput: return "d12"
         }
     }
 

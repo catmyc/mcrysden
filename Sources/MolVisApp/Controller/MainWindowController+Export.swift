@@ -83,15 +83,15 @@ extension MainWindowController {
         confirm("Copied the image.")
     }
 
-    /// Write the structure in `format` directly to `url` (used by the File menu).
     func exportStructure(_ format: StructureExportFormat, to url: URL) {
         do {
             try App.validateGUIWriteDestination(url, source: sourceURL)
             let text = try structureExportText(format)
             try text.write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            presentError(error, title: "The structure could not be exported")
+            return presentError(error, title: "The structure could not be exported")
         }
+        confirm("Exported \(url.lastPathComponent).")
     }
 
     /// File > Print… — render the currently visible layer (Metal scene or graph)

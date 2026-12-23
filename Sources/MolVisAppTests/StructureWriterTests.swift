@@ -107,9 +107,8 @@ final class StructureWriterTests: XCTestCase {
             }
         }
 
-        // Empty atoms -> .emptyAtoms for every format except crystalNew, which is
-        // the empty-template form (zero atoms by design, emitted before the guard).
-        for format in StructureExportFormat.allCases where format != .crystalNew {
+        // Empty atoms -> .emptyAtoms for every format.
+        for format in StructureExportFormat.allCases {
             XCTAssertThrowsError(try StructureWriter.write(atoms: [], cell: nil, title: "",
                                                            isCrystal: false, periodicDim: 0, as: format)) { e in
                 guard case StructureWriteError.emptyAtoms = e else {
@@ -118,10 +117,9 @@ final class StructureWriterTests: XCTestCase {
             }
         }
 
-        // NaN coordinate -> .nonFiniteGeometry. crystalNew short-circuits before
-        // the finiteness check, so it would not throw here — exclude it.
+        // NaN coordinate -> .nonFiniteGeometry for every format.
         let nanAtom = [Atom(coord: SIMD3(Float.nan, 0, 0), atomicNumber: 1, label: "H")]
-        for format in StructureExportFormat.allCases where format != .crystalNew {
+        for format in StructureExportFormat.allCases {
             XCTAssertThrowsError(try StructureWriter.write(atoms: nanAtom, cell: nil, title: "",
                                                            isCrystal: false, periodicDim: 0, as: format)) { e in
                 guard case StructureWriteError.nonFiniteGeometry = e else {
@@ -165,7 +163,6 @@ final class StructureWriterTests: XCTestCase {
         XCTAssertEqual(StructureExportFormat.qeInput.fileExtension, "in")
     }
 
-    // Consolidated: WIEN2k struct round-trip and CRYSTAL d12 structural sanity.
     func testWIENAndCRYSTALRoundTrips() throws {
         // --- WIEN2k struct round-trip ---
         // Rocksalt-like FeO (4 atoms, 2 species) so the species list, not just the
@@ -191,36 +188,29 @@ final class StructureWriterTests: XCTestCase {
         let backZ = parsed.atoms.map { $0.atomicNumber }.sorted()
         XCTAssertEqual(origZ, backZ, "WIEN2k struct species")
 
-        // --- CRYSTAL03 text and CRYSTAL NEW empty template ---
-        let si = makeSiScene()
-        let crystal03Text = try StructureWriter.write(si, as: .crystal03)
-        XCTAssertTrue(crystal03Text.contains("CRYSTAL 03"))
-        XCTAssertTrue(crystal03Text.contains("LATTICE"))
-        XCTAssertTrue(crystal03Text.contains("FRACCOORD"))
-        XCTAssertTrue(crystal03Text.contains("Si"))
-        XCTAssertTrue(crystal03Text.contains("END"))
-
-        // Every atom carries one "<sym> <frac>" line in the FRACCOORD block.
-        let lines = crystal03Text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-        guard let fracIdx = lines.firstIndex(of: "FRACCOORD"),
-              let endIdx = lines.firstIndex(of: "END") else {
-            return XCTFail("missing FRACCOORD or END marker")
+        // --- CRYSTAL input, for every number of periodic directions ---
+        let oblique = Cell(a: SIMD3(4, 0, 0), b: SIMD3(1, 5, 0), c: SIMD3(0.5, 0.7, 9))
+        for dimensions in 0...3 {
+            let text = try StructureWriter.write(atoms: atoms, cell: oblique, title: "FeO", isCrystal: dimensions > 0,
+                                                 periodicDim: dimensions, as: .crystalInput)
+            let url = tempURL(ext: "d12")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            let parsed = try Parser.load(url)
+            XCTAssertEqual(parsed.notices, [])
+            XCTAssertEqual(parsed.atoms.map(\.atomicNumber), atoms.map(\.atomicNumber), "\(dimensions) periodic directions")
+            XCTAssertEqual(parsed.isCrystal ? parsed.periodicDim : 0, dimensions)
+            // The reader may turn the structure, so compare what does not depend on the axes.
+            func shape(_ atoms: [Atom], _ cell: Cell?) -> [Float] {
+                (1..<atoms.count).compactMap { index in
+                    guard dimensions > 0, let cell else { return simd_distance(atoms[0].coord, atoms[index].coord) }
+                    return PeriodicGeometry.minimumImageDistance(from: atoms[0].coord, to: atoms[index].coord,
+                                                                 cell: cell, periodicDim: dimensions)
+                }
+            }
+            for (found, expected) in zip(shape(parsed.atoms, parsed.cell), shape(atoms, oblique)) {
+                XCTAssertEqual(found, expected, accuracy: 1e-4, "\(dimensions) periodic directions")
+            }
         }
-        let atomLines = lines[(fracIdx + 1)..<endIdx].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        XCTAssertEqual(atomLines.count, si.atoms.count, "crystal03 atom-line count")
-        XCTAssertTrue(atomLines.allSatisfy { $0.contains("Si") }, "crystal03 atom symbols")
-
-        // Ends cleanly: the last non-empty line is END, with no trailing blank line.
-        XCTAssertEqual(lines[endIdx].trimmingCharacters(in: .whitespaces), "END")
-        XCTAssertTrue(crystal03Text.hasSuffix("END\n"), "crystal03 ends cleanly")
-
-        // crystalNew with an empty scene: empty-template by design, must not throw
-        // and must NOT carry a FRACCOORD block.
-        let empty = try StructureWriter.write(atoms: [], cell: nil, title: "",
-                                              isCrystal: false, periodicDim: 0, as: .crystalNew)
-        XCTAssertFalse(empty.contains("FRACCOORD"), "crystalNew template omits FRACCOORD")
-        XCTAssertTrue(empty.contains("CRYSTAL NEW"))
-        XCTAssertTrue(empty.contains("LATTICE"))
-        XCTAssertTrue(empty.hasSuffix("END\n"))
     }
 }

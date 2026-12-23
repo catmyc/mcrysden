@@ -23,7 +23,7 @@ enum ParseFormat: Equatable {
         case "cube", "g98": self = .cube
         case "bxsf": self = .bxsf
         case "struct": self = .struct_
-        case "r1": self = .crystal
+        case "r1", "d12": self = .crystal
         case "orca": self = .orca
         case "fhi", "coord": self = .fhi
         case "bands": self = .bands
@@ -35,10 +35,9 @@ enum ParseFormat: Equatable {
         }
     }
 
-    /// Resolve a format from a URL, peeling a trailing `.gz` layer so gzip-wrapped
-    /// formats (`.bxsf.gz`) dispatch to their own parser. `pathExtension` alone would
-    /// yield only `gz`; when it is, we look one layer deeper at the stem's extension.
+    /// Resolve a format from a URL. For a compressed file, `x.out.gz`, the name inside counts.
     static func from(url: URL) -> ParseFormat? {
+        if SourceFile.isCompressed(url) { return from(url: url.deletingPathExtension()) }
         if url.lastPathComponent.lowercased() == "geometry.in" { return .fhi }
         // projwfc.x uses names such as `prefix.pdos_tot` and
         // `prefix.pdos_atm#1(Fe)_wfc#2(p)`, whose full suffix is not a fixed
@@ -49,9 +48,6 @@ enum ParseFormat: Equatable {
             // `.out` is ambiguous: QE PWscf, ORCA and FHI-aims all use it. When the
             // extension alone can't decide, sniff the header and let content win.
             if ext == "out", let detected = sniffOutFormat(url) { return detected }
-            return f
-        }
-        if ext == "gz", let f = ParseFormat(ext: url.deletingPathExtension().pathExtension.lowercased()) {
             return f
         }
         // CRYSTAL band/DOS properties files historically carry no recognized

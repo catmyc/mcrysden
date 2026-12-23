@@ -380,4 +380,70 @@ final class FormatReaderTests: XCTestCase {
             ("HEADER    CUT\n" + pdbAtom(" O  ", "HOH", 0) + "ATOM      2  H   HOH A   1       0.9", 3, "columns 31 to 54")
         ], "bad.pdb")
     }
+
+    // MARK: Compressed files
+
+    /// Runs gzip on a file and returns the compressed one, which has another folder.
+    private func compress(_ url: URL, as name: String? = nil) throws -> URL {
+        let packed = folder.appendingPathComponent((name ?? url.lastPathComponent) + ".gz")
+        XCTAssertTrue(FileManager.default.createFile(atPath: packed.path, contents: nil))
+        let gzip = Process()
+        gzip.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
+        gzip.arguments = ["-c", url.path]
+        gzip.standardOutput = try FileHandle(forWritingTo: packed)
+        try gzip.run()
+        gzip.waitUntilExit()
+        return packed
+    }
+
+    func testCompressedFilesOfEveryFormat() throws {
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+        let names = ["h2o.xyz", "ala.pdb", "nacl.cif", "gaas.struct", "crystal_mgo.r1", "si.pwi", "si.anim_3to1.axsf",
+                     "si.grid.xsf", "N2O.cube", "orca.orca", "si_relax.out", "fhi_gaas_surface.fhi", "MgB2.bxsf"]
+        for name in names {
+            let plain = fixtures.appendingPathComponent(name)
+            let packed = try compress(plain)
+            let expected = try Parser.load(plain), found = try Parser.load(packed)
+            XCTAssertEqual(found.atoms.map(\.coord), expected.atoms.map(\.coord), name)
+            XCTAssertEqual(found.scalarField?.values, expected.scalarField?.values, name)
+            XCTAssertEqual(found.fermiSurface == nil, expected.fermiSurface == nil, name)
+            let count = Parser.frameCount(plain)
+            XCTAssertEqual(Parser.frameCount(packed), count, name)
+            let player = TrajectoryReader(url: packed, format: nil)
+            XCTAssertEqual(player?.frameCount ?? 0, count > 1 ? count : 0, name)
+            if let player {
+                XCTAssertEqual(try player.frame(at: count - 1).atoms.map(\.coord),
+                               try Parser.load(plain, frameIndex: count - 1).atoms.map(\.coord), name)
+            }
+        }
+        // The content decides about ".out" also in a compressed file.
+        let orca = try compress(fixtures.appendingPathComponent("orca.orca"), as: "orca.out")
+        XCTAssertEqual(try Parser.load(orca).atoms.count, try Parser.load(fixtures.appendingPathComponent("orca.orca")).atoms.count)
+    }
+
+    func testProblemsOfCompressedFiles() throws {
+        let packed = try compress(write("2\nwater\nO 0 0 0\nH 0 0\n", "bad.xyz"))
+        let whole = try Data(contentsOf: compress(write(String(repeating: "H 0 0 0\n", count: 9999), "long.xyz")))
+        let cut = folder.appendingPathComponent("cut.xyz.gz")
+        try whole.prefix(whole.count / 2).write(to: cut)
+        let zeros = folder.appendingPathComponent("zeros.xyz")
+        XCTAssertTrue(FileManager.default.createFile(atPath: zeros.path, contents: nil))
+        let file = try FileHandle(forWritingTo: zeros)
+        try file.truncate(atOffset: UInt64(SourceFile.sizeLimit) + 1)
+        for (url, reason) in [(packed, ".gz:4: an atom needs"), (cut, "damaged"), (try write("1\n\nH 0 0 0\n", "plain.xyz.gz"), "damaged"),
+                              (try compress(zeros), "more than 200 MB")] {
+            XCTAssertThrowsError(try Parser.load(url)) { error in
+                XCTAssertTrue("\(error)".hasPrefix(url.path) && "\(error)".contains(reason), "\(error)")
+            }
+        }
+        // A copy exists as long as somebody reads it.
+        let first = try compress(write("1\n\nH 0 0 0\n", "first.xyz"))
+        var source: SourceFile? = try SourceFile.open(first)
+        let copy = try XCTUnwrap(source?.readable)
+        XCTAssertEqual(try SourceFile.open(first).readable, copy)
+        _ = try Parser.load(compress(write("1\n\nH 0 0 0\n", "second.xyz")))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        source = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+    }
 }

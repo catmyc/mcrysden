@@ -132,7 +132,7 @@ enum MainMenu {
             item(topic.title, #selector(App.showHelpTopic(_:)), key: topic == .controls ? "?" : "", tag: topic.rawValue)
         }
         // Only a copy that is run from its source folder has the file.
-        let readMe = App.readMe == nil ? [] : [[item("Read Me", #selector(App.openReadMe(_:)))]]
+        let readMe: [[NSMenuItem]] = App.readMe == nil ? [] : [[item("Read Me", #selector(App.openReadMe(_:)))]]
         return menu("Help", [topics] + readMe)
     }
 

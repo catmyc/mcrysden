@@ -22,7 +22,7 @@ Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mes
 - [x] Quantum Espresso PWscf input `.pwi/.in/.inp` (all 17 `ibrav`)
 - [x] Quantum Espresso PWscf output `.pwo/.out` (final cell + positions; multi-step relax/MD → AXSF frames)
 - [x] Gaussian Cube/G98 multi-orbital grids and BXSF band grids/Fermi surfaces, including `.bxsf.gz`
-- [x] WIEN2k `.struct`, CRYSCAL `.r1`, ORCA output, and FHI-aims `geometry.in`/`coord.out`
+- [x] WIEN2k `.struct`, CRYSTAL `.r1`, ORCA output, and FHI-aims `geometry.in`/`coord.out`
 - [x] Quantum Espresso band structures, total/projected DOS tables, and total DOS reconstructed from uniform QE meshes on request (`--dos`; v1.2.10 made the reconstruction opt-in), including standard projected-DOS filenames
 - [x] Force-format CLI flags for all 16 parser families: `--xsf --axsf --xyz --pdb --pwi --pwo --cif --poscar --cube --bxsf --struct --crystal --orca --fhi --bands --dos-table`
 
@@ -46,7 +46,7 @@ Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mes
 - [x] Export: raster PNG plus raster-backed PDF/SVG/EPS/PS containers
 
 ### Tests
-- [x] 33 focused tests (cap raised to 64): consolidated parser-family and scene workflows, renderer/raster/vector export, orientation-gizmo lighting, snapshot (FNV-1a pixel hash vs. committed goldens), state and camera-bookmark persistence, HPKOT's 29-variant oracle, periodic measurements and coordination distributions, atom-coordinate editing, animation-frame lifecycle, all-system CRYSCAL expansion, rendering quality, QE `tpiba_b` export, polyhedron volume/distortion oracles, two-structure RMSD matching, atom-table region/expression filters, and bond-distance labels. `MCRYSDEN_REGENERATE=1` regenerates goldens.
+- [x] 33 focused tests (cap raised to 64): consolidated parser-family and scene workflows, renderer/raster/vector export, orientation-gizmo lighting, snapshot (FNV-1a pixel hash vs. committed goldens), state and camera-bookmark persistence, HPKOT's 29-variant oracle, periodic measurements and coordination distributions, atom-coordinate editing, animation-frame lifecycle, all-system CRYSTAL expansion, rendering quality, QE `tpiba_b` export, polyhedron volume/distortion oracles, two-structure RMSD matching, atom-table region/expression filters, and bond-distance labels. `MCRYSDEN_REGENERATE=1` regenerates goldens.
 
 ## v1.2.1 review-fix hardening
 - [x] Color-plane texture cache no longer keys on a transient array base address; content changes (including in-place mutations) always rebuild, stable content always hits.
@@ -56,7 +56,7 @@ Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mes
 - [x] Suite at 36 focused tests: color-plane rebuild, Wannier90 count-guard, and coordination-dedupe regressions; exporter assertions hardened for CI.
 
 ## v1.1.14 hardening
-- [x] Parser safety: malformed and truncated XSF/AXSF, Quantum Espresso, CIF, FHI-aims, PDB, WIEN2k, and CRYSCAL input fails with useful errors instead of traps or ambiguous fallback.
+- [x] Parser safety: malformed and truncated XSF/AXSF, Quantum Espresso, CIF, FHI-aims, PDB, WIEN2k, and CRYSTAL input fails with useful errors instead of traps or ambiguous fallback.
 - [x] Resource safety: bond generation, supercell expansion, cell drawing, isosurface generation, and offscreen export enforce overflow-safe practical limits.
 - [x] Export safety: invalid dimensions, unsupported graph formats, Metal allocation failures, and EPS replacement failures are reported without partial or misleading output.
 - [x] UI/state safety: camera, pan, magnification, slab, frame reload, and renderer initialization failure paths are covered by regressions.
@@ -70,7 +70,7 @@ Current v1.2.18 verification: `--bands`/`--dos`/`--band-surf` CLI selection, mes
 - [x] Camera projection reset, extreme scroll input, and invalid color-plane diagnostics have dedicated regression coverage.
 
 ## v1.1.39 parser hardening
-- [x] CRYSCAL: unrecognized space-group symbols fail with a useful error instead of silently defaulting to a cubic cell (wrong lattice constants and coordinates).
+- [x] CRYSTAL: unrecognized space-group symbols fail with a useful error instead of silently defaulting to a cubic cell (wrong lattice constants and coordinates).
 - [x] FHI-aims `coord.out`: full 118-element species-name table plus 118-element symbol fallback; "Silver"/"Platinum"-class names no longer resolve to colliding prefixes.
 - [x] All Swift text loaders share the 200 MB input cap (matching the gzip path); ORCA blocks yielding no atoms fail instead of loading an empty molecule.
 - [x] DOS parsing drops duplicate energy rows (first kept) instead of rejecting the file; decreasing energies still fail.
@@ -125,7 +125,7 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 - [x] Powder X-ray diffraction (v1.1.41): sidebar section + pop-out grapher with wavelength presets (Cu/Mo/Cr/Fe/Co/Mn/Ag Kα), max-2θ/FWHM controls, Miller-index peak labels, CSV and PNG/true-vector-PDF export; Waasmaier–Kirfel form factors (Z=1–118), structure factors, multiplicity via spglib-op orbit counting with the Friedel-pair factor (Laue-class fallback), Lorentz–polarization correction, d-degeneracy merging, Gaussian broadening; optional electron-density projection through a separable 3D DFT of the loaded scalar field (axis-aligned grids capped at 128³, fail-closed otherwise).
 
 ### Crystal input completeness
-- [x] CIF declared-operation expansion and CRYSCAL completion (v1.1.35): numeric and unambiguous symbolic `CRYSTAL` groups 1–230 expand through convention-compatible spglib Hall settings with periodic species deduplication; `SLAB` builds bounded primitive hkl surface cells with requested layer/vacuum controls; and `POLYMER` is represented as a finite 1D-periodic crystal. Ambiguous/unknown symbols remain incomplete by design.
+- [x] CIF declared-operation expansion and CRYSTAL completion (v1.1.35): numeric and unambiguous symbolic `CRYSTAL` groups 1–230 expand through convention-compatible spglib Hall settings with periodic species deduplication; `SLAB` builds bounded primitive hkl surface cells with requested layer/vacuum controls; and `POLYMER` is represented as a finite 1D-periodic crystal. Ambiguous/unknown symbols remain incomplete by design.
 
 ### Structure information and analysis
 - [x] Structure summary with lattice lengths/angles, volume, density, composition, formula, and symmetry data (v1.1.18).
@@ -137,7 +137,7 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 
 ### Structure editing and generation
 - [x] Atom editing and generation (v1.1.43): insert/remove/substitute atom operations, bulk displacement (all atoms or selection), and lattice-parameter editing (a/b/c, α/β/γ) join the existing Cartesian/fractional coordinate editing behind one unified NSUndoManager editing history with per-operation action names. The Structure Tools sidebar hosts an Element field + fractional/Cartesian position sliders for interstitial insertion, "Remove Selected (Vacancy)" and "Substitute Selected" defect actions, and Δx/Δy/Δz displace controls; all operations are gated on pristine geometry within the 10 000-atom cap, validated transactionally through the shared `StructureEditing` engine, rebond, re-run symmetry analysis, and regenerate generated k-paths (user-edited routes are remapped through Cartesian reciprocal space on lattice edits).
-- [x] Primitive/conventional transformations, elastic cell deformation, cluster cutting, Miller-index surface-cell generation with termination selection and multi-slab stacking, and vacuum control (v1.1.42): a Structure Tools sidebar section converts the crystal to the spglib-standardized primitive/conventional cell (user k-paths remapped through Cartesian reciprocal space), applies a validated 3×3 elastic deformation matrix, cuts finite clusters into molecules, and builds 2D surface cells from any 3D crystal through the engine shared with CRYSCAL `SLAB` parsing (h/k/l steppers, atomic-layer count, termination block selection, contiguous slab stacking, and vacuum that both parametrizes the build and live-adjusts the current slab). The pre-existing h/k/l slab controls remain a fractional-plane display filter.
+- [x] Primitive/conventional transformations, elastic cell deformation, cluster cutting, Miller-index surface-cell generation with termination selection and multi-slab stacking, and vacuum control (v1.1.42): a Structure Tools sidebar section converts the crystal to the spglib-standardized primitive/conventional cell (user k-paths remapped through Cartesian reciprocal space), applies a validated 3×3 elastic deformation matrix, cuts finite clusters into molecules, and builds 2D surface cells from any 3D crystal through the engine shared with CRYSTAL `SLAB` parsing (h/k/l steppers, atomic-layer count, termination block selection, contiguous slab stacking, and vacuum that both parametrizes the build and live-adjusts the current slab). The pre-existing h/k/l slab controls remain a fractional-plane display filter.
 - [x] Defect workflows (v1.1.43): vacancies (remove selected atoms), substitutions (replace the species of a selection), and interstitials (insert an atom at a fractional/Cartesian position), with structure export to XSF, CIF, POSCAR, XYZ, and QE PWscf input via `File > Export Structure…` or the sidebar export buttons — each format matches its parser exactly so files round-trip.
 
 ### Electronic-structure analysis
@@ -169,7 +169,7 @@ The maintained coordinate, lifecycle, persistence, and export contract is docume
 
 ## Tier A — implementation status
 
-All 10 original Tier A items complete: Gaussian Cube/G98, BXSF/Fermi surfaces, 3D isosurfaces, 2D color planes/contours, QE bands, QE force/stress/energy data, WIEN2k, CRYSCAL, ORCA, and FHI-aims. `[x]`
+All 10 original Tier A items complete: Gaussian Cube/G98, BXSF/Fermi surfaces, 3D isosurfaces, 2D color planes/contours, QE bands, QE force/stress/energy data, WIEN2k, CRYSTAL, ORCA, and FHI-aims. `[x]`
 
 ## Tier B — done
 

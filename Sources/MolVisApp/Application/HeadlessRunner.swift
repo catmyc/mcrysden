@@ -33,7 +33,7 @@ struct HeadlessRunner {
         options.preset?.apply(to: &document.scene)
         // nil keeps the sample count of the scene; any value, also 1 (off), replaces it.
         let renderOptions = RenderExportOptions(msaaSampleCount: options.msaaSampleCount)
-        try App.exportScene(document.scene, camera: document.camera, to: output,
+        try App.exportScene(document.scene, camera: document.view.camera, to: output,
                             size: Self.imageSize, options: renderOptions)
     }
 
@@ -59,18 +59,15 @@ struct HeadlessRunner {
             startFrame: options.frame >= 0 ? options.frame : reference.scene.currentFrame,
             frameCount: options.animFrameCount,
             name: input.lastPathComponent)
-        let frames = try range.map { try frame($0, of: input, dressedAs: reference.scene) }
+        let frames = try range.map { try frame($0, of: input, shownAs: reference.scene) }
         let format = AnimationExportFormat(rawValue: output.pathExtension.lowercased()) ?? .apng
-        try AnimationExporter.export(frames: frames, camera: reference.camera,
+        try AnimationExporter.export(frames: frames, camera: reference.view.camera,
                                      size: options.animSize ?? Self.animationSize,
                                      fps: options.animFPS, format: format, to: output)
     }
 
-    private func frame(_ index: Int, of input: URL, dressedAs reference: Scene) throws -> Scene {
-        var scene = Scene(loaded: try Parser.load(input, as: options.format, frameIndex: index))
-        if reference.superCell.total > 1 { scene = scene.widenSuperCell(reference.superCell) }
-        if let slab = reference.slab { scene = scene.applySlab(slab) }
-        scene.adoptAppearance(from: reference)
+    private func frame(_ index: Int, of input: URL, shownAs reference: Scene) throws -> Scene {
+        var scene = try App.frame(index, of: input, as: options.format, shownAs: reference)
         options.preset?.apply(to: &scene)
         if let samples = options.msaaSampleCount { scene.msaaSampleCount = samples }
         return scene

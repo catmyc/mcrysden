@@ -597,7 +597,7 @@ struct Scene: Codable {
         showBrillouinZone = try c.decodeIfPresent(Bool.self, forKey: .showBrillouinZone) ?? false
         atomScale = try c.decodeIfPresent(Float.self, forKey: .atomScale) ?? 0.35
         bondRadius = try c.decodeIfPresent(Float.self, forKey: .bondRadius) ?? 0.10
-        bondFactor = try c.decodeIfPresent(Float.self, forKey: .bondFactor) ?? Scene.defaultBondFactor
+        bondFactor = try c.decodeIfPresent(Float.self, forKey: .bondFactor) ?? Scene.bondFactorOfOldFiles
         bondProblem = try c.decodeIfPresent(String.self, forKey: .bondProblem)
         notices = try c.decodeIfPresent([String].self, forKey: .notices) ?? []
         currentFrame = try c.decodeIfPresent(Int.self, forKey: .currentFrame) ?? 0

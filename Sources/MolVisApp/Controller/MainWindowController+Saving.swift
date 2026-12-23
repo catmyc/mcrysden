@@ -27,7 +27,7 @@ extension MainWindowController {
             try App.validateGUIWriteDestination(url, source: sourceURL)
             switch format {
             case .state: try saveState(to: url)
-            case .project: try ProjectStore.save(scene, to: url)
+            case .project: try ProjectStore.save(sceneToSave, view: savedView, to: url)
             }
         } catch {
             return presentError(error, title: "\(url.lastPathComponent) could not be saved")
@@ -38,14 +38,23 @@ extension MainWindowController {
         confirm("Saved \(url.lastPathComponent).")
     }
 
-    /// Writes the view with the live rotation of the band surface, so that it comes back exactly.
+    /// Writes the view to a state file, which names the structure file.
     internal func saveState(to url: URL) throws {
+        try StateStore.save(sceneToSave, view: savedView, sourceURL: sourceURL, to: url)
+    }
+
+    /// The parts of the view that the scene does not hold.
+    var savedView: SavedView {
+        SavedView(camera: camera, cameraBookmarks: cameraBookmarks, kPathSampling: state.kPathSampling,
+                  analysis: AnalysisSettings(state))
+    }
+
+    /// The scene with the rotation of the band surface, which only its plot knows.
+    private var sceneToSave: Scene {
         var snapshot = scene
         snapshot.bandSurfaceOrientation = BandSurfaceOrientation(
             azimuthDegrees: bandSurfaceView.azimuthDegrees,
             elevationDegrees: bandSurfaceView.elevationDegrees)
-        try StateStore.save(snapshot, camera: camera, sourceURL: sourceURL, to: url,
-                            kPathSampling: state.kPathSampling,
-                            cameraBookmarks: cameraBookmarks)
+        return snapshot
     }
 }

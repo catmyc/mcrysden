@@ -35,7 +35,7 @@ enum Converter {
         case "xyz": return .xyz
         case "pwi", "in", "inp", "qe": return .qeInput
         case "struct": return .wienStruct
-        case "d12", "crystal": return .crystal03
+        case "d12", "crystal": return .crystalInput
         default: return nil
         }
     }
@@ -49,7 +49,7 @@ enum Converter {
         case .xyz: return "xyz"
         case .qeInput: return "pwi"
         case .wienStruct: return "struct"
-        case .crystal95, .crystal98, .crystal03, .crystalNew: return "d12"
+        case .crystalInput: return "d12"
         }
     }
 

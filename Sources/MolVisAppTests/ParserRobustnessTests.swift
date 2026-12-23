@@ -4,7 +4,7 @@ import XCTest
 
 /// Parser-robustness regression coverage from the adversarial review: duplicate
 /// DOS energy rows are dropped instead of rejecting the file, unrecognized
-/// CRYSCAL space groups fail loudly instead of silently misparsing as cubic,
+/// CRYSTAL space groups fail loudly instead of silently misparsing as cubic,
 /// and FHI-aims COORD.OUT species names resolve through the full element table.
 final class ParserRobustnessTests: XCTestCase {
 

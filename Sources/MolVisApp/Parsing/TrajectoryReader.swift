@@ -14,7 +14,9 @@ struct FrameList {
 
     /// Returns nil when the format knows no frames. Throws when the file cannot be
     /// read; a file that merely holds no frames gives an empty list.
-    init?(_ url: URL, as format: ParseFormat) throws {
+    init?(_ url: URL, as format: ParseFormat?) throws {
+        try validateInputSize(url)
+        guard let format = format ?? ParseFormat.from(url: url) else { return nil }
         var found = MolEnvFrames()
         defer { molenv_frames_free(&found) }
         switch format {
@@ -81,14 +83,15 @@ final class TrajectoryReader: Sendable {
     let format: ParseFormat?
     var frameCount: Int { list.frames.count }
 
+    private let file: SourceFile
     private let list: FrameList
     private let bands: BandStructure?
 
     /// Returns nil when the file is unreadable or holds fewer than two frames.
     init?(url: URL, format: ParseFormat?) {
-        guard let actual = format ?? ParseFormat.from(url: url),
-              (try? validateInputSize(url)) != nil,
-              let list = try? FrameList(url, as: actual), list.frames.count > 1 else { return nil }
+        guard let file = try? SourceFile.open(url),
+              let list = try? FrameList(file.readable, as: format), list.frames.count > 1 else { return nil }
+        self.file = file
         self.url = url
         self.format = format
         self.list = list
@@ -97,7 +100,7 @@ final class TrajectoryReader: Sendable {
 
     /// Decode one frame (0-based). It equals `Parser.load(url, frameIndex: index)`.
     func frame(at index: Int) throws -> LoadedScene {
-        var loaded = try list.read(index, bands: bands)
+        var loaded = try file.read { _ in try list.read(index, bands: bands) }
         loaded.findBonds()
         return loaded
     }
