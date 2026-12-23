@@ -127,7 +127,7 @@ private struct ElectronicResults: View {
 
     var body: some View {
         if let reason = Self.commonReason(in: report) {
-            InspectorNote("Gap, band edges and masses cannot be determined: \(reason).")
+            InspectorNote("Gap, band edges and masses are not available. \(reason.asSentence)")
         } else {
             ForEach(Array(report.rows.enumerated()), id: \.offset) { _, row in
                 ReadoutRow(row.metric, row.value)
@@ -165,10 +165,18 @@ struct BandSurfaceSection: View {
                 get: { min(most, max(1, state.bandSurfaceEffectiveSelection.count)) },
                 set: { state.onBandSurfaceClosestCount?($0) }), in: 1...most)
                 .help("Shows this many bands closest to the Fermi level. Tick bands below to choose others.")
-            ForEach(state.bandSurfaceCandidates) { band in
-                Toggle(band.label, isOn: isShown(band))
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 6) {
+                ForEach(state.bandSurfaceCandidates) { band in
+                    Toggle(band.label.withCapital, isOn: isShown(band))
+                }
             }
         }
+    }
+
+    /// As many columns as fit. A name such as "Band 12 (spin down)" needs more room.
+    private var columns: [GridItem] {
+        let namesSpin = state.bandSurfaceCandidates.contains { $0.spin > 0 }
+        return [GridItem(.adaptive(minimum: namesSpin ? 130 : 64), spacing: 6, alignment: .leading)]
     }
 
     private func isShown(_ band: BandSurfaceBandInfo) -> Binding<Bool> {

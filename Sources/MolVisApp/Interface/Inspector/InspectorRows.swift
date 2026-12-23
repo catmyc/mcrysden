@@ -306,6 +306,14 @@ struct InspectorNote: View {
     }
 }
 
+extension String {
+    /// "band 3" as "Band 3".
+    var withCapital: String { prefix(1).uppercased() + dropFirst() }
+
+    /// A reason such as "no unit cell" as a sentence of its own.
+    var asSentence: String { withCapital + (hasSuffix(".") ? "" : ".") }
+}
+
 /// The name of a group of controls inside a section.
 struct InspectorSubheading: View {
     let title: String

@@ -17,14 +17,16 @@ struct SummarySection: View {
             }
             FlowLayout {
                 Button("Atom table…") { state.onShowAtomTable?() }
-                Menu("Export structure") {
-                    ForEach(StructureExportFormat.allCases, id: \.self) { format in
-                        Button("\(format.label)…") { state.onExportStructure?(format) }
+                Menu("Save as") {
+                    Button("Project with view settings…") { saveProject() }
+                    Section("Structure only") {
+                        ForEach(StructureExportFormat.allCases, id: \.self) { format in
+                            Button("\(format.label)…") { state.onExportStructure?(format) }
+                        }
                     }
                 }
                 .fixedSize()
-                Button("Save project…") { saveProject() }
-                    .help("Save the structure together with its view settings and saved views.")
+                .help("A project keeps the structure together with its view settings and saved views.")
             }
         }
     }
@@ -87,9 +89,10 @@ struct SymmetrySection: View {
                 ReadoutRow("Lattice", Self.latticeName(symmetry.bravaisLattice))
                 ReadoutRow("Sites", Self.wyckoffSites(symmetry.wyckoffLetters))
                 ReadoutRow("Operations", "\(symmetry.symmetryOperations.count)")
-                ReadoutRow("Tolerance", String(format: "%.0e Å", symmetry.tolerance))
+                ReadoutRow("Tolerance", "\(DecimalFormat.decimals(5).string(symmetry.tolerance)) Å")
             } else {
-                InspectorNote("Not determined: \(state.crystalSymmetry?.reasonDescription ?? "the structure was not analyzed").")
+                let reason = state.crystalSymmetry?.reasonDescription ?? "the structure was not analyzed"
+                InspectorNote("Not determined. \(reason.asSentence)")
             }
         }
     }
@@ -185,7 +188,9 @@ struct CellToolsSection: View {
                                                      set: { state.onApplyBasisTransform?($0) })) {
                     ForEach(cells, id: \.self) { Text($0.label).tag($0) }
                 }
-                InspectorNote(state.basisTransformHelp)
+                if !state.basisTransformHelp.isEmpty {
+                    InspectorNote("Other cells need the symmetry, which could not be determined.")
+                }
                 InspectorSubheading("Deform the cell")
                 DeformationMatrix(matrix: $state.deformationMatrix)
                 FlowLayout {
