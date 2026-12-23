@@ -35,13 +35,7 @@ extension MainWindowController {
             let text = try structureExportText(format)
             try text.write(to: url, atomically: true, encoding: .utf8)
         } catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Structure Export Failed"
-            alert.informativeText = (error as? LocalizedError)?.errorDescription
-                ?? error.localizedDescription
-            alert.addButton(withTitle: "OK")
-            alert.beginSheetModal(for: window)
+            presentError(error, title: "The structure could not be exported")
         }
     }
 
@@ -91,13 +85,7 @@ extension MainWindowController {
                                                             pageRect: pageRect)
             }
         } catch {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Print Failed"
-            alert.informativeText = (error as? LocalizedError)?.errorDescription
-                ?? error.localizedDescription
-            alert.addButton(withTitle: "OK")
-            alert.beginSheetModal(for: window)
+            presentError(error, title: "The view could not be printed")
             return
         }
         let view = NSImageView(frame: NSRect(origin: .zero, size: pageRect.size))

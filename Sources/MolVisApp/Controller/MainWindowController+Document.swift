@@ -4,7 +4,7 @@ import simd
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Opening, installing, reverting and saving documents.
+/// Installing and saving documents.
 extension MainWindowController {
     /// Apply a freshly-loaded scene: reframe the camera ONCE (spec §6 — the
     /// camera resets on file open) and sync the sidebar so the next sidebar
@@ -24,20 +24,36 @@ extension MainWindowController {
         // loadFile renders later, so suppress the invalidation render.
         invalidateComparisonRequest(render: false)
         self.scene = scene
-        self.sourceURL = url
-        self.forcedFormat = format
-        if let url {
-            // Record in the standard recent-documents list and persist the path so
-            // the file can be reopened on the next launch when no CLI input is given.
-            NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            UserDefaults.standard.set(url.path, forKey: App.lastOpenedURLKey)
-            startFileWatching(url)
-        }
+        documentURL = url
+        sourceURL = url
+        forcedFormat = format
+        shell.model.openingFile = nil
+        // Undoing an edit of the previous file would bring its atoms back into this one.
+        window.undoManager?.removeAllActions()
+        if let url { startFileWatching(url) } else { stopFileWatching() }
         // Basis transforms are session-only; a fresh file open restores the input
         // representation regardless of any transform applied to the previous scene.
         currentCellRepresentation = .input
         installScene(scene, frameIndex: frameIndex,
                      frameCount: url.map { Parser.frameCount($0, as: format) } ?? 1)
+    }
+
+    /// Shows a document read by `App.loadDocument`, with what its state restores besides the scene.
+    func show(_ document: LoadedDocument) {
+        loadFile(document.scene, from: document.sourceURL, format: document.format,
+                 frameIndex: document.scene.currentFrame, cameraBookmarks: document.cameraBookmarks)
+        if let savedURL = document.savedURL {
+            documentURL = savedURL
+            documentDidChange()
+        }
+        // The scene does not hold the sampling density, so it did not reach the sidebar yet.
+        state.kPathSampling = document.kPathSampling
+        guard let camera = document.camera else { return }
+        self.camera = camera
+        scene.camera = camera
+        // Set the switch from the restored camera, or the next sidebar change would undo it.
+        state.orthographic = !camera.perspective
+        setNeedsRender()
     }
 
     /// Re-apply the CLI electronic-structure display flags (--bands/--dos/--band-surf)
@@ -46,12 +62,12 @@ extension MainWindowController {
     /// already reported them at open time; a reload leaves the scene unchanged.
     func applyElectronicStructureFlags(to scene: inout Scene) {
         let flags = electronicStructureFlags
-        guard flags.bandPlot || flags.dosPlot || flags.bandSurf else { return }
+        guard flags.isAny else { return }
         do {
             try App.applyElectronicStructureFlags(scene: &scene, flags: flags,
                                                   kPathSampling: state.kPathSampling)
         } catch {
-            print("[mcrysden] warning: electronic-structure flags failed on reload: \(error)")
+            Console.error("warning: electronic-structure flags failed on reload: \(error)")
         }
     }
 
@@ -82,41 +98,10 @@ extension MainWindowController {
         selectedRouteNodeIndex = nil
         lastRouteGeneration = state.routeGeneration
         applyCameraForNewSceneIfNeeded()
-        // Graph data replaces the Metal canvas. DOS takes precedence if a loaded
-        // scene ever contains both DOS and band data.
-        let hasBands = scene.bandStructure != nil
-        bandGrapher.bandStructure = scene.bandStructure
-        bandGrapher.highSymmetryIndices = scene.bandStructure.map { bs in
-            bs.kPoints.indices.filter { !bs.kPoints[$0].label.isEmpty }
-        } ?? []
-        dosGrapher.densityOfStates = scene.densityOfStates
-        bandSurfaceView.bandSurface = scene.bandSurface
-        if let o = scene.bandSurfaceOrientation {
-            bandSurfaceView.azimuthDegrees = o.azimuthDegrees
-            bandSurfaceView.elevationDegrees = o.elevationDegrees
-        } else {
-            // A scene without a persisted orientation must not inherit the previous
-            // document's angles: reset to the view defaults.
-            bandSurfaceView.azimuthDegrees = 30
-            bandSurfaceView.elevationDegrees = 24
-        }
-        // Electronic-structure section is available when any graph/surface is populated.
-        // (Not a @Published scene field — set directly, not via state, to avoid
-        // persisting view-only availability into the scene.)
-        //
-        // The picker comes first: setting the flag triggers a sync that rebuilds
-        // the band surface from the picker's selection.
-        refreshBandSurfaceBandUI()
-        // The frame counter comes first too: with the old file's frame index still in place, the
-        // sync would load that frame of the new file.
+        // The frame counter comes before the plots, whose settings start a sync: with the old
+        // file's frame index still in place, that would load that frame of the new file.
         animationSourceDidChange(frameIndex: frameIndex, frameCount: frameCount)
-        state.electronicStructureEnabled = hasBands || scene.densityOfStates != nil || scene.bandSurface != nil
-        updateElectronicStructureGraphs()
-        updatePowderXRD()
-        // A 2D scalar grid: the color-plane is now drawn as a textured quad in the
-        // Metal scene by the renderer (gated on scene.showColorPlane). No separate
-        // canvas swap needed.
-        updateContentVisibility()
+        installPlotData(from: scene)
         // A freshly installed scene owns a new atom set: drop the cached H-bond
         // fingerprint and re-derive the pairs for it (a no-op when disabled).
         hbondGeometryDidChange()
@@ -127,18 +112,25 @@ extension MainWindowController {
         documentDidChange()
     }
 
-    /// File > Revert To Saved: re-read the current source file (with the same
-    /// forced format, if any) and reload it, exactly as Open does. No-op when no
-    /// file is loaded.
-    func revertToSource() {
-        guard let url = sourceURL else { return }
-        do {
-            let scene = Scene(loaded: try Parser.load(url, as: forcedFormat))
-            currentCellRepresentation = .input
-            loadFile(scene, from: url, format: forcedFormat, frameIndex: 0)
-        } catch {
-            print("[mcrysden] revert failed: \(error)")
-        }
+    /// Gives the plots their data, and shows the ones that have any.
+    func installPlotData(from scene: Scene) {
+        bandGrapher.bandStructure = scene.bandStructure
+        bandGrapher.highSymmetryIndices = scene.bandStructure.map { bands in
+            bands.kPoints.indices.filter { !bands.kPoints[$0].label.isEmpty }
+        } ?? []
+        dosGrapher.densityOfStates = scene.densityOfStates
+        bandSurfaceView.bandSurface = scene.bandSurface
+        // Without a saved orientation, start with the standard one, not with that of the last file.
+        let orientation = scene.bandSurfaceOrientation
+        bandSurfaceView.azimuthDegrees = orientation?.azimuthDegrees ?? 30
+        bandSurfaceView.elevationDegrees = orientation?.elevationDegrees ?? 24
+        // The band picker comes first: setting the flag rebuilds the band surface from it.
+        refreshBandSurfaceBandUI()
+        state.electronicStructureEnabled =
+            scene.bandStructure != nil || scene.densityOfStates != nil || scene.bandSurface != nil
+        updateElectronicStructureGraphs()
+        updatePowderXRD()
+        updateContentVisibility()
     }
 
     /// Scene -> sidebar mirror for the Tier-1 appearance fields, the exact
@@ -171,27 +163,6 @@ extension MainWindowController {
     /// installation paths (`installScene`, `reloadFrame`).
     func mirrorTier1AppearanceToState(from scene: Scene) {
         MainWindowController.mirrorTier1Appearance(scene, into: state)
-    }
-
-    /// Parse and load a structure file dropped onto the viewer (drag-and-drop).
-    /// Mirrors the Open workflow: parse, load, non-fatal console error on failure.
-    /// Parsing runs off the main thread so a large structure never blocks the drag
-    /// session; a generation counter guards against out-of-order async completion.
-    func loadDroppedFile(_ url: URL) {
-        loadGeneration += 1
-        let gen = loadGeneration
-        let capturedURL = url
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            do {
-                let scene = Scene(loaded: try Parser.load(capturedURL))
-                Task { @MainActor in
-                    guard let self, self.loadGeneration == gen else { return }
-                    self.loadFile(scene, from: capturedURL, format: nil, frameIndex: 0)
-                }
-            } catch {
-                print("[mcrysden] drop open failed: \(error)")
-            }
-        }
     }
 
     // MARK: - XCrySDen script (.tcl) save / load
