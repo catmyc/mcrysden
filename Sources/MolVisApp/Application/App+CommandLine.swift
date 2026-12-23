@@ -87,7 +87,7 @@ extension App {
         FormatInfo(flag: "--struct", name: "WIEN2k structure",
                    extensions: ["struct"], format: .struct_),
         FormatInfo(flag: "--crystal", name: "CRYSTAL input",
-                   extensions: ["r1"], format: .crystal),
+                   extensions: ["r1", "d12"], format: .crystal),
         FormatInfo(flag: "--orca", name: "ORCA output",
                    extensions: ["orca"], format: .orca),
         FormatInfo(flag: "--fhi", name: "FHI-aims structure",
