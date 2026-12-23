@@ -10,7 +10,7 @@ struct FrameList {
     /// Says which frames are missing, and why.
     let notice: String?
     private let forceBlocks: Int
-    private let hasBands: Bool
+    let hasBands: Bool
 
     /// Returns nil when the format knows no frames. Throws when the file cannot be
     /// read; a file that merely holds no frames gives an empty list.

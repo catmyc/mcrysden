@@ -286,6 +286,10 @@ enum Parser {
         }
         // `.out` is ambiguous: QE's bands.x writes one with bands only.
         if format == .pwo, list.frames.isEmpty {
+            guard list.hasBands else {
+                throw ParseError.parse(path: url.path, line: 0, reason: "there is no complete list of atoms and no "
+                    + "band energies, so it is no output of Quantum ESPRESSO's pw.x")
+            }
             return try loadBands(url, computeMeshDOS: computeMeshDOS)
         }
         var loaded = try list.read(frame, bands: try list.bands())

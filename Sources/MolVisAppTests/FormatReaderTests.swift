@@ -226,4 +226,94 @@ final class FormatReaderTests: XCTestCase {
             ("&input\n ibrav = 1, celldm(1) = 8, nat = 2, ntyp = 1\n&end\n0 0 0 1\n'Cu' 1 1 1.0\n", 0, "1 atoms follow the namelist"),
         ], "bad.in")
     }
+
+    // MARK: Quantum ESPRESSO output
+
+    /// The top of an output for a box of 4 Å with a molecule of water.
+    private func qeOutput(unit: String = "alat", atoms: [String]? = nil) -> String {
+        let water = ["O   tau(   1) = (   0.5000000   0.5000000   0.5000000  )",
+                     "H1  tau(   2) = (   0.6892500   0.5000000   0.6465000  )",
+                     "H2  tau(   3) = (   0.3107500   0.5000000   0.6465000  )"]
+        let rows = (atoms ?? water).enumerated().map { "         \($0.offset + 1)           \($0.element)" }
+        return """
+             bravais-lattice index     =            1
+             lattice parameter (\(unit))  =       7.5589  a.u.
+             number of atoms/cell      =            3
+
+             celldm(1)=   7.558905  celldm(2)=   0.000000  celldm(3)=   0.000000
+
+             crystal axes: (cart. coord. in units of \(unit))
+                       a(1) = (   1.000000   0.000000   0.000000 )
+                       a(2) = (   0.000000   1.000000   0.000000 )
+                       a(3) = (   0.000000   0.000000   1.000000 )
+
+             site n.     atom                  positions (\(unit) units)
+        \(rows.joined(separator: "\n"))
+
+           Crystallographic axes
+
+             site n.     atom                  positions (cryst. coord.)
+                 1           O   tau(   1) = (  0.1000000  0.1000000  0.1000000  )
+
+        """
+    }
+
+    private let qeForces = """
+             Forces acting on atoms (cartesian axes, Ry/au):
+
+             atom    1 type  1   force =     0.00000000    0.00000000    0.01000000
+             atom    2 type  2   force =     0.00000000    0.00000000   -0.00500000
+             atom    3 type  2   force =     0.00000000    0.00000000   -0.00500000
+
+        """
+
+    /// The starting structure stands at the top. The steps follow in three different forms.
+    func testStructuresOfQuantumEspressoOutput() throws {
+        let water: [(String, String, Float)] = [("O", "H", 0.957), ("H", "H", 1.514)]
+        let single = try load(qeOutput() + qeForces, "scf.out")
+        check(single, "H2O1", water, volume: 64, "single calculation")
+        XCTAssertEqual(single.atoms.map(\.label), ["O", "H1", "H2"])
+        XCTAssertEqual(single.atoms[0].force?.z ?? 0, 0.01 * ForceParser.ryPerAu_to_eVPerAng, accuracy: 1e-4)
+
+        // Every step has the hydrogen atoms 0.01 alat further out than the one before.
+        func step(_ n: Int, _ row: (String, String, String) -> String) -> String {
+            let x = String(format: "%.9f", 0.18925 + 0.01 * Double(n))
+            return [row("O", "0", "0"), row("H1", x, "0.1465"), row("H2", "-" + x, "0.1465")].joined(separator: "\n") + "\n"
+        }
+        let named = { (name: String, x: String, z: String) in "\(name)  \(x)  0.0  \(z)" }
+        let numbered = { (name: String, x: String, z: String) in "  \(x)  0.0  \(z)  \(name == "O" ? 1 : 2)" }
+        let search = "\n     Search of equilibrium positions: iteration #    1, scf threshold 2.01E-07\n\n"
+        let final = "\n     Final estimate of positions\n"
+        let outputs = [
+            "PWscf 1.2": qeOutput(unit: "a_0") + qeForces + search + step(1, named) + qeForces + final + step(2, named),
+            "PWscf 0.0": qeOutput(unit: "a_0") + qeForces + search + step(1, numbered) + qeForces + final + step(2, numbered),
+            "cards": qeOutput() + qeForces + "ATOMIC_POSITIONS (alat)\n" + step(1, named) + qeForces
+                + "     Final estimate of positions\n\nATOMIC_POSITIONS (alat)\n" + step(2, named)
+                // The last calculation of a variable-cell relaxation prints the top again.
+                + qeOutput() + qeForces
+        ]
+        for (name, text) in outputs {
+            let url = try write(text, "\(name).out")
+            XCTAssertEqual(Parser.frameCount(url), 3, name)
+            for frame in 0..<3 {
+                let loaded = try Parser.load(url, frameIndex: frame)
+                let half = 4 * (0.18925 + 0.01 * Float(frame))
+                check(loaded, "H2O1", [("H", "H", 2 * half), ("O", "H", (half * half + 0.586 * 0.586).squareRoot())],
+                      volume: 64, "\(name), frame \(frame)")
+                XCTAssertEqual(loaded.atoms.map(\.label), ["O", "H1", "H2"], name)
+                XCTAssertEqual(loaded.forceSet != nil, frame < 2 || name == "cards", "\(name), frame \(frame)")
+            }
+        }
+        // The energies of a k-point mesh do not take the place of the atoms.
+        var scene = Scene(loaded: single)
+        scene.bandStructure = BandStructure(kPoints: [], fermiEnergy: nil, nSpin: 1, kPointsPerSpin: 0, isMesh: true)
+        XCTAssertNil(scene.plottedBands)
+        scene.bandStructure?.isMesh = false
+        XCTAssertNotNil(scene.plottedBands)
+
+        try checkFailures([
+            (qeOutput(atoms: ["O   tau(   1) = (   0.5   0.5   0.5  )"]), 0, "no complete list of atoms"),
+            ("Program PWSCF v.6.5 starts\n", 0, "no complete list of atoms")
+        ], "cut.out")
+    }
 }

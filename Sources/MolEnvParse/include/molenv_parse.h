@@ -87,7 +87,7 @@ typedef struct {
 /// `molenv_last_error` then says what kept further ones from being read, and is
 /// empty when all is well. Free the list with `molenv_frames_free`.
 int molenv_index_axsf(const char *path, MolEnvFrames *out);
-/// One frame for every ATOMIC_POSITIONS block of a QE PWscf output.
+/// The frames of a QE PWscf output: the starting structure and every step after it.
 int molenv_index_pwo(const char *path, MolEnvFrames *out);
 /// One frame for every line that contains `marker`.
 int molenv_index_marker(const char *path, const char *marker, MolEnvFrames *out);

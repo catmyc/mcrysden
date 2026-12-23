@@ -805,8 +805,9 @@ MolEnvScene* parse_pdb(const char *path) {
 
 /* ----- Quantum Espresso PWscf output (.pwo, .out) -----
 
-   Every ATOMIC_POSITIONS block is a frame. Its cell comes from the latest
-   CELL_PARAMETERS block, or from the crystal axes at the top. The forces and the
+   Every list of the atoms is a frame: the one at the top of the output, with the
+   starting structure, and then one for each step. The cell of a step comes from the
+   latest CELL_PARAMETERS block, or from the crystal axes at the top. The forces and the
    energy of a step are read in Swift, from the same part of the file. */
 
 /* 1 bohr in angstrom. */
@@ -882,6 +883,10 @@ static int read_run_data(PWOReader *r, const char *line) {
         double alat = equals ? atof(equals + 1) : 0;
         if (!isfinite(alat) || alat <= 0) return line_error(&r->in, "the lattice parameter is not a positive number");
         r->alat = alat;
+    } else if (strncmp(line, "celldm(1)=", 10) == 0) {
+        /* the same number with more digits, but 0 when only A was given */
+        double alat = atof(line + 10);
+        if (r->alat > 0 && fabs(alat - r->alat) < 1e-4 * r->alat) r->alat = alat;
     } else if (strncmp(line, "number of atoms/cell", 20) == 0) {
         const char *equals = strrchr(line, '=');
         char word[64];
@@ -904,28 +909,100 @@ static int read_run_data(PWOReader *r, const char *line) {
 
 static const char *after_blanks(const char *text) { return text + strspn(text, " \t"); }
 
-static int is_positions_card(const char *line) { return strncmp(line, "ATOMIC_POSITIONS", 16) == 0; }
+/* ----- Lists of the atoms ----- */
 
-/* Passes over the atoms of a step. Returns 0 when some are missing. */
-static int skip_positions(PWOReader *r) {
+typedef enum {
+    NO_ATOMS,
+    POSITIONS_CARD,     /* ATOMIC_POSITIONS (unit), then "H  0.1 0.2 0.3" */
+    FIRST_POSITIONS,    /* at the top: "1  H  tau( 1) = ( 0.1 0.2 0.3 )", in units of alat */
+    OLD_STEP            /* PWscf 1.x: "H  0.1 0.2 0.3" or "0.1 0.2 0.3  2", in units of alat */
+} AtomList;
+
+static AtomList atom_list(const char *line) {
+    if (strncmp(line, "ATOMIC_POSITIONS", 16) == 0) return POSITIONS_CARD;
+    if (strncmp(line, "site n.", 7) == 0 && (strstr(line, "a_0 units") || strstr(line, "alat units")))
+        return FIRST_POSITIONS;
+    if (strncmp(line, "Search of equilibrium positions", 31) == 0 ||
+        strncmp(line, "Final estimate of positions", 27) == 0 ||
+        strncmp(line, "Entering Dynamics", 17) == 0) return OLD_STEP;
+    return NO_ATOMS;
+}
+
+/* Reads an atom in any of these forms. The name stays empty when the line has only the
+   number of the type. Returns 0 when the line is no atom. */
+static int read_pwo_atom(const char *line, char name[16], double p[3]) {
+    const char *list = strstr(line, "tau(");
+    name[0] = '\0';
+    if (list) {
+        list = strstr(list, "= (");
+        return list && sscanf(line, "%*s %15s", name) == 1 &&
+               sscanf(list + 3, "%lf %lf %lf", &p[0], &p[1], &p[2]) == 3;
+    }
+    if (isalpha((unsigned char)*after_blanks(line)))
+        return sscanf(line, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) == 4;
+    int type = 0;
+    return sscanf(line, "%lf %lf %lf %d", &p[0], &p[1], &p[2], &type) == 4 && type > 0;
+}
+
+/* Moves from the title of a list to its first atom. The title of an old step has other
+   lines after it; in later versions an ATOMIC_POSITIONS block follows instead. */
+static int go_to_atoms(PWOReader *r, AtomList list) {
+    char name[16];
+    double p[3];
+    for (int others = 0; list == OLD_STEP && others < 6; others++) {
+        if (!next_line(&r->in)) return 0;
+        int found = read_pwo_atom(r->in.text, name, p);
+        if (found || atom_list(after_blanks(r->in.text)) != NO_ATOMS) {
+            unread_line(&r->in);
+            return found;
+        }
+    }
+    return list != OLD_STEP;
+}
+
+/* Passes over the atoms of a list. Returns 0 when some are missing. */
+static int skip_atoms(PWOReader *r, AtomList list) {
+    char name[16];
+    double p[3];
+    if (!go_to_atoms(r, list)) return 0;
     for (int i = 0; i < r->natoms; i++) {
         if (!next_line(&r->in)) return 0;
-        if (!is_atom_row(r->in.text)) { unread_line(&r->in); return 0; }
+        int found = list == POSITIONS_CARD ? is_atom_row(r->in.text) : read_pwo_atom(r->in.text, name, p);
+        if (!found) { unread_line(&r->in); return 0; }
     }
     return r->natoms > 0;
 }
 
-/* Reads the atoms of a step; its ATOMIC_POSITIONS line is the current one. */
+/* The names of the atoms, from the list at the top. */
+static int read_names(const PWOReader *steps, MolEnvScene *out) {
+    PWOReader r;
+    if (!open_pwo(&r, steps->in.path)) return 0;
+    while (next_line(&r.in) && atom_list(after_blanks(r.in.text)) != FIRST_POSITIONS) {}
+    char name[16];
+    double p[3];
+    int count = 0;
+    while (count < out->natoms && next_line(&r.in) && read_pwo_atom(r.in.text, name, p) && name[0]) {
+        MolEnvAtom *atom = &out->atoms[count++];
+        snprintf(atom->label, sizeof atom->label, "%s", name);
+        atom->atomic_number = molenv_element_of_label(name);
+    }
+    close_lines(&r.in);
+    return count == out->natoms || line_error(&steps->in, "the output does not name the atoms");
+}
+
+/* Reads a list of the atoms; its title is the current line. */
 static int read_positions(PWOReader *r, MolEnvScene *out) {
     LineReader *in = &r->in;
-    char unit[16];
+    AtomList list = atom_list(after_blanks(in->text));
+    char unit[16] = "alat";
     double alat = r->alat, scale = 1;
-    int fractional = 0;
-    read_unit(after_blanks(in->text) + 16, unit, &alat);
+    int fractional = 0, named = 1;
+    if (list == POSITIONS_CARD) read_unit(after_blanks(in->text) + 16, unit, &alat);
     if (unit_scales(unit, alat * (double)BOHR_TO_ANG, &scale, &fractional) != 0)
         return line_error(in, "unknown unit of ATOMIC_POSITIONS");
     if (fractional && !r->have_cell) return line_error(in, "fractional positions without a cell");
     if (r->natoms < 1) return line_error(in, "the number of atoms is not known");
+    if (!go_to_atoms(r, list)) return line_error(in, "a step without atoms");
 
     out->atoms = calloc((size_t)r->natoms, sizeof *out->atoms);
     if (!out->atoms) return line_error(in, "out of memory");
@@ -934,7 +1011,7 @@ static int read_positions(PWOReader *r, MolEnvScene *out) {
         MolEnvAtom *atom = &out->atoms[i];
         char name[16];
         double p[3];
-        if (!next_line(in) || sscanf(in->text, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) < 4)
+        if (!next_line(in) || !read_pwo_atom(in->text, name, p))
             return line_error(in, "a step has fewer atoms than the calculation");
         for (int axis = 0; axis < 3; axis++) {
             double x = scale * p[axis];
@@ -944,8 +1021,9 @@ static int read_positions(PWOReader *r, MolEnvScene *out) {
         }
         snprintf(atom->label, sizeof atom->label, "%s", name);
         atom->atomic_number = molenv_element_of_label(name);
+        if (!name[0]) named = 0;
     }
-    return 1;
+    return named || read_names(r, out);
 }
 
 int molenv_index_pwo(const char *path, MolEnvFrames *out) {
@@ -956,7 +1034,10 @@ int molenv_index_pwo(const char *path, MolEnvFrames *out) {
     int ok = 1;
     while (ok && next_line(&r.in)) {
         const char *line = after_blanks(r.in.text);
-        if (is_positions_card(line)) {
+        AtomList list = atom_list(line);
+        /* A last calculation at the relaxed cell prints the top of the output again. */
+        if (list == FIRST_POSITIONS && out->count > 0) continue;
+        if (list != NO_ATOMS) {
             end_last_frame(out, r.in.start);
             unread_line(&r.in);
             MolEnvFrame frame = frame_here(&r.in);
@@ -965,7 +1046,7 @@ int molenv_index_pwo(const char *path, MolEnvFrames *out) {
             frame.alat = r.alat;
             frame.natoms = r.natoms;
             /* A step that is being written, or was cut off, is no frame yet. */
-            ok = next_line(&r.in) && (!skip_positions(&r) || add_frame(out, &frame));
+            ok = next_line(&r.in) && (!skip_atoms(&r, list) || add_frame(out, &frame));
         } else if (strstr(line, "Forces acting on atoms")) {
             out->force_blocks++;
         } else if (strstr(line, "bands (ev)")) {
