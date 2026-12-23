@@ -33,17 +33,40 @@ extension Scene {
     private func drawnParts() -> [SIMD4<Float>] {
         var corners: [SIMD3<Float>] = []
         if showCellFrame, let cellBox { corners += cellBox.corners }
-        if showIsoSurface, let scalarField { corners += scalarField.corners(beyond: abs(isoLevel)) }
+        if showIsoSurface, let scalarField { corners += drawnLevels.flatMap(scalarField.corners(beyond:)) }
         if showFermiSurface, let band = fermiSurface?.bands.first { corners += band.corners }
-        if showColorPlane, let grid2D { corners += grid2D.corners }
+        // The flat styles have neither planes nor molecular surfaces.
+        let hasDepth = !displayMode.is2D
+        if hasDepth, showColorPlane, let grid2D { corners += grid2D.corners }
+        if hasDepth, cell != nil, volumeSlices.contains(where: \.enabled), let scalarField {
+            corners += scalarField.corners
+        }
         var parts = corners.map { SIMD4<Float>($0, 0) }
         if showBrillouinZone, cell != nil {
             let radius = Float(BZPresentation.fixedDisplayHalfExtent)
             parts.append(SIMD4<Float>(cellBox?.center ?? centroid, radius))
         }
-        // A hidden structure still gives the scale when there is nothing else to see.
+        if hasDepth, molecularSurfaceSettings.enabled { parts += surfaceBalls() }
+        // A hidden structure still gives the scale when there is nothing else to see, and so does
+        // the grid of a file without atoms.
         if showStructure || parts.isEmpty { parts += atomBalls() }
+        if parts.isEmpty, let scalarField { parts = scalarField.corners.map { SIMD4<Float>($0, 0) } }
         return parts
+    }
+
+    /// The values at which isosurfaces are drawn: those of the user, or one on each side of zero.
+    private var drawnLevels: [Float] {
+        guard isoSurfaces.isEmpty else { return isoSurfaces.filter(\.enabled).map { $0.sign * $0.level } }
+        return [isoLevel, -isoLevel]
+    }
+
+    /// The balls whose outside is the molecular surface.
+    private func surfaceBalls() -> [SIMD4<Float>] {
+        let probe = max(0, molecularSurfaceSettings.probeRadius)
+        return atoms.map { atom in
+            let radius = AtomSchemeMetrics.elementVdwRadius(z: atom.atomicNumber, overrides: elementOverrides)
+            return SIMD4<Float>(atom.coord, radius + probe)
+        }
     }
 
     private func atomBalls() -> [SIMD4<Float>] {
@@ -108,23 +131,26 @@ private extension ScalarField {
         corners(from: .zero, to: SIMD3<Int>(nx, ny, nz) &- 1)
     }
 
-    /// The corners of the part of the grid with all values beyond ±`level`. An isosurface
-    /// often fills only the middle of its grid.
+    /// The corners of the part of the grid with all values beyond `level`, as seen from zero.
+    /// An isosurface often fills only the middle of its grid. Empty if there is none at this level.
     func corners(beyond level: Float) -> [SIMD3<Float>] {
         let size = SIMD3<Int>(nx, ny, nz)
         // About fifty places along every axis are enough to see where the surface ends.
         let step = pointwiseMax(size / 50, SIMD3<Int>(repeating: 1))
         var low = size
         var high = SIMD3<Int>(repeating: -1)
+        var isCrossed = false
         for iz in stride(from: 0, to: nz, by: step.z) {
             for iy in stride(from: 0, to: ny, by: step.y) {
-                for ix in stride(from: 0, to: nx, by: step.x) where abs(value(ix, iy, iz)) >= level {
+                for ix in stride(from: 0, to: nx, by: step.x) {
+                    let value = self.value(ix, iy, iz)
+                    guard level < 0 ? value <= level : value >= level else { isCrossed = true; continue }
                     low = pointwiseMin(low, SIMD3<Int>(ix, iy, iz))
                     high = pointwiseMax(high, SIMD3<Int>(ix, iy, iz))
                 }
             }
         }
-        guard high.x >= 0 else { return corners }
+        guard isCrossed, high.x >= 0 else { return [] }
         return corners(from: pointwiseMax(low &- step, .zero), to: pointwiseMin(high &+ step, size &- 1))
     }
 

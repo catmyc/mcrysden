@@ -64,6 +64,20 @@ final class CameraTests: XCTestCase {
             }
         }
 
+        // Of a grid, only the part inside an isosurface that is really drawn needs room.
+        var orbital = try load("N2O.cube")
+        orbital.showIsoSurface = false
+        let molecule = orbital.defaultCamera().distance
+        orbital.showIsoSurface = true
+        orbital.isoLevel = 0.05
+        XCTAssertGreaterThan(orbital.defaultCamera().distance, molecule)
+        orbital.isoSurfaces = [IsoSurfaceSpec(level: 1e6, colorHex: "#ffffff", sign: 1, enabled: true)]
+        XCTAssertEqual(orbital.defaultCamera().distance, molecule, "no value reaches this level")
+        orbital.molecularSurfaceSettings.enabled = true
+        XCTAssertGreaterThan(orbital.defaultCamera().distance, molecule + 1)
+        orbital.displayMode = .ballStick2D
+        XCTAssertEqual(orbital.defaultCamera().distance, molecule, "the flat styles do not draw it")
+
         // One atom does not fill the picture, and a hidden structure still gives the scale.
         var atom = Scene()
         atom.atoms = [Atom(coord: SIMD3<Float>(5, 0, 0), atomicNumber: 1, label: "H")]
