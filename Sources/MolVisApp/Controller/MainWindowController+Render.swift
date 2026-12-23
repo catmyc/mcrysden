@@ -40,6 +40,8 @@ extension MainWindowController {
         updateLabels()
         let text = buildInfoText()
         if infoPanel.string != text { infoPanel.string = text }
+        let measured = scene.measurementResult?.summary ?? ""
+        if state.measurementSummary != measured { state.measurementSummary = measured }
         // Keep the sidebar Forces readout in sync with the scene's forceSet.
         if state.forceSummary != buildForceSummary() { state.forceSummary = buildForceSummary() }
         // Reflect viewport selection into the atom table (only when changed).
