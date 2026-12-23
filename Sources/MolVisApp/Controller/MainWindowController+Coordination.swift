@@ -142,12 +142,6 @@ extension MainWindowController {
         distributionWorkItem = nil
     }
 
-    func cancelAnimationDataRequest() {
-        animationDataCancellationToken?.cancel()
-        animationDataCancellationToken = nil
-        animationDataGeneration += 1
-    }
-
     /// Cancel any in-flight polyhedron analysis, bump its generation so the
     /// stale completion is discarded, and clear the token. Independent of the
     /// coordination token so polyhedron cancellation cannot disturb coordination.

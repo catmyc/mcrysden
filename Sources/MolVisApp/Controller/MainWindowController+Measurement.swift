@@ -31,8 +31,6 @@ extension MainWindowController {
                                                                 cell: scene.cell,
                                                                 periodicDim: scene.periodicDim)
         }
-        // Reveal + dock the readout the first time an atom is selected.
-        if !infoWindow.isVisible { positionInfoWindow(); showInfoWindow() }
         setNeedsRender()
     }
 

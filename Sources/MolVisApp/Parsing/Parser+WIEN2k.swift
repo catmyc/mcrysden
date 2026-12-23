@@ -1,164 +1,233 @@
 import Foundation
 import simd
 
-/// WIEN2k .struct loader.
+/// WIEN2k .struct loader. The layout and the cell vectors are those of XCrySDen's
+/// F/str2xcr.f:
+///
+///     title
+///     F   LATTICE,NONEQUIV. ATOMS  2         lattice in columns 1-4, number of sites from 28
+///     MODE OF CALC=RELA unit=bohr
+///      10.684000 10.684000 10.684000 90.000000 90.000000 90.000000
+///     ATOM= -1: X= .0000000  Y= .0000000  Z= .0000000
+///               MULT= 1          ISPLIT= 2   number of positions; the others follow
+///     Ga         NPT=  381  R0=.000100000 RMT=2.000000000  Z:31.0
+///     three lines with a rotation matrix
+///     ...                                    the next site
+///
+/// Fields have fixed columns and may touch each other. Older files leave out all the
+/// words and keep the columns.
+///
+/// The file gives the atoms of the primitive cell. The scene shows the conventional
+/// cell, so every position of a centred lattice appears two to four times.
 extension Parser {
-    /// WIEN2k .struct crystal structure. Layout (verified against XCrySDen's
-    /// struct2xsf and the 24-fixture WIEN2k example set):
-    ///   <title>
-    ///   <F|P|C>   LATTICE,NONEQUIV. ATOMS  <natoms>
-    ///   MODE OF CALC=RELA|NONREL|...
-    ///   <a> <b> <c> <alpha> <beta> <gamma>      (a,b,c in Bohr, angles degrees)
-    ///   [per atom:]
-    ///   ATOM= <i>: X=<x> Y=<y> Z=<z>          (fractional)
-    ///          MULT= <m>  ISPLIT= <s>
-    ///   <Element>   NPT= <> R0= <> RMT= <> Z: <Z>
-    ///   [optional 3x3 local-rotation matrix, 3 lines]
-    ///   [ <nsym> SYMMETRY OPERATIONS: ... ]
-    /// a,b,c are converted Bohr->Angstrom. Fractional atoms are cartesianized via
-    /// the cell; MULT replicates a site m times to consecutive atoms (all same Z).
     static func loadWIEN2kStruct(_ url: URL) throws -> LoadedScene {
-        let raw = try readCappedText(url)
-        let lines = raw.components(separatedBy: "\n")
-        enum E: Error { case malformed(String) }
-        func tok(_ s: String) -> [String] {
-            s.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        var reader = WIEN2kReader(url: url, lines: try readCappedText(url).components(separatedBy: "\n"))
+        return try reader.read()
+    }
+}
+
+private struct WIEN2kReader {
+    let url: URL
+    let lines: [String]
+    /// Index of the line to read next.
+    var next = 0
+
+    private struct Site {
+        var positions: [SIMD3<Double>]
+        var atomicNumber: Int
+        var name: String
+    }
+
+    init(url: URL, lines: [String]) {
+        self.url = url
+        self.lines = lines
+    }
+
+    mutating func read() throws -> LoadedScene {
+        _ = try line("title")
+        let header = try line("lattice type")
+        guard let lattice = WIEN2kLattice(String(header.prefix(4))) else {
+            throw failure("unknown lattice type '\(header.prefix(4).trimmingCharacters(in: .whitespaces))'")
         }
-        var idx = 0
-        func nextLine() -> String? { guard idx < lines.count else { return nil }; defer { idx += 1 }; return lines[idx] }
-
-        // title (first line, may be blank)
-        _ = nextLine()
-
-        // lattice line: "<F|P|C>   LATTICE,NONEQUIV. ATOMS  <nat>"
-        guard let latLine = nextLine() else { throw E.malformed("empty") }
-        let latToks = tok(latLine)
-        // Cap declared atoms: the reading loop honors this count, so an
-        // absurd value must be rejected before it can drive unbounded work.
-        guard let natoms = latToks.last.flatMap(Int.init), natoms > 0, natoms <= 500_000 else {
-            throw E.malformed("bad atom count: \(latLine)")
+        let countText = String(header.dropFirst(27))
+        guard let siteCount = firstInteger(countText) ?? firstInteger(header),
+              (1...Scene.superCellAtomCap).contains(siteCount) else {
+            throw failure("the number of atoms is missing or out of range")
         }
-        _ = nextLine()   // MODE OF CALC=...
+        let isAngstrom = try line("mode of calculation").lowercased().contains("unit=ang")
+        let vectors = try cellVectors(lattice, unit: isAngstrom ? 1 : Double(Parser.b2a))
 
-        // lattice params
-        guard let pLine = nextLine() else { throw E.malformed("no cell") }
-        // WIEN2k's Fortran cell-param line can glue adjacent floats when a field
-        // overflows (e.g. "90.000000120.000000") and may run to several lines, so
-        // scan for the first 6 floats rather than whitespace-splitting.
-        func scanFloats(_ s: String) -> [Float] {
-            var out: [Float] = []
-            let pattern = #"[+-]?\d+\.?\d*(?:[eE][+-]?\d+)?"#
-            if let rx = try? NSRegularExpression(pattern: pattern) {
-                let ns = s as NSString
-                for m in rx.matches(in: s, range: NSRange(location:0, length:ns.length)) {
-                    if let v = Float(ns.substring(with: m.range)) { out.append(v) }
+        var loaded = LoadedScene()
+        loaded.title = url.lastPathComponent
+        loaded.isCrystal = true
+        loaded.cell = Cell(a: SIMD3<Float>(vectors.0), b: SIMD3<Float>(vectors.1), c: SIMD3<Float>(vectors.2))
+        for _ in 0..<siteCount {
+            let site = try readSite()
+            for position in site.positions {
+                for shift in lattice.centring {
+                    let f = wrapped(lattice.conventional(position) + shift)
+                    let point: SIMD3<Double> = f.x * vectors.0 + f.y * vectors.1 + f.z * vectors.2
+                    loaded.atoms.append(Atom(coord: SIMD3<Float>(point), atomicNumber: site.atomicNumber, label: site.name))
                 }
             }
-            return out
+            guard loaded.atoms.count <= Scene.superCellAtomCap else { throw failure("more than 500,000 atoms") }
         }
-        var params = scanFloats(pLine)
-        while params.count < 6, let more = nextLine() { params += scanFloats(more) }
-        // Reject non-finite params before Cell.fromLattice can turn them into
-        // its zero-cell sentinel (Float("nan") parses as non-nil but isNaN).
-        guard params.count >= 6, params.allSatisfy(\.isFinite) else {
-            throw E.malformed("bad cell params")
-        }
-        let (a, b, c) = (params[0], params[1], params[2])
-        let (alpha, beta, gamma) = (params[3], params[4], params[5])
-        let cell = Cell.fromLattice(a: a * b2a, b: b * b2a, c: c * b2a,
-                                    alpha: alpha, beta: beta, gamma: gamma)
+        return loaded
+    }
 
-        // Read atom SITES. Each site:
-        //   "ATOM= <i>: X=.. Y=.. Z=.."   (or "Atom <i>: ...")  <- 1st position
-        //   MULT= <m>  ISPLIT= <s>
-        //   [m-1 further "<i>: X=.. Y=.. Z=.." position lines]  <- same site
-        //   <Element>  NPT=<> R0=<> RMT=<> Z: <Z>                 <- element
-        //   [optional LOCAL ROT MATRIX: 3 lines of 3 numbers]
-        // WIEN2k emits m distinct positions per site (the ATOM line + m-1 follow-ups);
-        // we emit each once. (MULT=1 => just the ATOM line.)
-        var atoms: [Atom] = []
-        func parseVal(_ key: String, _ t: [String]) -> Float? {
-            for (i, tok) in t.enumerated() where tok.hasPrefix(key) {
-                let rest = tok.dropFirst(key.count)
-                if let v = Float(rest) { return v }            // "X=0.333" (attached)
-                if rest.isEmpty, i + 1 < t.count {              // "X= .333" (space after =)
-                    return Float(t[i + 1])
-                }
-            }
-            return nil
-        }
-        func parseInt(_ key: String, _ t: [String]) -> Int? {
-            for i in 0..<t.count where t[i] == key && i+1 < t.count { return Int(t[i+1]) }
-            return nil
-        }
-        while let line = nextLine() {
-            let t = tok(line)
-            // site start: "ATOM= <i>:" / "Atom <i>:" (first position line)
-            let firstIsAtom = (!t.isEmpty && (t[0] == "ATOM=" || t[0] == "Atom" || t[0] == "ATOM"))
-            // Reject non-finite coordinates: Float("nan")/Float("inf") parse as
-            // non-nil, so isFinite is required on every component.
-            guard firstIsAtom, let x = parseVal("X=", t), x.isFinite,
-                  let y = parseVal("Y=", t), y.isFinite,
-                  let z = parseVal("Z=", t), z.isFinite else {
-                // not a site-start line (symmetry ops, stray text) -> skip
-                continue
-            }
-            var positions = [SIMD3<Float>(x, y, z)]
-            // MULT line directly follows the first position line
-            let mult = parseInt("MULT=", tok(nextLine() ?? "")) ?? 1
-            // read the remaining (m-1) position lines, each "<i>: X=.. Y=.. Z=.."
-            while positions.count < mult, let pline = nextLine() {
-                let pt = tok(pline)
-                // MULT position lines must also be finite (same NaN/inf risk).
-                if let px = parseVal("X=", pt), px.isFinite,
-                   let py = parseVal("Y=", pt), py.isFinite,
-                   let pz = parseVal("Z=", pt), pz.isFinite {
-                    positions.append(SIMD3<Float>(px, py, pz))
-                }
-            }
-            // element + Z line
-            let elemLine = nextLine() ?? ""
-            let eTok = tok(elemLine)
-            var Z = 0
-            for (i, tk) in eTok.enumerated() where tk == "Z:" && i+1 < eTok.count {
-                // Bound the Float before converting: a non-finite or out-of-range Z must
-                // not trap and must fall back to the symbol-based resolution below.
-                if let f = Float(eTok[i+1]), f.isFinite, let exact = Int(exactly: f.rounded(.towardZero)) {
-                    Z = exact
-                }
-            }
-            let symbol = eTok.first ?? ""
-            // skip optional 3x3 rotation matrix (3 lines, each 3 pure numbers)
-            let saved = idx
-            var steps = 0
-            for _ in 0..<3 {
-                guard idx < lines.count, tok(lines[idx]).count == 3,
-                      tok(lines[idx]).compactMap({ Float($0) }).count == 3 else { break }
-                idx += 1; steps += 1
-            }
-            if steps != 3 { idx = saved }
+    // MARK: Records
 
-            if Z == 0 { Z = Table.z(symbol) }
-            let sym = symbol.isEmpty ? Table.id(Z) : symbol
-            for frac in positions {
-                // Cap total atoms across all sites: an absurd MULT or a runaway
-                // loop must not allocate unboundedly.
-                if atoms.count >= 500_000 { throw E.malformed("too many atoms") }
-                let cart = cell.cartesian(frac)
-                // The Cartesian result must be finite: a non-finite fractional
-                // coordinate or a degenerate cell can produce inf/NaN here.
-                guard cart.x.isFinite, cart.y.isFinite, cart.z.isFinite else {
-                    throw E.malformed("non-finite atom position")
-                }
-                atoms.append(Atom(coord: cart, atomicNumber: Z, label: sym))
+    private mutating func cellVectors(_ lattice: WIEN2kLattice, unit: Double) throws
+        -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let text = try line("cell constants")
+        // Six fields of width 10. Files written by hand separate them with blanks.
+        let columns = (0..<6).map { field(text, (10 * $0 + 1)...(10 * $0 + 10)) }.prefix { !$0.isEmpty }
+        let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        var constants = columns.compactMap(Double.init)
+        if constants.count < 3 || constants.count < columns.count { constants = words.compactMap(Double.init) }
+        guard constants.count >= 3, constants.allSatisfy(\.isFinite), constants.prefix(3).allSatisfy({ $0 > 0 }) else {
+            throw failure("the cell needs three lengths")
+        }
+        // An angle that is 0 or missing is a right one.
+        let angles = (3..<6).map { $0 < constants.count && constants[$0] != 0 ? constants[$0] : 90 }
+        let lengths = SIMD3(constants[0], constants[1], constants[2]) * unit
+        let vectors = lattice.vectors(lengths: lengths, angles: SIMD3(angles[0], angles[1], angles[2]))
+        let volume = abs(simd_dot(vectors.0, simd_cross(vectors.1, vectors.2)))
+        // NaN from impossible angles fails this comparison, too.
+        guard volume > 1e-6 * lengths.x * lengths.y * lengths.z, lengths.max() < 1e6 else {
+            throw failure("the constants \(text.trimmingCharacters(in: .whitespaces)) do not make a cell")
+        }
+        return vectors
+    }
+
+    private mutating func readSite() throws -> Site {
+        var positions = [try readPosition()]
+        let countLine = try line("number of positions")
+        guard let count = firstInteger(countLine), count > 0 else {
+            throw failure("the number of positions is missing")
+        }
+        while positions.count < count { positions.append(try readPosition()) }
+
+        let text = try line("name of the atom")
+        let words = text.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        let name = words.first ?? ""
+        let charge = value(after: "Z:", in: text) ?? words.last.flatMap(Double.init) ?? 0
+        let atomicNumber = (1...118).contains(charge.rounded()) ? Int(charge.rounded()) : ElementTable.atomicNumber(name)
+        // The rotation matrix. Files without one go on with the next site.
+        for _ in 0..<3 where next < lines.count && value(after: "X=", in: lines[next]) == nil { next += 1 }
+        // Some files write a zero for the O of oxygen.
+        return Site(positions: positions, atomicNumber: atomicNumber,
+                    name: name.contains(where: \.isLetter) ? name : ElementTable.symbol(atomicNumber))
+    }
+
+    private mutating func readPosition() throws -> SIMD3<Double> {
+        let text = try line("position of an atom")
+        let marked = ["X=", "Y=", "Z="].compactMap { value(after: $0, in: text) }
+        let numbers = marked.count == 3 ? marked
+            : [13...22, 26...35, 39...48].compactMap { Double(field(text, $0)) }
+        guard numbers.count == 3, numbers.allSatisfy(\.isFinite) else {
+            throw failure("the position of an atom needs three numbers")
+        }
+        return SIMD3(numbers[0], numbers[1], numbers[2])
+    }
+
+    // MARK: Text
+
+    private mutating func line(_ content: String) throws -> String {
+        guard next < lines.count, next < lines.count - 1 || !lines[next].isEmpty else {
+            throw failure("the file ends before the \(content)")
+        }
+        next += 1
+        return lines[next - 1]
+    }
+
+    /// The text in some columns, which count from 1.
+    private func field(_ text: String, _ columns: ClosedRange<Int>) -> String {
+        text.dropFirst(columns.lowerBound - 1).prefix(columns.count).trimmingCharacters(in: .whitespaces)
+    }
+
+    private func value(after mark: String, in text: String) -> Double? {
+        guard let range = text.range(of: mark) else { return nil }
+        let rest = text[range.upperBound...].drop { $0 == " " }
+        return Double(rest.prefix { $0.isASCII && ($0.isNumber || "+-.eE".contains($0)) })
+    }
+
+    private func firstInteger(_ text: String) -> Int? {
+        text.split(whereSeparator: { !("0"..."9").contains($0) }).first.flatMap { Int($0) }
+    }
+
+    /// Brings a fractional position into 0..<1. The file has 7 or 8 decimals, so
+    /// 1/3 + 2/3 may fall just short of the next cell.
+    private func wrapped(_ position: SIMD3<Double>) -> SIMD3<Double> {
+        var result = position - position.rounded(.down)
+        for axis in 0..<3 where result[axis] > 1 - 1e-6 { result[axis] = 0 }
+        return result
+    }
+
+    private func failure(_ reason: String) -> ParseError {
+        .parse(path: url.path, line: next, reason: reason)
+    }
+}
+
+private enum WIEN2kLattice {
+    case primitive, hexagonal, rhombohedral, faceCentred, bodyCentred, cxy, cyz, cxz
+
+    init?(_ text: String) {
+        let name = text.trimmingCharacters(in: .whitespaces).uppercased()
+        switch name.prefix(3) {
+        case "CXY": self = .cxy
+        case "CYZ": self = .cyz
+        case "CXZ": self = .cxz
+        default:
+            switch name.first {
+            case "P": self = .primitive
+            case "H": self = .hexagonal
+            case "R": self = .rhombohedral
+            case "F": self = .faceCentred
+            case "B": self = .bodyCentred
+            default: return nil
             }
         }
+    }
 
-        var out = LoadedScene()
-        out.atoms = atoms
-        out.cell = cell
-        out.isCrystal = true
-        out.title = url.lastPathComponent
-        return out
+    /// Lattice points in the conventional cell.
+    var centring: [SIMD3<Double>] {
+        let origin = SIMD3<Double>(0, 0, 0)
+        switch self {
+        case .primitive, .hexagonal: return [origin]
+        case .rhombohedral: return [origin, SIMD3(1.0 / 3, 2.0 / 3, 1.0 / 3), SIMD3(2.0 / 3, 1.0 / 3, 2.0 / 3)]
+        case .faceCentred: return [origin, SIMD3(0, 0.5, 0.5), SIMD3(0.5, 0, 0.5), SIMD3(0.5, 0.5, 0)]
+        case .bodyCentred: return [origin, SIMD3(0.5, 0.5, 0.5)]
+        case .cxy: return [origin, SIMD3(0.5, 0.5, 0)]
+        case .cyz: return [origin, SIMD3(0, 0.5, 0.5)]
+        case .cxz: return [origin, SIMD3(0.5, 0, 0.5)]
+        }
+    }
+
+    /// Fractions of the conventional cell. Those of a rhombohedral lattice refer to
+    /// its primitive vectors, (1 -1 1)/3, (1 2 1)/3 and (-2 -1 1)/3 of the hexagonal cell.
+    func conventional(_ p: SIMD3<Double>) -> SIMD3<Double> {
+        guard self == .rhombohedral else { return p }
+        return SIMD3(p.x + p.y - 2 * p.z, -p.x + 2 * p.y - p.z, p.x + p.y + p.z) / 3
+    }
+
+    /// The conventional cell. Angles are in degrees.
+    func vectors(lengths: SIMD3<Double>, angles: SIMD3<Double>) -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>) {
+        let (a, b, c) = (lengths.x, lengths.y, lengths.z)
+        let (alpha, beta, gamma) = (angles.x * .pi / 180, angles.y * .pi / 180, angles.z * .pi / 180)
+        switch self {
+        case .hexagonal, .rhombohedral:
+            return (SIMD3(a * 3.0.squareRoot() / 2, -a / 2, 0), SIMD3(0, a, 0), SIMD3(0, 0, c))
+        case .cxz:
+            return (SIMD3(a * sin(gamma), a * cos(gamma), 0), SIMD3(0, b, 0), SIMD3(0, 0, c))
+        case .faceCentred, .bodyCentred, .cxy, .cyz:
+            return (SIMD3(a, 0, 0), SIMD3(0, b, 0), SIMD3(0, 0, c))
+        case .primitive:
+            // c along z, b in the yz plane
+            let cosine = (cos(gamma) - cos(alpha) * cos(beta)) / (sin(alpha) * sin(beta))
+            let angle = acos(cosine)
+            let first = SIMD3(a * sin(angle) * sin(beta), a * cos(angle) * sin(beta), a * cos(beta))
+            return (first, SIMD3(0, b * sin(alpha), b * cos(alpha)), SIMD3(0, 0, c))
+        }
     }
 }

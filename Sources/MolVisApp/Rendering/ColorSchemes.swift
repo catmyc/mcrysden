@@ -13,8 +13,8 @@ import simd
 ///  - Caps: 64 000 atoms for coordination, 64 000 for slab maps; beyond cap the
 ///    function returns nil rather than blocking or trapping.
 ///  - Values are deterministic given the same scene (sorted neighbor search).
-///  - `coordinationNumbers(scene:)` and `slabMetrics(scene:)` are thin,
-///    allocation-free-in-loop helpers usable by the renderer per instance.
+///  - Each call goes through all atoms, so the renderer keeps the colors made
+///    from the results until the scene changes.
 enum AtomSchemeMetrics {
     static let cap = 64_000
 
@@ -89,15 +89,7 @@ enum AtomSchemeMetrics {
         return rgb + SIMD3(repeating: m)
     }
 
-    /// Resolve an element's display color with the scene's per-element overrides
-    /// applied (override color wins over the CPK table). Callers that already
-    /// hold the scene should use this instead of `ElementTable.color` directly.
-    static func elementColor(z: Int, overrides: [Int: ElementOverride]) -> SIMD3<Float> {
-        if let o = overrides[z], let hex = o.colorHex {
-            return ColorUtil.hexColor(hex) ?? ElementTable.color(z)
-        }
-        return ElementTable.color(z)
-    }
+
 
     /// Resolve covalent radius with per-element override support.
     static func elementCovalentRadius(z: Int, overrides: [Int: ElementOverride]) -> Float {
