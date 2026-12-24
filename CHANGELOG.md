@@ -17,7 +17,7 @@ A rebuild of the app around the same features: a new window, much less work per 
 - **Bonds in two colours** — each half has the colour of its atom, with the border where XCrySDen puts it.
 - **Bond factor** — XCrySDen's connectivity factor as a slider that acts while it moves. If a structure is shown without bonds, a notice says why.
 - **Shadows and ambient occlusion** — real shadows from the brightest light, darkening in gaps between atoms, and all six lights with their own colours.
-- **Formats** — every form of Quantum ESPRESSO input (`A`, `B`, `C`, `crystal_sg`, `space_group`, PWscf 1.x, arithmetic in positions), structures of every `pw.x` output including single calculations, XYZ animations, PDB models, all lattice types of WIEN2k files, `CLUSTER`, `SUPERCEL` and slabs by layer group in CRYSTAL files, the name `.d12` for them, and gzip-compressed files of every format.
+- **Formats** — every form of Quantum ESPRESSO input (`A`, `B`, `C`, `crystal_sg`, `space_group`, PWscf 1.x, arithmetic in positions), structures of every `pw.x` output including single calculations, XYZ animations, the cell and columns of extended XYZ files, PDB models, all lattice types of WIEN2k files, `CLUSTER`, `SUPERCEL` and slabs by layer group in CRYSTAL files, the name `.d12` for them, and gzip-compressed files of every format.
 - **CRYSTAL export** — a geometry block that CRYSTAL and this app can read, for molecules, polymers, slabs and crystals.
 - **Notices** — a file that is cut off, incomplete or uses an unsupported keyword opens as far as possible and says what is missing.
 
@@ -51,6 +51,7 @@ A rebuild of the app around the same features: a new window, much less work per 
 - **Colour plane and slices** — the plane was larger than its grid, slices across the x axis were missing, and contour lines sank into the plane.
 - **Animation** — export always failed, APNG files were invalid, movies were upside down, alignment had no effect on crystals, and trails joined different atoms.
 - **WIEN2k files** — the lattice type was ignored: GaAs had 2 atoms instead of 8, and hexagonal cells were destroyed. Files written by the app did not have WIEN2k's columns.
+- **POSCAR files** — atoms had no element if the file names potentials (`Si_pv`), has the hashes of VASP 6 or names its elements in the title. Of three scaling factors only the first was used.
 - **CIF files** — a file that only names its space group showed the asymmetric unit instead of the whole cell.
 - **CRYSTAL files** — flags for rhombohedral axes and origin were read as cell constants, and such files had no bonds.
 - **Quantum ESPRESSO outputs** — fixed-cell relaxations did not open, and the first cell of a variable-cell run was 5 times too large.

@@ -70,6 +70,7 @@ struct FrameList {
         default:
             loaded = try Parser.readWithC(url) { molenv_read_axsf_frame($0, &frame) }
         }
+        if loaded.title.isEmpty { loaded.title = url.lastPathComponent }
         if let notice { loaded.notices.append(notice) }
         return loaded
     }

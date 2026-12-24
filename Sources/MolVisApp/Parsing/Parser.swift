@@ -175,7 +175,12 @@ enum Parser {
         case .cif:
             return try loadCIF(url)
         case .poscar:
-            return try readWithC(url, parse_poscar)
+            var loaded = try readWithC(url, parse_poscar)
+            if loaded.atoms.allSatisfy({ $0.atomicNumber == 0 }) {
+                loaded.notices.append("The file does not name its elements. Add a line with their symbols "
+                    + "above the line with the numbers of atoms.")
+            }
+            return loaded
         case .bands:
             return try loadBands(url, computeMeshDOS: computeMeshDOS)
         case .cube:

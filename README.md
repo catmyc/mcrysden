@@ -21,7 +21,7 @@ swift build -c release && cp .build/release/mcrysden /usr/local/bin/
 
 | Kind | Files |
 |------|-------|
-| Structures | XSF, XYZ, PDB, CIF, POSCAR/CONTCAR, WIEN2k `.struct`, CRYSTAL input, FHI-aims, ORCA output, Gaussian Z-matrix |
+| Structures | XSF, XYZ and extended XYZ, PDB, CIF, POSCAR/CONTCAR, WIEN2k `.struct`, CRYSTAL input, FHI-aims, ORCA output, Gaussian Z-matrix |
 | Quantum ESPRESSO | `pw.x` input in all its forms (every `ibrav`, `space_group`, PWscf 1.x) and output, with forces |
 | Animations | AXSF, XYZ and PDB with several frames, relaxations and MD runs of `pw.x`, ORCA optimisations |
 | Volumetric data | XSF data grids, Gaussian cube, BXSF |

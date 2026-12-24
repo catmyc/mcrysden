@@ -289,20 +289,32 @@ int molenv_index_marker(const char *path, const char *marker, MolEnvFrames *out)
     return out->count;
 }
 
-/* True for "name x y z ...". It looks at the first characters only: to pass
-   over the atoms of a frame must cost much less than to read them. */
-static int is_atom_row(const char *line) {
-    for (int field = 0; field < 4; field++) {
+/* Where a column of a line starts, counted from 0. */
+static const char *column_at(const char *line, int column) {
+    line += strspn(line, " \t");
+    for (; column > 0; column--) {
+        line += strcspn(line, " \t\r\n");
         line += strspn(line, " \t");
+    }
+    return line;
+}
+
+/* True for a line with a name and three numbers in the given columns. It looks at the first
+   characters only: to pass over the atoms of a frame must cost much less than to read them. */
+static int has_name_and_numbers(const char *line, int name, int position) {
+    if (strcspn(column_at(line, name), "\r\n") == 0) return 0;
+    line = column_at(line, position);
+    for (int field = 0; field < 3; field++) {
         int number = isdigit((unsigned char)*line) || *line == '-' || *line == '+' || *line == '.' ||
                      strncasecmp(line, "nan", 3) == 0 || strncasecmp(line, "inf", 3) == 0;
-        if (field > 0 && !number) return 0;
-        size_t length = strcspn(line, " \t\r\n");
-        if (length == 0) return 0;
-        line += length;
+        if (!number) return 0;
+        line = column_at(line, 1);
     }
     return 1;
 }
+
+/* True for "name x y z ...". */
+static int is_atom_row(const char *line) { return has_name_and_numbers(line, 0, 1); }
 
 /* ----- XSF / AXSF ----- */
 
@@ -701,7 +713,86 @@ MolEnvScene* molenv_read_axsf_frame(const char *path, const MolEnvFrame *frame) 
 
    A frame is the number of atoms, a line of text, and "name x y z" for each atom.
    Columns after these, such as forces or charges, are ignored, and so are blank lines
-   before a frame and between its atoms. */
+   before a frame and between its atoms.
+
+   In extended XYZ files, which ASE and OVITO write, the line of text has the cell and the columns:
+   Lattice="ax ay az bx by bz cx cy cz" Properties=species:S:1:pos:R:3 pbc="T T F" */
+
+typedef struct {
+    int is_extended;
+    int name, position;    /* columns, counted from 0 */
+    int periodic_dim;      /* 0 without a cell */
+    double cell[3][3];
+} XYZHeader;
+
+/* The value of a key in such a line, without quotes. Returns 0 when the line does not have the key. */
+static int xyz_value(const char *line, const char *key, char *value, size_t size) {
+    while (*line) {
+        line += strspn(line, " \t\r\n");
+        size_t length = strcspn(line, "= \t\r\n");
+        int is_key = length == strlen(key) && strncasecmp(line, key, length) == 0;
+        line += length;
+        if (*line != '=') continue;
+        line++;
+        int is_quoted = *line == '"' || *line == '\'';
+        char quote[2] = {*line, '\0'};
+        line += is_quoted;
+        length = strcspn(line, is_quoted ? quote : " \t\r\n");
+        if (is_key) { snprintf(value, size, "%.*s", (int)length, line); return 1; }
+        line += length;
+        if (is_quoted && *line) line++;
+    }
+    return 0;
+}
+
+/* "T T F" is a slab and "T F F" a polymer. Without the key, and for axes in another order, the
+   structure repeats along all of them. */
+static int xyz_periodic_dim(const char *line) {
+    char text[64], flags[3][8];
+    if (!xyz_value(line, "pbc", text, sizeof text) ||
+        sscanf(text, "%7s %7s %7s", flags[0], flags[1], flags[2]) != 3) return 3;
+    int repeats[3];
+    for (int i = 0; i < 3; i++) repeats[i] = flags[i][0] == 'T' || flags[i][0] == 't' || flags[i][0] == '1';
+    if (!repeats[0] && !repeats[1] && !repeats[2]) return 0;
+    if (repeats[0] && !repeats[2]) return repeats[1] ? 2 : 1;
+    return 3;
+}
+
+/* Reads the current line, which is the text of a frame. */
+static int read_xyz_header(LineReader *in, XYZHeader *head) {
+    char text[1024];
+    memset(head, 0, sizeof *head);
+    head->position = 1;
+    if (xyz_value(in->text, "Properties", text, sizeof text)) {
+        char name[32], kind;
+        int column = 0, width = 0, used = 0;
+        head->is_extended = 1;
+        head->name = head->position = -1;
+        for (const char *p = text; sscanf(p, "%31[^:]:%c:%d%n", name, &kind, &width, &used) == 3;
+             p += used + (p[used] == ':')) {
+            if (width < 1 || width > 1000) break;
+            int is_name = strcasecmp(name, "species") == 0 || strcasecmp(name, "element") == 0 || strcasecmp(name, "Z") == 0;
+            if (is_name && head->name < 0) head->name = column;
+            if (strcasecmp(name, "pos") == 0 && width == 3) head->position = column;
+            column += width;
+        }
+        if (head->name < 0 || head->position < 0) return line_error(in, "Properties has no columns for species and pos");
+    }
+    if (xyz_value(in->text, "Lattice", text, sizeof text)) {
+        double (*c)[3] = head->cell;
+        head->is_extended = 1;
+        if (sscanf(text, "%lf %lf %lf %lf %lf %lf %lf %lf %lf", &c[0][0], &c[0][1], &c[0][2], &c[1][0], &c[1][1],
+                   &c[1][2], &c[2][0], &c[2][1], &c[2][2]) != 9) return line_error(in, "the Lattice is not nine numbers");
+        int is_zero = 1;
+        for (int i = 0; i < 9; i++) {
+            if (!in_float_range(c[i / 3][i % 3])) return line_error(in, "the Lattice is not nine finite numbers");
+            is_zero = is_zero && c[i / 3][i % 3] == 0.0;
+        }
+        if (!is_zero && !cell_rank_usable(head->cell, 3)) return line_error(in, "the Lattice has no volume");
+        head->periodic_dim = is_zero ? 0 : xyz_periodic_dim(in->text);
+    }
+    return 1;
+}
 
 /* The number of atoms, which is the first word of a frame. */
 static int read_xyz_count(LineReader *in, int *count) {
@@ -730,10 +821,12 @@ int molenv_index_xyz(const char *path, MolEnvFrames *out) {
         unread_line(&in);
         MolEnvFrame frame = frame_here(&in);
         next_line(&in);
-        int ok = read_xyz_count(&in, &frame.natoms);
+        XYZHeader head;
+        int ok = read_xyz_count(&in, &frame.natoms) && read_xyz_header(&in, &head);
         for (int i = 0; ok && i < frame.natoms; i++) {
             ok = next_xyz_row(&in) &&
-                 (is_atom_row(in.text) || line_error(&in, "an atom needs a name and three coordinates"));
+                 (has_name_and_numbers(in.text, head.name, head.position) ||
+                  line_error(&in, "an atom needs a name and three coordinates"));
         }
         if (!ok) break;   /* the frames before this one are still good */
         frame.end = in.next;
@@ -746,8 +839,13 @@ int molenv_index_xyz(const char *path, MolEnvFrames *out) {
 
 static int read_xyz_atoms(LineReader *in, MolEnvScene *out) {
     int count = 0;
-    if (!next_line(in) || !read_xyz_count(in, &count)) return 0;
-    snprintf(out->title, sizeof out->title, "%.*s", (int)strcspn(in->text, "\r\n"), in->text);
+    XYZHeader head;
+    if (!next_line(in) || !read_xyz_count(in, &count) || !read_xyz_header(in, &head)) return 0;
+    if (!head.is_extended) snprintf(out->title, sizeof out->title, "%.*s", (int)strcspn(in->text, "\r\n"), in->text);
+    out->periodic_dim = head.periodic_dim;
+    out->is_crystal = head.periodic_dim > 0;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) out->cell[i][j] = (float)head.cell[i][j];
     out->atoms = calloc((size_t)count, sizeof *out->atoms);
     if (!out->atoms) return line_error(in, "out of memory");
     out->natoms = count;
@@ -756,7 +854,8 @@ static int read_xyz_atoms(LineReader *in, MolEnvScene *out) {
         char name[16];
         double p[3];
         if (!next_xyz_row(in)) return 0;
-        if (sscanf(in->text, "%15s %lf %lf %lf", name, &p[0], &p[1], &p[2]) != 4)
+        if (sscanf(column_at(in->text, head.name), "%15s", name) != 1 ||
+            sscanf(column_at(in->text, head.position), "%lf %lf %lf", &p[0], &p[1], &p[2]) != 3)
             return line_error(in, "an atom needs a name and three coordinates");
         for (int axis = 0; axis < 3; axis++) {
             if (!in_float_range(p[axis])) return line_error(in, "a coordinate is not a finite number");
@@ -773,10 +872,7 @@ MolEnvScene* molenv_read_xyz_frame(const char *path, const MolEnvFrame *frame) {
     LineReader in;
     if (!open_lines(&in, path)) return NULL;
     MolEnvScene *s = go_to_frame(&in, frame) ? new_scene(path) : NULL;
-    if (s) {
-        s->periodic_dim = 0;
-        if (!read_xyz_atoms(&in, s)) { molenv_scene_free(s); s = NULL; }
-    }
+    if (s && !read_xyz_atoms(&in, s)) { molenv_scene_free(s); s = NULL; }
     close_lines(&in);
     return s;
 }
@@ -1273,6 +1369,23 @@ static int parse_finite_double(const char *tok, double *out) {
     return 1;
 }
 
+/* VASP files name potentials: "Si_pv" is silicon, and VASP 6 adds a hash, "Si_pv/1a2b3c". */
+static void poscar_name(const char *word, char *name, size_t size) {
+    snprintf(name, size, "%.*s", (int)strcspn(word, "_/"), word);
+}
+
+/* VASP 4 files have no line for the elements, but often name them in the title. */
+static int names_in_title(const char *title, int count, char names[][8]) {
+    char text[256], *words[34];
+    snprintf(text, sizeof text, "%s", title);
+    if (split_tokens(text, words, 34) != count) return 0;
+    for (int i = 0; i < count; i++) {
+        poscar_name(words[i], names[i], sizeof names[i]);
+        if (molenv_symbol_to_z(names[i]) == 0) return 0;
+    }
+    return 1;
+}
+
 MolEnvScene* parse_poscar(const char *path) {
     last_error[0] = '\0';
     FILE *fp = fopen(path, "r");
@@ -1291,16 +1404,22 @@ MolEnvScene* parse_poscar(const char *path) {
     while (tlen > 0 && (line[tlen-1] == '\n' || line[tlen-1] == '\r' || line[tlen-1] == ' ')) line[--tlen] = '\0';
     snprintf(title, sizeof(title), "%s", line);
 
-    /* line 2: scaling factor */
+    /* line 2: a factor for everything, the volume of the cell as a negative number, or a factor for each of
+       x, y and z */
     if (!fgets(line, sizeof(line), fp)) {
         fclose(fp); set_error(path, ln, "unexpected end at scaling factor"); return NULL;
     }
     ln++;
-    double scale = 1.0;
-    char *scale_tok[2];
-    int scale_nt = split_tokens(line, scale_tok, 2);
+    double scale = 1.0, scales[3];
+    char *scale_tok[4];
+    int scale_nt = split_tokens(line, scale_tok, 4);
     if (scale_nt < 1 || !parse_finite_double(scale_tok[0], &scale) || scale == 0.0) {
         fclose(fp); set_error(path, ln, "malformed scaling factor"); return NULL;
+    }
+    scales[0] = scale;
+    int has_three = scale_nt >= 3 && parse_finite_double(scale_tok[1], &scales[1]) && parse_finite_double(scale_tok[2], &scales[2]);
+    if (has_three && !(scales[0] > 0 && scales[1] > 0 && scales[2] > 0)) {
+        fclose(fp); set_error(path, ln, "three scaling factors must be positive"); return NULL;
     }
 
     /* lines 3-5: lattice vectors, read RAW (unscaled) so we can apply the VASP
@@ -1340,9 +1459,10 @@ MolEnvScene* parse_poscar(const char *path) {
     if (!isfinite(latScale) || latScale <= 0.0) {
         fclose(fp); set_error(path, ln, "non-finite lattice scale in POSCAR"); return NULL;
     }
+    if (!has_three) scales[0] = scales[1] = scales[2] = latScale;
     for (int r = 0; r < 3; r++)
         for (int c = 0; c < 3; c++) {
-            cellv[r][c] *= latScale;
+            cellv[r][c] *= scales[c];
             if (!in_float_range(cellv[r][c])) {
                 fclose(fp); set_error(path, ln, "non-finite cell vector in POSCAR"); return NULL;
             }
@@ -1386,7 +1506,7 @@ MolEnvScene* parse_poscar(const char *path) {
 
     if (vasp5) {
         for (int i = 0; i < snt && i < 32; i++) {
-            snprintf(species[i], sizeof(species[0]), "%s", stoks[i]);
+            poscar_name(stoks[i], species[i], sizeof(species[0]));
             nspecies++;
         }
         /* read the counts line */
@@ -1414,6 +1534,7 @@ MolEnvScene* parse_poscar(const char *path) {
             }
             counts[i] = c; ncounts++;
         };
+        if (names_in_title(title, ncounts, species)) nspecies = ncounts;
     }
 
     long long total = 0;
@@ -1487,10 +1608,8 @@ MolEnvScene* parse_poscar(const char *path) {
                 cy = px*cellv[0][1] + py*cellv[1][1] + pz*cellv[2][1];
                 cz = px*cellv[0][2] + py*cellv[1][2] + pz*cellv[2][2];
             } else {
-                // Cartesian: scaled by the same positive lattice factor (the raw
-                // `scale` may be negative under the volume convention, hence
-                // latScale, which is always the effective positive multiplier).
-                cx = px * latScale; cy = py * latScale; cz = pz * latScale;
+                // Cartesian: scaled like the cell, by factors that are always positive.
+                cx = px * scales[0]; cy = py * scales[1]; cz = pz * scales[2];
             }
             if (!in_float_range(cx) || !in_float_range(cy) || !in_float_range(cz)) {
                 fclose(fp); set_error(path, ln, "non-finite atom coordinate in POSCAR");
@@ -1498,9 +1617,9 @@ MolEnvScene* parse_poscar(const char *path) {
             }
             MolEnvAtom *a = &s->atoms[ai];
             a->coord[0] = (float)cx; a->coord[1] = (float)cy; a->coord[2] = (float)cz;
-            if (vasp5 && sp < nspecies) {
+            if (sp < nspecies) {
                 snprintf(a->label, sizeof(a->label), "%s", species[sp]);
-                a->atomic_number = molenv_symbol_to_z(species[sp]);
+                a->atomic_number = molenv_element_of_label(species[sp]);
             } else {
                 snprintf(a->label, sizeof(a->label), "atom_%d", ai + 1);
                 a->atomic_number = 0;

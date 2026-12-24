@@ -349,6 +349,61 @@ final class FormatReaderTests: XCTestCase {
         ], "bad.xyz")
     }
 
+    func testCellAndColumnsOfExtendedXYZ() throws {
+        func text(_ pbc: String, length: Int = 4) -> String {
+            """
+            2
+            Lattice="\(length) 0 0 0 5 0 0 0 6" energy=-1.5 Properties=id:I:1:pos:R:3:species:S:1:forces:R:3\(pbc)
+            1 0 0 0 Si 0 0 0
+            2 1 2.5 4.5 O 0 0 1
+
+            """
+        }
+        for (pbc, dimensions) in [("", 3), (" pbc=\"T T T\"", 3), (" pbc=\"T T F\"", 2), (" pbc=\"T F F\"", 1),
+                                  (" pbc=\"F F F\"", 0)] {
+            let loaded = try load(text(pbc), "extended.xyz")
+            XCTAssertEqual(symbols(loaded), ["Si", "O"], pbc)
+            XCTAssertEqual(loaded.atoms[1].coord, SIMD3(1, 2.5, 4.5), pbc)
+            XCTAssertEqual(loaded.isCrystal, dimensions > 0, pbc)
+            XCTAssertEqual(loaded.periodicDim, dimensions, pbc)
+            XCTAssertEqual(loaded.title, "extended.xyz", pbc)
+        }
+        // The cell may change from frame to frame.
+        let run = try write(text("") + text("", length: 8), "run.xyz")
+        XCTAssertEqual(try (0..<2).map { try Parser.load(run, frameIndex: $0).cell?.a.x }, [4, 8])
+        try checkFailures([
+            ("1\nProperties=species:S:1\nO 0 0 0\n", 2, "species and pos"),
+            ("1\nLattice=\"4 0 0\"\nO 0 0 0\n", 2, "nine numbers"), ("1\nLattice=\"4 0 0 4 0 0 0 0 6\"\nO 0 0 0\n", 2, "no volume"),
+            ("1\nProperties=pos:R:3:species:S:1\n0 0 0\n", 3, "a name and three")
+        ], "bad.xyz")
+    }
+
+    /// The same crystal in the forms that VASP and other programs write.
+    func testStylesOfPOSCAR() throws {
+        let cell = "4 0 0\n0 5 0\n0 0 6\n", atoms = "1 1\nDirect\n0 0 0\n0.25 0.5 0.75\n"
+        let styles = [
+            "plain": "t\n1\n\(cell)Si O\n\(atoms)",
+            "names of potentials": "t\n1\n\(cell)Si_pv O_s\n\(atoms)",
+            "hashes of VASP 6": "t\n1\n\(cell)Si_pv/1a2b3c O/4d5e6f\n\(atoms)",
+            "elements in the title": "Si O\n1\n\(cell)\(atoms)",
+            "one factor": "t\n2\n2 0 0\n0 2.5 0\n0 0 3\nSi O\n1 1\nCartesian\n0 0 0\n0.5 1.25 2.25\n",
+            "volume": "t\n-120\n2 0 0\n0 2.5 0\n0 0 3\nSi O\n1 1\nCartesian\n0 0 0\n0.5 1.25 2.25\n",
+            "a factor for each axis": "t\n2 1 3\n2 0 0\n0 5 0\n0 0 2\nSi O\n1 1\nCartesian\n0 0 0\n0.5 2.5 1.5\n"
+        ]
+        for (name, text) in styles {
+            let loaded = try load(text, "style.vasp")
+            XCTAssertEqual(symbols(loaded), ["Si", "O"], name)
+            XCTAssertEqual(loaded.atoms.map(\.label), ["Si", "O"], name)
+            let axes = try XCTUnwrap(loaded.cell, name)
+            XCTAssertLessThan(simd_distance(SIMD3(axes.a.x, axes.b.y, axes.c.z), SIMD3(4, 5, 6)), 1e-4, name)
+            XCTAssertLessThan(simd_distance(loaded.atoms[1].coord, SIMD3(1, 2.5, 4.5)), 1e-4, name)
+            XCTAssertEqual(loaded.notices, [], name)
+        }
+        let nameless = try load("my crystal\n1\n\(cell)\(atoms)", "nameless.vasp")
+        XCTAssertEqual(nameless.atoms.count, 2)
+        XCTAssertEqual(nameless.notices.first?.contains("does not name its elements"), true)
+    }
+
     /// A record of a PDB file; `name` fills the columns 13 to 16.
     private func pdbAtom(_ name: String, _ residue: String, _ x: Double, element: String = "", hetero: Bool = false) -> String {
         "\(hetero ? "HETATM" : "ATOM  ")    1 \(name) \(residue) A   1    "
