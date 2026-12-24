@@ -1,7 +1,7 @@
 # mcrysden
 
 > [!WARNING]
-> **This branch is deprecated.** It stays at version 1.2.18 and gets no more changes. Development continues on the default branch, [`rebuild-1.2.19`](https://github.com/catmyc/mcrysden/tree/rebuild-1.2.19), which contains everything from this one.
+> **This branch is deprecated.** It stays at version 1.2.18 and gets no more changes. Development continues on the default branch, [`rebuild`](https://github.com/catmyc/mcrysden/tree/rebuild), which contains everything from this one.
 
 **mcrysden** is a native macOS crystal and molecule viewer — a from-scratch Swift/Metal rewrite of [XCrySDen](http://www.xcrysden.org/) 1.6.2, built for Apple Silicon and Intel Macs running macOS 14+ (Sonoma). No Xcode project: a plain SwiftPM executable.
 
