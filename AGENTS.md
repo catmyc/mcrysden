@@ -86,6 +86,8 @@ and symmetry. `MainWindowController` owns the current `Scene` and the live `Came
 - Setting a property of `SideBarState` calls `onChange`, and with it `syncFromState()`, at once. When the
   code shows a scene value in the sidebar, use `state.show(_:in:)` inside `holdingSync`, or the change
   comes back as if the user had made it.
+- A SwiftUI view that is not needed has to leave the window. Hiding it is not enough: a hidden one can
+  still take every mouse event from the view behind it.
 - A new control that edits the scene needs a row in `SceneMirror.all`. Without it the control does nothing.
   A test compares the table with the two types.
 - What state files, projects and XCrySDen scripts restore is listed once, in `SceneSetting.all`. Without a
@@ -120,6 +122,10 @@ and symmetry. `MainWindowController` owns the current `Scene` and the live `Came
 ## Tests
 
 - Fixtures are found relative to `#file`, never through the working directory.
+- The tests run under other rules than the app. `swift build` marks the app with the macOS 14 SDK, while the
+  program that runs the tests has the mark of the current one (`vtool -show-build` shows it), and AppKit and
+  SwiftUI act on that mark. After a change of windows, views or input, try the app itself as well.
+  Temporary code in it can send mouse and key events with `NSApp.postEvent`.
 - `SnapshotTests` compares 200×150 pictures with the PNG files in `Fixtures/golden` and allows small
   differences between GPUs. After an intended change:
   ```bash

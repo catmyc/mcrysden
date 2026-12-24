@@ -36,6 +36,13 @@ final class CameraTests: XCTestCase {
                                        charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
     }
 
+    private func mouse(_ kind: NSEvent.EventType, at point: NSPoint, in canvas: MetalView,
+                       _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.mouseEvent(with: kind, location: canvas.convert(point, to: nil), modifierFlags: modifiers,
+                                         timestamp: 0, windowNumber: canvas.window?.windowNumber ?? 0, context: nil,
+                                         eventNumber: 1, clickCount: 1, pressure: 1))
+    }
+
     private let rightArrow = String(UnicodeScalar(NSRightArrowFunctionKey)!)
 
     // MARK: - Framing
@@ -231,6 +238,73 @@ final class CameraTests: XCTestCase {
         XCTAssertLessThan(controller.camera.distance, distance)
         XCTAssertFalse(canvas.navigate(with: try key("+", .command)), "belongs to the menu")
         XCTAssertFalse(canvas.navigate(with: try key("x")))
+    }
+
+    func testDraggingTurnsAndMovesTheStructure() throws {
+        let controller = try self.controller("nacl.cif")
+        let canvas = controller.canvas
+        let start = NSPoint(x: 300, y: 200)
+
+        /// Presses a button on the view that the window finds under the pointer, and moves in two steps.
+        func drag(by step: SIMD2<Double>, _ keys: NSEvent.ModifierFlags = [], right: Bool = false) throws {
+            let events = try [0, 0.4, 1].map { share in
+                try mouse(.leftMouseDragged, at: NSPoint(x: start.x + step.x * share, y: start.y + step.y * share),
+                          in: canvas, keys)
+            }
+            let view = try XCTUnwrap(controller.window.contentView?.hitTest(events[0].locationInWindow))
+            right ? view.rightMouseDown(with: events[0]) : view.mouseDown(with: events[0])
+            for event in events[1...] { right ? view.rightMouseDragged(with: event) : view.mouseDragged(with: event) }
+            right ? view.rightMouseUp(with: events[2]) : view.mouseUp(with: events[2])
+        }
+
+        // Half the shorter side of the view is a quarter turn. What is in front follows the pointer.
+        for (step, seen) in [(SIMD2(250.0, 0), SIMD3<Float>(1, 0, 0)), (SIMD2(0, 250.0), SIMD3<Float>(0, 1, 0))] {
+            controller.camera.rotation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+            try drag(by: step)
+            let front = controller.camera.rotation.inverse.act(SIMD3<Float>(0, 0, 1))
+            XCTAssertEqual(simd_distance(front, seen), 0, accuracy: 1e-3, "\(step)")
+        }
+
+        // A moved structure stays under the pointer and keeps its direction.
+        let rotation = controller.camera.rotation
+        for perspective in [false, true] {
+            controller.state.orthographic = !perspective
+            for (keys, right) in [(NSEvent.ModifierFlags.option, false), (.shift, false), ([], true)] {
+                let place = controller.camera.center
+                let before = try point(of: place, in: canvas)
+                try drag(by: SIMD2(120, -60), keys, right: right)
+                let after = try point(of: place, in: canvas)
+                XCTAssertEqual(after.x - before.x, 120, accuracy: 0.1)
+                XCTAssertEqual(after.y - before.y, -60, accuracy: 0.1)
+            }
+        }
+        XCTAssertEqual(controller.camera.rotation, rotation)
+
+        // With a slab, the right button moves its plane.
+        controller.state.slabEnabled = true
+        let (center, plane) = (controller.camera.center, controller.state.slabA_dist)
+        try drag(by: SIMD2(0, 20), right: true)
+        XCTAssertGreaterThan(controller.state.slabA_dist, plane)
+        XCTAssertEqual(controller.camera.center, center)
+    }
+
+    func testAClickThatActivatesTheWindowSelectsNothing() throws {
+        let controller = try self.controller("nacl.cif")
+        let canvas = controller.canvas
+        let shown = try XCTUnwrap(controller.scene.displayedAtoms().last)
+        controller.camera.center = shown.position
+        let point = try self.point(of: shown.position, in: canvas)
+        let atom = try XCTUnwrap(canvas.atom(at: point)).atom
+        func click() throws {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, in: canvas))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, in: canvas))
+        }
+        // AppKit asks this first if the window is not in front.
+        XCTAssertTrue(canvas.acceptsFirstMouse(for: try mouse(.leftMouseDown, at: point, in: canvas)))
+        try click()
+        XCTAssertEqual(controller.scene.selectedAtoms, [])
+        try click()
+        XCTAssertEqual(controller.scene.selectedAtoms, [atom])
     }
 
     // MARK: - Files

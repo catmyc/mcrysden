@@ -148,15 +148,4 @@ final class SceneChangeTests: XCTestCase {
     private func difference(_ first: [UInt8], _ second: [UInt8]) -> Int {
         zip(first, second).reduce(0) { $0 + (abs(Int($1.0) - Int($1.1)) > 16 ? 1 : 0) }
     }
-
-    func testZZDebug() throws {
-        let device = MTLCreateSystemDefaultDevice()!
-        var next = try crystal().widenSuperCell(SuperCell(n1: 2, n2: 1, n3: 1))
-        for oneColor in [false, true] {
-            next.unicolorBonds = oneColor
-            let r = try Renderer(device: device)
-            let first = try picture(of: next, r)
-            for round in 0..<4 { print("DEBUG unchanged scene, one color:", oneColor, round, zip(try picture(of: next, r), first).filter { $0 != $1 }.count) }
-        }
-    }
 }

@@ -50,6 +50,28 @@ final class ViewerWindowTests: XCTestCase {
         XCTAssertFalse(controller.window.firstResponder is NSText)
     }
 
+    /// A view over the canvas can take all of its mouse events, even while it is hidden. That
+    /// depends on the SDK a program is marked with, and the app has another mark than the program
+    /// that runs the tests. So look for such views instead of trying the mouse.
+    func testNothingLiesOverAnOpenStructure() throws {
+        let controller = MainWindowController(scene: Scene(), showWindow: false)
+        let (stage, viewport) = (controller.shell.stage, controller.viewport)
+        func viewsOverIt() -> Int {
+            controller.window.layoutIfNeeded()
+            let others = stage.view.subviews.filter { $0 !== viewport }
+            return others.filter { !$0.frame.intersection(viewport.frame).isEmpty }.count
+        }
+        XCTAssertEqual(viewsOverIt(), 1, "the start page")
+        controller.loadFile(Scene(loaded: try Parser.load(Self.fixtures.appendingPathComponent("h2o.xyz"))))
+        XCTAssertEqual(viewsOverIt(), 0)
+        stage.dropTitle = "Open a file"
+        XCTAssertEqual(viewsOverIt(), 1)
+        stage.dropTitle = nil
+        XCTAssertEqual(viewsOverIt(), 0)
+        stage.isCovered = true
+        XCTAssertEqual(viewsOverIt(), 1, "the start page can come back")
+    }
+
     func testStatusAndDetailsFollowAMeasurement() throws {
         let url = Self.fixtures.appendingPathComponent("h2o.xyz")
         let controller = MainWindowController(scene: Scene(loaded: try Parser.load(url)), showWindow: false)

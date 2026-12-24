@@ -117,7 +117,10 @@ final class ReciprocalAccessibilityElement: NSAccessibilityElement {
 final class MetalView: MTKView {
     weak var world: World?
     private var lastMouse: NSPoint?
+    /// Where the button went down, if that can become a click.
     private var mouseDownPos: NSPoint?
+    /// The number of a mouse-down that also brings the window to the front.
+    private var activatingClick: Int?
     /// For the second click of a double click, which takes back what the first one did.
     private var selectionBeforeClick: (atoms: [Int], result: MeasurementResult?)?
     private var reciprocalHoverTrackingArea: NSTrackingArea?
@@ -293,16 +296,21 @@ final class MetalView: MTKView {
 
     // MARK: - Mouse
 
+    /// A drag also works in a window that is not in front. A click there only brings it to the front.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        activatingClick = event?.eventNumber
+        return true
+    }
+
     override func mouseDown(with event: NSEvent) {
         clearReciprocalPathHover()
-        // Defensive: ignore clicks delivered while a modal tracking loop is
-        // active (e.g. the Open panel) so we never hit-test against a stale
-        // scene or a zero-sized canvas.
-        guard let window, window.isVisible else { return }
-        window.makeFirstResponder(self)
+        window?.makeFirstResponder(self)
         let point = convert(event.locationInWindow, from: nil)
         lastMouse = point
-        mouseDownPos = point
+        let activates = event.eventNumber == activatingClick
+        activatingClick = nil
+        mouseDownPos = activates ? nil : point
+        if activates { selectionBeforeClick = nil }
     }
 
     override func mouseDragged(with event: NSEvent) {

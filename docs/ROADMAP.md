@@ -1,16 +1,16 @@
 # mcrysden roadmap
 
-Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the readers and the plots; 246 tests)**.
+Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the readers and the plots; 253 tests)**.
 
 Status legend: `[x]` done · `[~]` partly done · `[ ]` todo. "file" = an example input is on hand for immediate test.
 
-v1.2.19 was verified with 251 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
+v1.2.19 was verified with 253 tests, also under Metal's API validation, with the release build and the smoke script, by working the window of the app with generated mouse and key events, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
 
 ## v1.2.19 rebuild
 - [x] Window: sidebar with five tabs that lists only the sections the open file can use, customisable toolbar, status bar, selection panel, start page, playback bar, command palette and help window. Dark and light appearance.
 - [x] Structure of the code: one folder per topic, one table (`SceneMirror.all`) between sidebar and scene, one table (`SceneSetting.all`) for everything that state files, projects and scripts restore, background work in `LatestJob`s.
 - [x] Rendering: buffers kept between frames, spheres and sticks as fine as their size on screen needs, two-coloured bonds, atoms repeated on the faces of the cell, see-through layers, real shadows from a shadow map, shading by neighbouring atoms, up to six coloured lights.
-- [x] Camera: views fitted to everything that is drawn, zoom to the pointer, roll, keyboard navigation, `[100]`, `[010]`, `[001]`, `[110]` and `[111]`; window, exports, thumbnails and animations share one framing.
+- [x] Camera: views fitted to everything that is drawn, turning and moving by dragging, also in a window that is not in front, zoom to the pointer, roll, keyboard navigation, `[100]`, `[010]`, `[001]`, `[110]` and `[111]`; window, exports, thumbnails and animations share one framing.
 - [x] Bond search in linear time up to 500,000 atoms, with XCrySDen's rule and an adjustable factor.
 - [x] Readers compared with XCrySDen: all QE inputs and outputs, all WIEN2k lattices, CRYSTAL geometry blocks including `CLUSTER`, `SUPERCEL` and layer groups, CIF files with only a space group, XYZ animations, extended XYZ, all forms of POSCAR, PDB models, gzip for every format. Incomplete files open as far as possible with a notice.
 - [x] Plots on one shared frame; band gaps, effective masses and spin moments recalculated from corrected rules; one bar per band for uniform meshes.

@@ -39,23 +39,28 @@ final class ViewerStage: NSViewController {
 
     /// Adds a bar below the ones that are already there.
     func addBar(_ content: some View) {
-        let bar = Self.host(content)
+        let bar = Self.host(content, sizing: .intrinsicContentSize)
         // A long text is cut off; it must not keep the window wide.
         bar.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
         bars.addArrangedSubview(bar)
         bar.widthAnchor.constraint(equalTo: bars.widthAnchor).isActive = true
     }
 
-    /// Hides the viewport behind the cover.
+    /// Whether the cover lies over the viewport. Otherwise it is not in the window at all: a SwiftUI
+    /// view that is only hidden can still take every click and drag from the viewport.
     var isCovered: Bool {
-        get { cover?.isHidden == false }
-        set { cover?.isHidden = !newValue }
+        get { cover?.superview != nil }
+        set {
+            guard let cover, newValue != isCovered else { return }
+            if newValue { spread(cover, inFrontOf: viewport) } else { cover.removeFromSuperview() }
+        }
     }
 
-    /// Sets what an empty window shows. Call it before adding overlays, which stay in front.
+    /// Sets what an empty window shows, and shows it.
     func setCover(_ content: some View) {
-        cover?.removeFromSuperview()
-        cover = addFullSize(content)
+        isCovered = false
+        cover = Self.host(content, sizing: [])
+        isCovered = true
     }
 
     /// Set while a file that can be opened is dragged over the window.
@@ -63,28 +68,26 @@ final class ViewerStage: NSViewController {
         didSet {
             guard dropTitle != oldValue else { return }
             dropTarget?.removeFromSuperview()
-            dropTarget = dropTitle.map { addFullSize(DropTarget(title: $0)) }
+            dropTarget = dropTitle.map { Self.host(DropTarget(title: $0), sizing: []) }
+            if let dropTarget { spread(dropTarget, inFrontOf: nil) }
         }
     }
 
-    private func addFullSize(_ content: some View) -> NSView {
-        let host = NSHostingView(rootView: content)
-        host.sizingOptions = []
-        host.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(host)
+    /// Lays a view over the whole viewport, right in front of `neighbour` or, without one, of everything.
+    private func spread(_ host: NSView, inFrontOf neighbour: NSView?) {
+        view.addSubview(host, positioned: .above, relativeTo: neighbour)
         NSLayoutConstraint.activate([
             host.topAnchor.constraint(equalTo: viewport.topAnchor),
             host.bottomAnchor.constraint(equalTo: viewport.bottomAnchor),
             host.leadingAnchor.constraint(equalTo: viewport.leadingAnchor),
             host.trailingAnchor.constraint(equalTo: viewport.trailingAnchor)
         ])
-        return host
     }
 
     /// Puts a panel over the top right of the viewport, below the panels that are already there.
     /// It is as large as its content, so that the mouse still reaches the viewport beside it.
     func addOverlay(_ content: some View) {
-        let overlay = Self.host(content)
+        let overlay = Self.host(content, sizing: .intrinsicContentSize)
         view.addSubview(overlay)
         let margin: CGFloat = 12
         let top = lastOverlay.map { overlay.topAnchor.constraint(equalTo: $0.bottomAnchor) }
@@ -96,9 +99,9 @@ final class ViewerStage: NSViewController {
         lastOverlay = overlay
     }
 
-    private static func host(_ content: some View) -> NSView {
+    private static func host(_ content: some View, sizing: NSHostingSizingOptions) -> NSView {
         let host = NSHostingView(rootView: content)
-        host.sizingOptions = .intrinsicContentSize
+        host.sizingOptions = sizing
         host.translatesAutoresizingMaskIntoConstraints = false
         return host
     }
