@@ -6,20 +6,6 @@ mcrysden is a native macOS viewer for crystal and molecular structures, ported f
 It is a plain SwiftPM package: Swift with AppKit, SwiftUI and Metal, plus C for parsing, bond search,
 symmetry and one rasteriser. There is no Xcode project, app bundle, nib or Info.plist.
 
-## Workflow: implement, review and fix, document
-
-The primary agent plans parallel implementations, dispatches subagents, and reviews their combined work.
-Subagents implement, and fix the issues that the review raises.
-
-1. For work with several components, dispatch independent subagents in parallel. Give each one its own
-   clone or worktree and a list of files it owns, so that branches merge cleanly.
-2. The primary agent reviews the combined result and sends each issue back to the subagent session that
-   wrote the code. Repeat until the review finds nothing.
-3. When the loop is clean, update the documentation and commit. Make the smallest version bump
-   (`App.appVersion`) unless the user asks for none. The user decides larger bumps.
-
-When the user names a specific subagent type, do not use another type without asking.
-
 ## Build and verify
 
 CI runs these commands in order on `macos-26`:
