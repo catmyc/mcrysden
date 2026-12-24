@@ -27,9 +27,9 @@ enum BXSFBandSurface {
         options: BandSurfaceOptions = BandSurfaceOptions()
     ) throws -> BandSurface {
         var options = options
-        // Preserve the BXSF band numbering (e.g. bands 6..8) in sheet labels
-        // and selection keys instead of renumbering them from zero.
-        options.bandOffset = fs.bandIndices.first ?? 0
+        // Keep the band numbers of the file (e.g. 6 to 8). They count from one,
+        // while the bands of a surface count from zero.
+        options.bandOffset = (fs.bandIndices.first ?? 1) - 1
         guard let first = fs.bands.first else {
             throw BandSurfaceError.malformedBandStructure
         }
@@ -144,8 +144,7 @@ enum BXSFBandSurface {
             }
         }
 
-        // One energy per BXSF band at each k-point. ScalarField.value uses
-        // x-fastest flat indexing (ix + nx*(iy + ny*iz)).
+        // One energy per BXSF band at each k-point.
         for band in fs.bands {
             for iB in 0..<nB {
                 for iA in 0..<nA {

@@ -55,6 +55,20 @@ struct ScalarField: Codable, Equatable {
         return origin + vec[0] * fx + vec[1] * fy + vec[2] * fz
     }
 
+    /// The same field with its values put in order, when they are stored with the third axis running
+    /// fastest. Band grids and cube files are written that way, data grids are not.
+    func reorderedFromThirdAxisFastest() -> ScalarField {
+        var ordered: [Float] = []
+        ordered.reserveCapacity(values.count)
+        for iz in 0..<nz {
+            for iy in 0..<ny {
+                for ix in 0..<nx { ordered.append(values[iz + nz * (iy + ny * ix)]) }
+            }
+        }
+        return ScalarField(nx: nx, ny: ny, nz: nz, origin: origin, vec: vec, values: ordered,
+                           minValue: minValue, maxValue: maxValue)
+    }
+
     /// The level to show first. The middle of the range suits a density. For an
     /// orbital, whose values lie on both sides of zero, the middle is close to zero
     /// and would show noise, so that a tenth of the largest value is used.
@@ -68,8 +82,9 @@ struct ScalarField: Codable, Equatable {
 
 /// A parsed Fermi-surface file: the Fermi energy (the iso level) plus one scalar
 /// grid per band. Each band surfaces as an independent IsoMesh at `fermiEnergy`
-/// (exactly the XCrySDen convention). BXSF's per-band grid shares the DATAGRID
-/// layout — full-span `vec`, x-fastest values — so each band is a `ScalarField`.
+/// (exactly the XCrySDen convention). BXSF's per-band grid has the full-span `vec`
+/// of a DATAGRID, but the third axis runs fastest in the file (`ReadBandGrid` in
+/// XCrySDen's `datagrid.c`), so that the values are put in order on reading.
 struct FermiSurface: Codable, Equatable {
     var fermiEnergy: Float
     var bands: [ScalarField]       // index == band number (parallel to orig file)
@@ -243,8 +258,9 @@ struct FermiSurface: Codable, Equatable {
             guard vals.count == needed else { break }
             var mn = vals[0], mx = vals[0]
             for v in vals { if v < mn { mn = v }; if v > mx { mx = v } }
-            bands.append(ScalarField(nx: nx, ny: ny, nz: nz, origin: SIMD3<Float>(ox, oy, oz),
-                                     vec: vec, values: vals, minValue: mn, maxValue: mx))
+            let band = ScalarField(nx: nx, ny: ny, nz: nz, origin: SIMD3<Float>(ox, oy, oz),
+                                   vec: vec, values: vals, minValue: mn, maxValue: mx)
+            bands.append(band.reorderedFromThirdAxisFastest())
         }
         if bands.isEmpty { throw E.malformed("no usable bands in BXSF") }
         guard bands.count == nband else { throw E.malformed("BXSF truncated (\(bands.count)/\(nband) bands)") }

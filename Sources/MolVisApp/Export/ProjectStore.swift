@@ -8,6 +8,8 @@ struct ProjectBundle: Codable {
     var view: SavedView?
     /// Decides whether the space group can be worked out again. The result itself is not in the file.
     var symmetryInput: SymmetryInputCompleteness?
+    /// The version of the app that wrote the file.
+    var appVersion: String? = App.appVersion
 }
 
 enum ProjectStoreError: Error, LocalizedError, CustomStringConvertible {
@@ -69,6 +71,7 @@ enum ProjectStore {
         guard project.version == 1 else { throw ProjectStoreError.unsupportedVersion(project.version) }
         do {
             try project.scene.checkParts()
+            if project.appVersion == nil { project.scene.reorderBandGrids() }
             for setting in SceneSetting.all where !setting.changesAtoms {
                 if let value = try setting.save(project.scene) { try setting.load(value, &project.scene) }
             }
@@ -106,6 +109,16 @@ private extension Scene {
         try require(grids.allSatisfy(\.isComplete), "a grid does not have the values that its size asks for")
         try require(grid2D?.isComplete != false, "the color plane does not have the values that its size asks for")
         try require(kPathBreaks.allSatisfy { $0 >= 0 && $0 < kPathPoints.count - 1 }, "a gap of the k-path has no next point")
+    }
+
+    /// Versions up to 1.2.18 read the values of BXSF files in the wrong order and saved them like that.
+    mutating func reorderBandGrids() {
+        guard var surface = fermiSurface else { return }
+        surface.bands = surface.bands.map { $0.reorderedFromThirdAxisFastest() }
+        fermiSurface = surface
+        if bandStructure == nil, bandSurface != nil {
+            bandSurface = try? BXSFBandSurface.build(from: surface, cell: cell)
+        }
     }
 
     private static func bonds(_ bonds: [Bond], fit atoms: [Atom]) -> Bool {

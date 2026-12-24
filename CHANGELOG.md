@@ -43,7 +43,8 @@ A rebuild of the app around the same features: a new window, much less work per 
 - **Decimal comma** — with a decimal comma in the system settings, typing 5.43 stored 543. Every number field now accepts both signs.
 - **Controls without effect** — opacity, line width, depth cueing, ambient occlusion, shadows, both quality settings and the presets never reached the picture.
 - **Molecular surface** — never appeared, not even for water.
-- **Band surfaces** — the window showed empty axes; the energy axis, the colour bar and two corner names were the wrong way round.
+- **Fermi surfaces** — the axes of BXSF grids were read in the wrong order, so that every surface of a crystal that is not cubic was wrong, such as that of MgB2. Projects saved by older versions are corrected when they open.
+- **Band surfaces** — the window showed empty axes, bands from BXSF files were numbered one too high, and the energy axis, the colour bar and two corner names were the wrong way round.
 - **Colormaps** — viridis, inferno and turbo differed from the published colours by up to 0.9 in a channel.
 - **Isosurfaces** — the negative surface was drawn at the positive level, and orbitals opened at level zero, which shows noise.
 - **Colour plane and slices** — the plane was larger than its grid, slices across the x axis were missing, and contour lines sank into the plane.

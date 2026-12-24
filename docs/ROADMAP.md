@@ -1,10 +1,10 @@
 # mcrysden roadmap
 
-Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the readers and the plots; 245 tests)**.
+Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the readers and the plots; 246 tests)**.
 
 Status legend: `[x]` done · `[~]` partly done · `[ ]` todo. "file" = an example input is on hand for immediate test.
 
-v1.2.19 was verified with 245 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
+v1.2.19 was verified with 246 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
 
 ## v1.2.19 rebuild
 - [x] Window: sidebar with five tabs that lists only the sections the open file can use, customisable toolbar, status bar, selection panel, start page, playback bar, command palette and help window. Dark and light appearance.
@@ -19,6 +19,7 @@ v1.2.19 was verified with 245 tests, also under Metal's API validation, with the
 - [x] Tests compare small PNG pictures with a tolerance. CI moved to `macos-26`; it had never passed its build step.
 
 ### Known gaps
+- [ ] Fermi surfaces inside the first Brillouin zone, as XCrySDen shows them at first. They are drawn in the cell of the reciprocal vectors.
 - [ ] Tcl loops, variables, procedures and filters in XCrySDen scripts. Such scripts are refused with the line number; 10 of the 12 example scripts need them.
 - [ ] FHI98MD `inp.ini` files and the text outputs of Gaussian (`.g98`, `.g98_out`).
 - [ ] A vector form of plots in SVG, EPS and PS; only PDF has one.

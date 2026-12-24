@@ -14,8 +14,8 @@ final class BXSFBandSurfaceTests: XCTestCase {
         func values(_ offset: Float) -> [Float] {
             var out: [Float] = []
             out.reserveCapacity(nx * ny * nz)
-            for iy in 0..<ny {
-                for ix in 0..<nx {
+            for ix in 0..<nx {
+                for iy in 0..<ny {
                     let fx = Float(ix) / Float(nx - 1)
                     let fy = Float(iy) / Float(ny - 1)
                     out.append(offset + 0.1 * fx + 0.2 * fy)
@@ -70,14 +70,12 @@ final class BXSFBandSurfaceTests: XCTestCase {
         // intersects only band 7 (span [3, 3.3]); band 6 (span [1, 1.3]) is
         // outside the window.
         XCTAssertEqual(surface.sheets.count, 1)
-        XCTAssertEqual(surface.sheets.map(\.band), [7])
+        XCTAssertEqual(surface.sheets.map(\.label), ["band 7"])
         for sheet in surface.sheets {
             XCTAssertEqual(sheet.values.count, 24 * 24)
             XCTAssertTrue(sheet.values.allSatisfy { $0.isFinite })
-            let sourceLo = sheet.band == 6 ? Float(1) : Float(3)
-            let sourceHi = sheet.band == 6 ? Float(1.3) : Float(3.3)
-            XCTAssertGreaterThanOrEqual(sheet.values.min() ?? 0, sourceLo - 1e-3)
-            XCTAssertLessThanOrEqual(sheet.values.max() ?? 0, sourceHi + 1e-3)
+            XCTAssertGreaterThanOrEqual(sheet.values.min() ?? 0, 3 - 1e-3)
+            XCTAssertLessThanOrEqual(sheet.values.max() ?? 0, 3.3 + 1e-3)
         }
     }
 
@@ -120,6 +118,43 @@ final class BXSFBandSurfaceTests: XCTestCase {
         XCTAssertNil(BandSurfaceRegion.presentationRegion(for: oblique))
     }
 
+    /// Opposite ends of a band grid are the same points of reciprocal space. MgB2 has a different number
+    /// of points along its third axis, so that its ends only agree when the axes are read in the right
+    /// order. Projects of versions that read them wrongly are corrected.
+    func testBandGridKeepsItsAxes() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/MgB2.bxsf")
+        let scene = Scene(loaded: try Parser.load(file, as: .bxsf))
+        let surface = try XCTUnwrap(scene.fermiSurface)
+        var old = scene
+        old.fermiSurface?.bands = []
+        for band in surface.bands {
+            XCTAssertEqual([band.nx, band.ny, band.nz], [13, 13, 10])
+            var asInTheFile: [Float] = []
+            for ix in 0..<13 {
+                for iy in 0..<13 {
+                    XCTAssertEqual(band.value(ix, iy, 0), band.value(ix, iy, 9), accuracy: 1e-5)
+                    for iz in 0..<10 {
+                        XCTAssertEqual(band.value(0, iy, iz), band.value(12, iy, iz), accuracy: 1e-5)
+                        XCTAssertEqual(band.value(ix, 0, iz), band.value(ix, 12, iz), accuracy: 1e-5)
+                        asInTheFile.append(band.value(ix, iy, iz))
+                    }
+                }
+            }
+            old.fermiSurface?.bands.append(
+                ScalarField(nx: 13, ny: 13, nz: 10, origin: band.origin, vec: band.vec, values: asInTheFile,
+                            minValue: band.minValue, maxValue: band.maxValue))
+        }
+        XCTAssertNotEqual(old.fermiSurface, surface)
+
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mvis")
+        defer { try? FileManager.default.removeItem(at: project) }
+        try JSONEncoder().encode(ProjectBundle(scene: old, appVersion: nil)).write(to: project)
+        XCTAssertEqual(try ProjectStore.load(from: project).fermiSurface, surface)
+        try ProjectStore.save(scene, to: project)
+        XCTAssertEqual(try ProjectStore.load(from: project).fermiSurface, surface)
+    }
+
     func testMalformedBXSFThrows() {
         XCTAssertThrowsError(try FermiSurface.parse("no fermi energy line"))
         XCTAssertThrowsError(try FermiSurface.parse("Fermi Energy: 1.0\nno block"))
@@ -142,16 +177,11 @@ final class BXSFBandSurfaceTests: XCTestCase {
           0. 1. 0.
           0. 0. 1.
           BAND:  1
-          4.0 4.1 4.2 4.3 4.4
-          4.2 4.3 4.4 4.5 4.6
-          4.4 4.5 4.6 4.7 4.8
-          4.6 4.7 4.8 4.9 5.0
-          4.8 4.9 5.0 5.1 5.2
-          4.0 4.1 4.2 4.3 4.4
-          4.2 4.3 4.4 4.5 4.6
-          4.4 4.5 4.6 4.7 4.8
-          4.6 4.7 4.8 4.9 5.0
-          4.8 4.9 5.0 5.1 5.2
+          4.0 4.0 4.2 4.2 4.4 4.4 4.6 4.6 4.8 4.8
+          4.1 4.1 4.3 4.3 4.5 4.5 4.7 4.7 4.9 4.9
+          4.2 4.2 4.4 4.4 4.6 4.6 4.8 4.8 5.0 5.0
+          4.3 4.3 4.5 4.5 4.7 4.7 4.9 4.9 5.1 5.1
+          4.4 4.4 4.6 4.6 4.8 4.8 5.0 5.0 5.2 5.2
           END_BANDGRID_3D
         """
         let fs = try FermiSurface.parse(text)
@@ -165,9 +195,9 @@ final class BXSFBandSurfaceTests: XCTestCase {
         // The same geometry with DIFFERENT z-slices is a genuinely 3D grid,
         // not a 2D slab: it must be rejected.
         var differing = text
-        if let lastRange = text.range(of: "4.8 4.9 5.0 5.1 5.2",
+        if let lastRange = text.range(of: "4.4 4.4 4.6 4.6 4.8 4.8 5.0 5.0 5.2 5.2",
                                       options: .backwards) {
-            differing.replaceSubrange(lastRange, with: "9.8 9.9 9.0 9.1 9.2")
+            differing.replaceSubrange(lastRange, with: "4.4 9.4 4.6 9.6 4.8 9.8 5.0 9.0 5.2 9.2")
         }
         XCTAssertNotEqual(differing, text, "the differing slice replacement must apply")
         let differingFS = try FermiSurface.parse(differing)
@@ -183,7 +213,7 @@ final class BXSFBandSurfaceTests: XCTestCase {
         let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
         let layer = try App.loadDocument(fixtures.appendingPathComponent("slab2d.bxsf")).scene
         XCTAssertNotNil(layer.fermiSurface)
-        XCTAssertEqual(layer.bandSurface?.sheets.map(\.band), [6, 7])
+        XCTAssertEqual(layer.bandSurface?.sheets.map(\.label), ["band 6", "band 7"])
         let output = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).png")
         defer { try? FileManager.default.removeItem(at: output) }
         let image = try App.exportScene(layer, camera: nil, to: output, size: CGSize(width: 400, height: 300))
