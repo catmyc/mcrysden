@@ -7,8 +7,7 @@ final class StructureToolsControllerTests: XCTestCase {
 
     /// 2-atom diamond Si in a 5.43 Å cubic cell (fcc lattice + 2-atom basis).
     private func makeSiFccScene() throws -> (Scene, URL) {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("st-si-\(UUID().uuidString).in")
+        let url = try temporaryURL("si.in")
         try """
         lattice_vector 5.43 0.0 0.0
         lattice_vector 0.0 5.43 0.0

@@ -11,11 +11,6 @@ final class ConverterTests: XCTestCase {
             .appendingPathComponent("Fixtures/\(name)")
     }
 
-    private func tempDir() -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("mcrysden-convtest-\(UUID().uuidString)")
-    }
-
     // MARK: - Single-file conversion + verb flags
 
     func testConvertSingleAndVerbs() throws {
@@ -24,7 +19,7 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(original.atoms.count, 2)
 
         // --convert to .xsf round-trips through the parser.
-        let xsfOut = tempDir().appendingPathComponent("out.xsf")
+        let xsfOut = try temporaryURL("out.xsf")
         try FileManager.default.createDirectory(at: xsfOut.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Converter.convert(url: si, to: xsfOut, forcedFormat: .xsf)
         let xsfBack = try Parser.load(xsfOut, as: .xsf)
@@ -32,7 +27,7 @@ final class ConverterTests: XCTestCase {
         XCTAssertNotNil(xsfBack.cell, "crystal must keep its cell through XSF")
 
         // --convert to .cif (crystal format) round-trips through the parser.
-        let cifOut = tempDir().appendingPathComponent("out.cif")
+        let cifOut = try temporaryURL("out.cif")
         try FileManager.default.createDirectory(at: cifOut.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Converter.convert(url: si, to: cifOut, forcedFormat: .xsf)
         let cifBack = try Parser.load(cifOut, as: .cif)
@@ -41,7 +36,7 @@ final class ConverterTests: XCTestCase {
 
         // A molecule (no cell) must NOT write a crystal format.
         let mol = fixtureURL("h2o.xyz")
-        let cifFromMol = tempDir().appendingPathComponent("mol.cif")
+        let cifFromMol = try temporaryURL("mol.cif")
         try FileManager.default.createDirectory(at: cifFromMol.deletingLastPathComponent(), withIntermediateDirectories: true)
         XCTAssertThrowsError(try Converter.convert(url: mol, to: cifFromMol, forcedFormat: .xyz)) { e in
             guard case StructureWriteError.requiresCrystal = e else {
@@ -75,8 +70,8 @@ final class ConverterTests: XCTestCase {
     // MARK: - Batch conversion
 
     func testConvertAllBatch() throws {
-        let src = tempDir().appendingPathComponent("in")
-        let dst = tempDir().appendingPathComponent("out")
+        let src = try temporaryURL("in")
+        let dst = try temporaryURL("out")
         try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
 
         let a = "2\nA\nSi  0.0 0.0 0.0\nSi  1.35 0.0 0.0\n"
@@ -100,7 +95,7 @@ final class ConverterTests: XCTestCase {
         XCTAssertEqual(bBack.atoms.count, 3)
 
         // maxFiles cap: 3 files with cap 2 throws .tooManyFiles.
-        let capped = tempDir().appendingPathComponent("capped")
+        let capped = try temporaryURL("capped")
         try FileManager.default.createDirectory(at: capped, withIntermediateDirectories: true)
         for i in 0..<3 { try "1\n\nH 0 0 0\n".write(to: capped.appendingPathComponent("f\(i).xyz"), atomically: true, encoding: .utf8) }
         XCTAssertThrowsError(try Converter.convertAll(inputDirectory: capped, outputDirectory: dst,
@@ -112,11 +107,11 @@ final class ConverterTests: XCTestCase {
         }
 
         // An unparseable file is skipped (count reflects only successes).
-        let mixed = tempDir().appendingPathComponent("mixed")
+        let mixed = try temporaryURL("mixed")
         try FileManager.default.createDirectory(at: mixed, withIntermediateDirectories: true)
         try a.write(to: mixed.appendingPathComponent("good.xyz"), atomically: true, encoding: .utf8)
         try "not a structure at all".write(to: mixed.appendingPathComponent("bad.xyz"), atomically: true, encoding: .utf8)
-        let partialDir = tempDir().appendingPathComponent("partial")
+        let partialDir = try temporaryURL("partial")
         let partial = try Converter.convertAll(inputDirectory: mixed, outputDirectory: partialDir,
                                                targetFormat: .xsf, forcedFormat: nil)
         XCTAssertEqual(partial, 1, "only the parseable file should be converted")

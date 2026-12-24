@@ -82,17 +82,17 @@ enum StructureWriter {
         }
         switch format {
         case .xsf:
-            return writeXSF(exportAtoms, cell: cell)
+            return writeXSF(exportAtoms, cell: cell, periodicDim: periodicDim)
         case .xyz:
             return writeXYZ(exportAtoms, title: title)
         case .cif:
             let cell = try requireCell(cell, format)
             try validateCell(cell)
-            return writeCIF(exportAtoms, cell: cell, title: title)
+            return writeCIF(exportAtoms, cell: rightHanded(cell), title: title)
         case .poscar:
             let cell = try requireCell(cell, format)
             try validateCell(cell)
-            return writePOSCAR(exportAtoms, cell: cell, title: title)
+            return writePOSCAR(exportAtoms, cell: rightHanded(cell), title: title)
         case .qeInput:
             let cell = try requireCell(cell, format)
             try validateCell(cell)
@@ -100,16 +100,24 @@ enum StructureWriter {
         case .wienStruct:
             let cell = try requireCell(cell, format)
             try validateCell(cell)
-            return writeWIEN2kStruct(exportAtoms, cell: cell, title: title)
+            return writeWIEN2kStruct(exportAtoms, cell: rightHanded(cell), title: title)
         case .crystalInput:
             if isCrystal, periodicDim > 0 { try validateCell(try requireCell(cell, format)) }
-            return writeCRYSTAL(exportAtoms, cell: isCrystal ? cell : nil, title: title, periodicDim: periodicDim)
+            return writeCRYSTAL(exportAtoms, cell: isCrystal ? cell.map(rightHanded) : nil, title: title,
+                                periodicDim: periodicDim)
         }
     }
 
     private static func requireCell(_ cell: Cell?, _ format: StructureExportFormat) throws -> Cell {
         guard let cell else { throw StructureWriteError.requiresCrystal(format.label) }
         return cell
+    }
+
+    /// The same lattice with right-handed axes. A file that holds only lengths, angles and fractions would
+    /// turn a crystal with left-handed axes into its mirror image, and VASP refuses such axes.
+    private static func rightHanded(_ cell: Cell) -> Cell {
+        guard dot(cell.a, cross(cell.b, cell.c)) < 0 else { return cell }
+        return Cell(a: -cell.a, b: -cell.b, c: -cell.c)
     }
 
     /// Reject a non-finite or zero-volume (scale-invariant) cell.
@@ -122,10 +130,10 @@ enum StructureWriter {
         guard scale > 0, vol / scale > 1e-12 else { throw StructureWriteError.singularCell }
     }
 
-    private static func writeXSF(_ atoms: [Atom], cell: Cell?) -> String {
+    private static func writeXSF(_ atoms: [Atom], cell: Cell?, periodicDim: Int) -> String {
         var out = ""
         if let cell {
-            out += "CRYSTAL\nPRIMVEC\n"
+            out += ["MOLECULE", "POLYMER", "SLAB", "CRYSTAL"][min(3, max(0, periodicDim))] + "\nPRIMVEC\n"
             out += row(cell.a) + "\n"
             out += row(cell.b) + "\n"
             out += row(cell.c) + "\n"
@@ -265,7 +273,11 @@ enum StructureWriter {
         for (index, atom) in atoms.enumerated() {
             let point = SIMD3(Double(atom.coord.x), Double(atom.coord.y), Double(atom.coord.z))
             let f = inverse * point
-            let position = [f.x, f.y, f.z].map { column($0 - $0.rounded(.down), 10, 8) }
+            // At least 0 and less than 1, also with the digits that the file has.
+            let position = [f.x, f.y, f.z].map { value in
+                let rounded = (value * 1e8).rounded() / 1e8
+                return column(rounded - rounded.rounded(.down), 10, 8)
+            }
             out += "ATOM" + column(-(index + 1), 4) + ": X=\(position[0]) Y=\(position[1]) Z=\(position[2])\n"
             out += "          MULT= 1          ISPLIT= 8\n"
             let name = atom.label.isEmpty ? ElementTable.symbol(atom.atomicNumber) : atom.label
@@ -364,8 +376,15 @@ private func angle(_ u: SIMD3<Float>, _ v: SIMD3<Float>) -> Double {
 
 private func row(_ v: SIMD3<Float>) -> String { "\(fmt(Double(v.x))) \(fmt(Double(v.y))) \(fmt(Double(v.z)))" }
 
-private func fmt(_ v: Double) -> String { String(format: "%.6f", v) }
+private func fmt(_ v: Double) -> String { fixed(v, decimals: 6) }
 
 /// 8-decimal fractional coordinate — enough precision to round-trip Å positions
 /// through the cell inverse within ~1e-8.
-private func frac(_ v: Double) -> String { String(format: "%.8f", v) }
+private func frac(_ v: Double) -> String { fixed(v, decimals: 8) }
+
+/// A number without the minus sign that a rounded zero would have.
+private func fixed(_ value: Double, decimals: Int) -> String {
+    let text = String(format: "%.\(decimals)f", value)
+    let isZero = text.allSatisfy { "-0.".contains($0) }
+    return isZero && text.hasPrefix("-") ? String(text.dropFirst()) : text
+}

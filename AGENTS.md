@@ -127,6 +127,9 @@ and symmetry. `MainWindowController` owns the current `Scene` and the live `Came
   ```
   Look at every changed picture before committing it.
 - Prefer a few tests of real behaviour over many of details. A test for a bug must fail without the fix.
+- A test writes files only where `temporaryURL(_:)` says. They are removed when the test ends.
+- Reading back a file that we wrote ourselves proves little. Check a new or changed output format with the
+  program it is for, such as `pw.x` or Ghostscript, or with a reader that is not ours.
 
 ## Documentation
 

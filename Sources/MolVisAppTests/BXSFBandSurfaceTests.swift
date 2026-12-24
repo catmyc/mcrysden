@@ -37,7 +37,7 @@ final class BXSFBandSurfaceTests: XCTestCase {
           0. 1. 0.
           0. 0. 0.1
         """
-        for (bandIndex, offset) in [(6, Float(1)), (7, Float(3))] {
+        for (bandIndex, offset) in [(6, Float(1)), (9, Float(3))] {
             text += "\nBAND:  \(bandIndex)\n"
             text += values(offset).map { String(format: "%.6f", $0) }.joined(separator: " ") + "\n"
         }
@@ -67,10 +67,10 @@ final class BXSFBandSurfaceTests: XCTestCase {
         XCTAssertEqual(surface.regionLabels[1], "X")
 
         // Default selection: the fs.x-style ±1 eV window [3,5] around Ef=4.0
-        // intersects only band 7 (span [3, 3.3]); band 6 (span [1, 1.3]) is
+        // intersects only band 9 (span [3, 3.3]); band 6 (span [1, 1.3]) is
         // outside the window.
         XCTAssertEqual(surface.sheets.count, 1)
-        XCTAssertEqual(surface.sheets.map(\.label), ["band 7"])
+        XCTAssertEqual(surface.sheets.map(\.label), ["band 9"])
         for sheet in surface.sheets {
             XCTAssertEqual(sheet.values.count, 24 * 24)
             XCTAssertTrue(sheet.values.allSatisfy { $0.isFinite })

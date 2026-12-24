@@ -195,11 +195,19 @@ enum BXSFBandSurface {
         // BandSurfaceBuilder preserves an explicit fourth label, so pass the
         // full 4-entry list (square/rectangular M, hexagonal M', generic
         // Gamma+b1+b2).
-        return try BandSurfaceBuilder.build(
+        var surface = try BandSurfaceBuilder.build(
             bands: bands,
             region: region,
             regionLabels: labels,
             options: options
         )
+        // A file may leave out bands, so that their numbers have gaps.
+        for index in surface.sheets.indices {
+            let band = surface.sheets[index].band - options.bandOffset
+            if fs.bandIndices.indices.contains(band) {
+                surface.sheets[index].label = "band \(fs.bandIndices[band])"
+            }
+        }
+        return surface
     }
 }

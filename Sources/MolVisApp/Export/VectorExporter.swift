@@ -93,6 +93,27 @@ enum RasterExporter {
 
     // MARK: EPS / PostScript (hex-encoded colorimage)
 
+    /// What comes before the pixels. `isPlaced` is for EPS files, which other programs place on a page of
+    /// theirs. A PS file sets the size of its own page.
+    static func postScriptHeader(w: Int, h: Int, isPlaced: Bool) -> String {
+        let setup = "%%BeginSetup\n<< /PageSize [\(w) \(h)] >> setpagedevice\n%%EndSetup\n"
+        // `colorimage` fills a square of one point, which `scale` makes as large as the page.
+        return """
+        %!PS-Adobe-3.0\(isPlaced ? " EPSF-3.0" : "")
+        %%BoundingBox: 0 0 \(w) \(h)
+        %%LanguageLevel: 2
+        %%Pages: 1
+        %%EndComments
+        \(isPlaced ? "" : setup)%%Page: 1 1
+        gsave
+        \(w) \(h) scale
+        /picstr \(w * 3) string def
+        \(w) \(h) 8 [\(w) 0 0 \(-h) 0 \(h)]
+        { currentfile picstr readhexstring pop } false 3 colorimage
+
+        """
+    }
+
     private static func emitEPS(cgImage: CGImage, w: Int, h: Int, to url: URL) throws {
         guard let providerData = cgImage.dataProvider?.data,
               let ptr = CFDataGetBytePtr(providerData) else {
@@ -120,10 +141,7 @@ enum RasterExporter {
             if !moved { try? FileManager.default.removeItem(at: tmp) }
         }
         let fh = try FileHandle(forWritingTo: tmp)
-        let header = "%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 \(w) \(h)\n%%LanguageLevel: 2\n%%Pages: 1\n%%EndComments\n"
-            + "%%Page: 1 1\ngsave\n/picstr \(w * 3) string def\n\(w) \(h) 8 [\(w) 0 0 \(-h) 0 \(h)]\n{ currentfile picstr readhexstring pop } false 3 colorimage\n"
-        guard let headerData = header.data(using: .utf8) else { throw RasterExportError.noData }
-        try fh.write(contentsOf: headerData)
+        try fh.write(contentsOf: Data(postScriptHeader(w: w, h: h, isPlaced: url.pathExtension.lowercased() == "eps").utf8))
         let tbl: [UInt8] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
                             0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66]
         var rowBuf = [UInt8]()

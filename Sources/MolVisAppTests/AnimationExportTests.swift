@@ -39,8 +39,7 @@ final class AnimationExportTests: XCTestCase {
         fixedCamera.perspective = false
 
         // GIF
-        let gifURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).gif")
+        let gifURL = try temporaryURL("picture.gif")
         // Pre-existing destination exercises the atomic replace path; the old
         // remove-then-move implementation could lose this file on a failed move.
         try Data("stale".utf8).write(to: gifURL)
@@ -60,8 +59,7 @@ final class AnimationExportTests: XCTestCase {
         XCTAssertEqual(CGImageSourceGetCount(src), 3, "GIF must keep all 3 animation frames")
 
         // APNG: contains acTL chunk and frame count == 3
-        let apngURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).apng")
+        let apngURL = try temporaryURL("picture.apng")
         try Data("stale".utf8).write(to: apngURL)
         try AnimationExporter.export(frames: frames, camera: fixedCamera, size: size, fps: 10, format: .apng, to: apngURL)
         let apngData = try Data(contentsOf: apngURL)
@@ -88,8 +86,7 @@ final class AnimationExportTests: XCTestCase {
         XCTAssertEqual(frameCount, 3, "acTL frame count must equal number of frames")
 
         // MP4: file starts with the ISO BMFF "ftyp" box (bytes 4..8)
-        let mp4URL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).mp4")
+        let mp4URL = try temporaryURL("picture.mp4")
         try Data("stale".utf8).write(to: mp4URL)
         do {
             try AnimationExporter.export(frames: frames, camera: fixedCamera, size: size, fps: 10, format: .mp4, to: mp4URL)
@@ -172,8 +169,7 @@ final class AnimationExportTests: XCTestCase {
         XCTAssertNotEqual(hash, 0xcbf29ce484222325, "Rendered image should not be blank")
 
         // export still writes a valid PNG
-        let url = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).png")
+        let url = try temporaryURL("picture.png")
         _ = try PngExporter.export(scene: scene, camera: nil, to: url, size: size)
         let pngData = try Data(contentsOf: url)
         XCTAssertGreaterThanOrEqual(pngData.count, 8)
@@ -216,8 +212,7 @@ final class AnimationExportTests: XCTestCase {
         fixedCamera.distance = 12
         fixedCamera.perspective = false
 
-        let apngURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).apng")
+        let apngURL = try temporaryURL("picture.apng")
         try AnimationExporter.export(frames: frames, camera: fixedCamera, size: size, fps: 10,
                                      format: .apng, to: apngURL)
         let data = try Data(contentsOf: apngURL)
@@ -287,8 +282,7 @@ final class AnimationExportTests: XCTestCase {
         }
 
         // fps = 600 is the upper bound and must be accepted (no throw).
-        let apngURL = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).apng")
+        let apngURL = try temporaryURL("picture.apng")
         try AnimationExporter.export(frames: frames, camera: nil, size: size, fps: 600,
                                      format: .apng, to: apngURL)
         XCTAssertGreaterThan(try Data(contentsOf: apngURL).count, 8)
@@ -313,8 +307,7 @@ final class AnimationExportTests: XCTestCase {
 
         // Exactly 1000 frames must be accepted.
         scenes.removeLast()
-        let apngURL2 = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mcrysden_test_\(UUID().uuidString).apng")
+        let apngURL2 = try temporaryURL("picture.apng")
         try AnimationExporter.export(frames: scenes, camera: nil, size: smallSize, fps: 10,
                                      format: .apng, to: apngURL2)
         XCTAssertGreaterThan(try Data(contentsOf: apngURL2).count, 8)

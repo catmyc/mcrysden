@@ -4,7 +4,7 @@ Last updated: **2026-12-24 (v1.2.19: rebuild of the window, the renderer, the re
 
 Status legend: `[x]` done · `[~]` partly done · `[ ]` todo. "file" = an example input is on hand for immediate test.
 
-v1.2.19 was verified with 246 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
+v1.2.19 was verified with 249 tests, also under Metal's API validation, with the release build and the smoke script, and by opening, exporting and converting the example files of XCrySDen 1.6.2: 107 of 111 open. Sections for older versions describe the state at that time; where they differ from the section for v1.2.19, that section is right.
 
 ## v1.2.19 rebuild
 - [x] Window: sidebar with five tabs that lists only the sections the open file can use, customisable toolbar, status bar, selection panel, start page, playback bar, command palette and help window. Dark and light appearance.

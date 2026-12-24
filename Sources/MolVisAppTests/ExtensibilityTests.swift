@@ -30,8 +30,7 @@ final class ExtensibilityTests: XCTestCase {
         scene.bandStructure = makeSyntheticBandStructure()
         scene.densityOfStates = makeSyntheticDOS()
 
-        let dir = FileManager.default.temporaryDirectory
-        let url = dir.appendingPathComponent("mcrysden_roundtrip_\(ProcessInfo.processInfo.globallyUniqueString).mvis")
+        let url = try temporaryURL("project.mvis")
 
         try ProjectStore.save(scene, to: url)
         XCTAssertTrue(ProjectStore.isValidProjectFile(url))
@@ -49,12 +48,12 @@ final class ExtensibilityTests: XCTestCase {
                        scene.densityOfStates?.series.first?.values)
 
         // isValidProjectFile is false for a garbage file.
-        let garbage = dir.appendingPathComponent("garbage.txt")
+        let garbage = try temporaryURL("garbage.txt")
         try Data("not a project".utf8).write(to: garbage)
         XCTAssertFalse(ProjectStore.isValidProjectFile(garbage))
 
         // A truncated/corrupt project file throws a useful error.
-        let corrupt = dir.appendingPathComponent("corrupt.txt")
+        let corrupt = try temporaryURL("corrupt.txt")
         try Data(#"{"version": 1, "scene": {"atoms":"#.utf8).write(to: corrupt)
         XCTAssertThrowsError(try ProjectStore.load(from: corrupt))
 

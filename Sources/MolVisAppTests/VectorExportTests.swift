@@ -23,11 +23,6 @@ final class VectorExportTests: XCTestCase {
         var c = Camera(); c.distance = dist; return c
     }
 
-    private func tempURL(ext: String) -> URL {
-        FileManager.default.temporaryDirectory
-            .appendingPathComponent("vectortest-\(UUID().uuidString).\(ext)")
-    }
-
     // MARK: - PDF contains vector operators + text-showing operators
 
     func testVectorFormatsContainRealPrimitives() throws {
@@ -49,7 +44,7 @@ final class VectorExportTests: XCTestCase {
                 LabelOverlayView.Label(symbol: "Gamma", x: 200, y: 200, style: .routeNode),
             ]
             let options = RenderExportOptions(labels: labels)
-            let url = tempURL(ext: "pdf")
+            let url = try temporaryURL("picture.pdf")
             _ = try TrueVectorExporter.export(scene: scene, camera: camera(dist: 12), to: url,
                                                size: CGSize(width: 400, height: 400), options: options)
             let data = try Data(contentsOf: url)
@@ -78,7 +73,7 @@ final class VectorExportTests: XCTestCase {
 
             let labels = [LabelOverlayView.Label(symbol: "Si", x: 80, y: 80, style: .atom)]
             let options = RenderExportOptions(labels: labels)
-            let url = tempURL(ext: "svg")
+            let url = try temporaryURL("picture.svg")
             _ = try TrueVectorExporter.export(scene: scene, camera: camera(dist: 12), to: url,
                                                size: CGSize(width: 400, height: 400), options: options)
             let svg = try String(contentsOf: url, encoding: .utf8)
@@ -96,7 +91,7 @@ final class VectorExportTests: XCTestCase {
             let bandKPts = (0..<10).map { BandKPoint(k: SIMD3(Float($0) / 9, 0, 0), weight: 1, label: "k\($0)", energies: [Float($0) * 0.5]) }
             scene.bandStructure = BandStructure(kPoints: bandKPts, fermiEnergy: 2.0, nSpin: 1, kPointsPerSpin: 10)
 
-            let outURL = tempURL(ext: "pdf")
+            let outURL = try temporaryURL("picture.pdf")
             let size = CGSize(width: 400, height: 300)
             let graph = BandGrapherView(frame: NSRect(origin: .zero, size: size))
             _ = try App.exportGraph(graph, configure: { $0.bandStructure = scene.bandStructure },
@@ -254,6 +249,24 @@ final class VectorExportTests: XCTestCase {
         return pixels.reduce(into: UInt64(0xcbf29ce484222325)) { hash, byte in
             hash ^= UInt64(byte)
             hash = hash &* 0x100000001b3
+        }
+    }
+
+    /// PostScript draws a picture one point wide unless it is told a size. Only a file with a page of its own
+    /// may set the size of the page.
+    func testPostScriptFillsItsPage() throws {
+        for (format, setsPage) in [("eps", false), ("ps", true)] {
+            let url = try temporaryURL("picture.\(format)")
+            try RasterExporter.export(scene: try load("si110.xsf"), camera: nil, to: url,
+                                      size: CGSize(width: 60, height: 40))
+            let lines = try String(contentsOf: url, encoding: .ascii).components(separatedBy: "\n")
+            let picture = try XCTUnwrap(lines.firstIndex { $0.hasSuffix("colorimage") })
+            XCTAssertTrue(lines[..<picture].contains("%%BoundingBox: 0 0 60 40"))
+            XCTAssertTrue(lines[..<picture].contains("60 40 scale"), format)
+            XCTAssertEqual(lines[..<picture].contains("<< /PageSize [60 40] >> setpagedevice"), setsPage, format)
+            XCTAssertEqual(lines[0].contains("EPSF"), !setsPage, format)
+            let pixels = lines[(picture + 1)...].prefix { !$0.contains("grestore") }
+            XCTAssertEqual(pixels.map(\.count), Array(repeating: 60 * 6, count: 40), format)
         }
     }
 }

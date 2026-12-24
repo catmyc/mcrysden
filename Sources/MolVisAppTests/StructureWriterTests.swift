@@ -188,15 +188,10 @@ final class StructureWriterTests: XCTestCase {
         let backZ = parsed.atoms.map { $0.atomicNumber }.sorted()
         XCTAssertEqual(origZ, backZ, "WIEN2k struct species")
 
-        // --- CRYSTAL input, for every number of periodic directions ---
+        // --- CRYSTAL input and XSF, for every number of periodic directions ---
         let oblique = Cell(a: SIMD3(4, 0, 0), b: SIMD3(1, 5, 0), c: SIMD3(0.5, 0.7, 9))
-        for dimensions in 0...3 {
-            let text = try StructureWriter.write(atoms: atoms, cell: oblique, title: "FeO", isCrystal: dimensions > 0,
-                                                 periodicDim: dimensions, as: .crystalInput)
-            let url = tempURL(ext: "d12")
-            defer { try? FileManager.default.removeItem(at: url) }
-            try text.write(to: url, atomically: true, encoding: .utf8)
-            let parsed = try Parser.load(url)
+        for (format, dimensions) in (0...3).flatMap({ [(StructureExportFormat.crystalInput, $0), (.xsf, $0)] }) {
+            let parsed = try readBack(atoms, oblique, periodicDim: dimensions, as: format)
             XCTAssertEqual(parsed.notices, [])
             XCTAssertEqual(parsed.atoms.map(\.atomicNumber), atoms.map(\.atomicNumber), "\(dimensions) periodic directions")
             XCTAssertEqual(parsed.isCrystal ? parsed.periodicDim : 0, dimensions)
@@ -212,5 +207,44 @@ final class StructureWriterTests: XCTestCase {
                 XCTAssertEqual(found, expected, accuracy: 1e-4, "\(dimensions) periodic directions")
             }
         }
+    }
+
+    /// Files that hold only lengths, angles and fractions must not turn a crystal into its mirror image, and VASP
+    /// refuses left-handed axes.
+    func testLeftHandedAxesDoNotMirrorTheCrystal() throws {
+        let cell = Cell(a: SIMD3(1.1, 6.3, -0.3), b: SIMD3(5.1, 0.2, 0.1), c: SIMD3(0.7, -0.9, 7.2))
+        let fractions: [SIMD3<Float>] = [SIMD3(0.2, 0.1, 0.3), SIMD3(0.4, 0.3, 0.6), SIMD3(0.7, 0.8, 0.2),
+                                         SIMD3(0.6, 0.3, 0.8)]
+        let atoms = fractions.map { Atom(coord: cell.cartesian($0), atomicNumber: 14, label: "Si") }
+        func volume(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>) -> Float { dot(a, cross(b, c)) }
+        /// Its sign tells the four atoms from their mirror image.
+        func volume(_ atoms: [Atom]) -> Float {
+            let edges = atoms.dropFirst().map { $0.coord - atoms[0].coord }
+            return volume(edges[0], edges[1], edges[2])
+        }
+        XCTAssertLessThan(volume(cell.a, cell.b, cell.c), 0)
+        for format in StructureExportFormat.allCases {
+            let parsed = try readBack(atoms, cell, periodicDim: 3, as: format)
+            XCTAssertEqual(volume(parsed.atoms), volume(atoms), accuracy: 0.01, format.label)
+            if format == .poscar, let axes = parsed.cell { XCTAssertGreaterThan(volume(axes.a, axes.b, axes.c), 0) }
+        }
+    }
+
+    /// WIEN2k expects positions of at least 0 and less than 1.
+    func testWIENPositionsStayInTheCell() throws {
+        let cell = Cell(a: SIMD3(4, 0, 0), b: SIMD3(0, 4, 0), c: SIMD3(0, 0, 4))
+        let atoms = [Atom(coord: SIMD3(-1e-8, 4, 3.9999999), atomicNumber: 14, label: "Si")]
+        let text = try StructureWriter.write(atoms: atoms, cell: cell, title: "Si", isCrystal: true, periodicDim: 3,
+                                             as: .wienStruct)
+        XCTAssertTrue(text.contains("X=0.00000000 Y=0.00000000 Z=0"), text)
+        XCTAssertFalse(text.contains("=1.0"), text)
+    }
+
+    private func readBack(_ atoms: [Atom], _ cell: Cell, periodicDim: Int,
+                          as format: StructureExportFormat) throws -> LoadedScene {
+        let url = try temporaryURL("structure.\(format.fileExtension)")
+        try StructureWriter.write(atoms: atoms, cell: cell, title: "test", isCrystal: periodicDim > 0,
+                                  periodicDim: periodicDim, as: format).write(to: url, atomically: true, encoding: .utf8)
+        return try Parser.load(url)
     }
 }

@@ -60,6 +60,8 @@ A rebuild of the app around the same features: a new window, much less work per 
 - **Editing** — undo could bring back the atoms of another file, and a coordinate that was not changed was rounded to three digits.
 - **Zooming** — zooming in cut off the front of the structure.
 - **Exports** — the cell, axes and k-path of PDF and SVG files ran across the atoms in front of them, labels appeared twice, and the combined plot of bands and density of states was empty.
+- **EPS and PS files** — showed an empty page, because the picture was only one point in size.
+- **Structure files for other programs** — a crystal with left-handed axes became its mirror image in CIF, WIEN2k and CRYSTAL files, and VASP refuses such axes. XSF files turned slabs and polymers into crystals, and some positions in WIEN2k files were 1 instead of 0.
 - **Element labels** — the text and size chosen for an element had no effect, and labels ignored atoms that are shown in another place of the lattice.
 - **Printing** — left out displacement arrows and coordination colours, and printed labels at half their size.
 - **Silicon sample** — the second atom of `Assets/si_diamond.xsf` stood at 0.25 Å instead of a quarter of the cell.

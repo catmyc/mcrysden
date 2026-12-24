@@ -98,8 +98,7 @@ final class RendererTests: XCTestCase {
             scene.showAxes = false
             scene.showCellFrame = false
 
-            let output = FileManager.default.temporaryDirectory
-                .appendingPathComponent("renderer-\(UUID().uuidString).png")
+            let output = try temporaryURL("picture.png")
             let image = try PngExporter.export(scene: scene, camera: nil, to: output,
                                                size: CGSize(width: 400, height: 400))
             XCTAssertGreaterThan(try output.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0, 1000)
@@ -108,8 +107,7 @@ final class RendererTests: XCTestCase {
 
             // MSAA export: an explicit sample count override must render a valid
             // frame with foreground pixels through the multisample-resolve path.
-            let msaaOutput = FileManager.default.temporaryDirectory
-                .appendingPathComponent("renderer-msaa-\(UUID().uuidString).png")
+            let msaaOutput = try temporaryURL("msaa.png")
             let msaaImage = try PngExporter.export(scene: scene, camera: nil, to: msaaOutput,
                                                    size: CGSize(width: 400, height: 400),
                                                    options: RenderExportOptions(msaaSampleCount: 4))
@@ -125,13 +123,11 @@ final class RendererTests: XCTestCase {
                 Atom(coord: SIMD3(-3, 0, 0), atomicNumber: 6, label: "C"),
                 Atom(coord: SIMD3(3, 0, 0), atomicNumber: 6, label: "C"),
             ]
-            let noArrowsOutput = FileManager.default.temporaryDirectory
-                .appendingPathComponent("renderer-noarrows-\(UUID().uuidString).png")
+            let noArrowsOutput = try temporaryURL("noarrows.png")
             let noArrowsImage = try PngExporter.export(scene: scene, camera: nil, to: noArrowsOutput,
                                                        size: CGSize(width: 400, height: 400))
             let noArrowsHash = pixelHash(noArrowsImage)
-            let arrowsOutput = FileManager.default.temporaryDirectory
-                .appendingPathComponent("renderer-arrows-\(UUID().uuidString).png")
+            let arrowsOutput = try temporaryURL("arrows.png")
             let arrowsImage = try PngExporter.export(scene: scene, camera: nil, to: arrowsOutput,
                                                     size: CGSize(width: 400, height: 400),
                                                     options: RenderExportOptions(
@@ -161,11 +157,11 @@ final class RendererTests: XCTestCase {
             let twoDArrows = [(start: SIMD3<Float>(-3, 0, 0), vector: SIMD3<Float>(0, 2, 0)),
                               (start: SIMD3<Float>(3, 0, 0), vector: SIMD3<Float>(0, 2, 0))]
             let twoDNoArrowsImage = try PngExporter.export(scene: twoDScene, camera: nil,
-                to: FileManager.default.temporaryDirectory.appendingPathComponent("renderer-2d-noarrows-\(UUID().uuidString).png"),
+                to: try temporaryURL("2d-noarrows.png"),
                 size: CGSize(width: 400, height: 400))
             let twoDNoArrowsHash = pixelHash(twoDNoArrowsImage)
             let twoDWithArrowsImage = try PngExporter.export(scene: twoDScene, camera: nil,
-                to: FileManager.default.temporaryDirectory.appendingPathComponent("renderer-2d-arrows-\(UUID().uuidString).png"),
+                to: try temporaryURL("2d-arrows.png"),
                 size: CGSize(width: 400, height: 400),
                 options: RenderExportOptions(
                     displacementArrows: twoDArrows,
@@ -176,13 +172,13 @@ final class RendererTests: XCTestCase {
             // Hidden structure must suppress arrows even when the toggle is on:
             twoDScene.showStructure = false
             let twoDHiddenWithArrowsImage = try PngExporter.export(scene: twoDScene, camera: nil,
-                to: FileManager.default.temporaryDirectory.appendingPathComponent("renderer-2d-hidden-on-\(UUID().uuidString).png"),
+                to: try temporaryURL("2d-hidden-on.png"),
                 size: CGSize(width: 400, height: 400),
                 options: RenderExportOptions(
                     displacementArrows: twoDArrows,
                     showDisplacementArrows: true))
             let twoDHiddenNoArrowsImage = try PngExporter.export(scene: twoDScene, camera: nil,
-                to: FileManager.default.temporaryDirectory.appendingPathComponent("renderer-2d-hidden-off-\(UUID().uuidString).png"),
+                to: try temporaryURL("2d-hidden-off.png"),
                 size: CGSize(width: 400, height: 400))
             XCTAssertEqual(pixelHash(twoDHiddenWithArrowsImage), pixelHash(twoDHiddenNoArrowsImage),
                            "hidden structure must suppress displacement arrows")
