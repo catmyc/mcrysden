@@ -108,6 +108,8 @@ and symmetry. `MainWindowController` owns the current `Scene` and the live `Came
   allocate without limit. Check sizes and counts before using them.
 - To add a format: a case in `ParseFormat` with its detection, a loader, and a row in the format table in
   `App+CommandLine.swift`. `.out` is ambiguous and is recognised by content, Quantum Espresso first.
+- `ScalarField` stores its values with the first axis running fastest, like data grids in XSF files. In BXSF
+  and cube files the third axis runs fastest, so their readers put the values in order.
 - Bonds follow XCrySDen: two atoms are bonded within the sum of their covalent radii × 1.05
   (`Scene.defaultBondFactor`). `molenv_bonds.c` finds them in linear time.
 - Supercells above `Scene.superCellAtomCap` (500,000 atoms) are refused, and the scene stays as it was.
