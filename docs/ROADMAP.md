@@ -23,6 +23,7 @@ v1.2.19 was verified with 249 tests, also under Metal's API validation, with the
 - [ ] Tcl loops, variables, procedures and filters in XCrySDen scripts. Such scripts are refused with the line number; 10 of the 12 example scripts need them.
 - [ ] FHI98MD `inp.ini` files and the text outputs of Gaussian (`.g98`, `.g98_out`).
 - [ ] A vector form of plots in SVG, EPS and PS; only PDF has one.
+- [ ] `tpiba_b` cards use the length of the first cell vector as `alat`, not `celldm(1)` or `A` of the open input.
 - [ ] A colour plane exported from the window lies in the structure, while the command line draws it as a plot.
 
 ## v1.2.18 adversarial-review hardening

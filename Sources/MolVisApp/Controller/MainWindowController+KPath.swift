@@ -90,6 +90,7 @@ extension MainWindowController {
         panel.nameFieldStringValue = format.defaultFilename
         panel.allowedContentTypes = format == .vasp ? [] : [.plainText]
         if format == .vasp { panel.allowsOtherFileTypes = true }
+        if format == .qeTpibaB, let activeCell { panel.message = KPathExport.alatNote(for: activeCell) }
         panel.beginSheetModal(for: window) { result in
             guard result == .OK, let url = panel.url else { return }
             do {

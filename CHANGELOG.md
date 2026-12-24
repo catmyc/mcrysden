@@ -26,6 +26,7 @@ A rebuild of the app around the same features: a new window, much less work per 
 - **Speed** — measured on an M1 Max: a slider step in the sidebar takes 0.2 to 7 ms of the main thread instead of about 170 ms, an animation step 0.03 ms instead of more than 100 ms, and opening 7,900 atoms with their bonds 7 ms instead of 97 ms. A frame with 216,000 atoms needs 0.04 ms of CPU and 2.4 ms of GPU time instead of 13 and 15 ms, and nothing is drawn while nothing changes.
 - **First view** — a file opens slightly from the side, tall cells stand upright, and flat molecules face the viewer. The view fits what is drawn, also after turning it, and the window, exports, thumbnails and animations agree on it.
 - **Plots** — bands, densities of states, diffraction, histograms and colour planes share round ticks, units, legends and margins, and no text is cut off. Exports have the energy range of the window. Uniform k-point meshes appear as one bar per band instead of a zigzag line.
+- **K-paths for Quantum ESPRESSO** — saving a `tpiba_b` card says for which `alat` it holds, because its points are wrong in an input with another `celldm(1)`. `crystal_b` fits every input.
 - **Vector files** — PDF and SVG contain every line of the picture as a vector and every label as text.
 - **Labels** — stand in the middle of the atoms, and pictures from the command line, scripts and animations have them too.
 - **Bond search** — linear in the number of atoms, up to 500,000. Before, structures above 8,000 atoms silently had no bonds.

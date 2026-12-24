@@ -25,6 +25,8 @@ final class KPathTpibaExportTests: XCTestCase {
         XCTAssertTrue(KPathExport.isEnabledInEditor(path, as: .qeTpibaB))
         XCTAssertTrue(KPathExport.editorHelp(path, as: .qeTpibaB).contains("alat = |cell.a|"))
 
+        XCTAssertTrue(KPathExport.alatNote(for: cell).contains("alat is 5.0000 Å"))
+
         // tpiba_b must not alter the established crystal_b fractional output or
         // its shared edge weights/break jump encoding.
         let crystalB = try KPathExport.export(path, as: .qeCrystalB)

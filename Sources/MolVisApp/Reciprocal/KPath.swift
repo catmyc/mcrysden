@@ -581,6 +581,14 @@ enum KPathExport {
         }
     }
 
+    /// The card `tpiba_b` cannot say for which alat it was made. In an input with another one, such as the
+    /// cubic constant of an fcc crystal, all its points are wrong, and pw.x gives no warning.
+    static func alatNote(for cell: Cell) -> String {
+        let alat = String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"), Double(simd_length(cell.a)))
+        return "For inputs whose alat is \(alat) Å, the length of the first cell vector. "
+            + "If celldm(1) or A is different in yours, export crystal_b instead, which always fits."
+    }
+
     /// VASP line-mode KPOINTS file for a band-structure route. Format:
     ///   k-points for band structure       ! comment
     ///   N                                 ! points per segment (for VASP interpolation)
