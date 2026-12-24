@@ -1,5 +1,8 @@
 # mcrysden
 
+> [!WARNING]
+> **This branch is deprecated.** It stays at version 1.2.18 and gets no more changes. Development continues on the default branch, [`rebuild-1.2.19`](https://github.com/catmyc/mcrysden/tree/rebuild-1.2.19), which contains everything from this one.
+
 **mcrysden** is a native macOS crystal and molecule viewer — a from-scratch Swift/Metal rewrite of [XCrySDen](http://www.xcrysden.org/) 1.6.2, built for Apple Silicon and Intel Macs running macOS 14+ (Sonoma). No Xcode project: a plain SwiftPM executable.
 
 It reads the structural formats XCrySDen handles — XSF/AXSF, XYZ, PDB, CIF, POSCAR/CONTCAR/VASP, Quantum Espresso PWscf input/output (all 17 `ibrav`), Gaussian Cube, BXSF, WIEN2k `.struct`, CRYSCAL, ORCA, and FHI-aims — plus QE band structures and (total/projected) DOS tables. Structures render interactively through Metal with 7 display modes, and everything also exports headlessly to PNG and raster-backed PDF/SVG/EPS/PS.
